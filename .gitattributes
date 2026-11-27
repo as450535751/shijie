@@ -1,13 +1,14 @@
-* text=auto
-*.dart text eol=lf
-*.go text eol=lf
-*.py text eol=lf
-*.yaml text eol=lf
-*.yml text eol=lf
-*.glsl text eol=lf
-*.hook text eol=lf
-*.ps1 text eol=crlf
-android/gradlew text eol=lf
+* text=auto eol=lf
+
 *.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
 *.ico binary
+*.ttf binary
 *.jar binary
+*.zip binary
+*.so binary
+*.dll binary
+*.dylib binary
+*.xcframework binary
