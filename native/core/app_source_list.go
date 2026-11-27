@@ -16,6 +16,7 @@ type nativeSourceInfo struct {
 	Devices         bool   `json:"devices"`
 	Account         bool   `json:"account"`
 	Metadata        bool   `json:"metadata"`
+	Seasons         bool   `json:"seasons"`
 	Adult           bool   `json:"adult"`
 	VIPPrompt       bool   `json:"vipPrompt"`
 }
@@ -49,6 +50,7 @@ func (engine *nativeEngine) sourceList() []nativeSourceInfo {
 		if module, ok := p.(*jsProvider); ok {
 			info.CustomAction = module.customActionButton()
 		}
+		_, info.Seasons = providerAs[SeasonProvider](p)
 		list = append(list, info)
 	}
 	return list
