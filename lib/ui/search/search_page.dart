@@ -218,6 +218,7 @@ class _SearchPageState extends State<SearchPage> {
       if (!enabled) _groupFilter = '';
       if (enabled) _aggregate = false;
     });
+    if (_submitted.isNotEmpty) _submit(_submitted);
   }
 
   void _setAggregate(bool aggregate) {
@@ -255,7 +256,10 @@ class _SearchPageState extends State<SearchPage> {
   Widget build(BuildContext context) {
     final searchable = _searchableSources;
     final canAggregate = searchable.length > 1;
-    final hint = _aggregate && canAggregate
+    final grouped = _groupMode && _groupFilter.isNotEmpty;
+    final hint = grouped
+        ? '在「$_groupFilter」分组 ${_groupSources.length} 个站源中搜索'
+        : _aggregate && canAggregate
         ? '在全网 ${searchable.length} 个站源中聚合搜索'
         : '在 ${widget.source.name} 中搜索';
     final field = SearchField(
@@ -266,7 +270,8 @@ class _SearchPageState extends State<SearchPage> {
       onChanged: _changed,
       onSubmitted: _submit,
       letterKeyboard: widget.store.televisionKeyboard,
-      matches: widget.source.searchSuggestions && !_aggregate
+      matches:
+          widget.source.searchSuggestions && !_aggregate && !_groupMode
           ? (query) => _repository.suggestions(widget.source.id, query)
           : null,
     );
@@ -438,7 +443,8 @@ class _SearchPageState extends State<SearchPage> {
         ],
       );
     }
-    if (_aggregate && _submitted.isNotEmpty) {
+    // 分组模式也走聚合结果渲染：两者共用 _aggItems
+    if ((_aggregate || _groupMode) && _submitted.isNotEmpty) {
       return _aggregateBody(context);
     }
     final results = _results;
@@ -691,7 +697,9 @@ class _SearchPageState extends State<SearchPage> {
       final total = _searchableSources.length;
       return StatusView(
         key: const ValueKey('empty'),
-        title: _aggregate && total > 1
+        title: _groupMode && _groupFilter.isNotEmpty
+            ? '在「$_groupFilter」分组中搜索'
+            : _aggregate && total > 1
             ? '在全网 $total 个站源中聚合搜索'
             : '在 ${widget.source.name} 中搜索',
         message: '输入剧名或关键词',

@@ -32,10 +32,33 @@ var (
 		"https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
 		"https://ghfast.top/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
 	}
+	// 模块文件的下载地址模板，按顺序回落。
+	// 与 moduleIndexAddresses 保持同一批镜像：只靠直连在国内基本装不上。
 	moduleFileAddresses = []string{
 		"https://raw.githubusercontent.com/%s/%s/%s",
 		"https://cdn.jsdelivr.net/gh/%s@%s/%s",
+		"https://fastly.jsdelivr.net/gh/%s@%s/%s",
+		"https://testingcf.jsdelivr.net/gh/%s@%s/%s",
+		"https://gh-proxy.org/https://raw.githubusercontent.com/%s/%s/%s",
+		"https://gh-proxy.com/https://raw.githubusercontent.com/%s/%s/%s",
+		"https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/%s/%s/%s",
+		"https://ghfast.top/https://raw.githubusercontent.com/%s/%s/%s",
 	}
+	// 索引的候选地址模板（%s=owner/repo，%s=分支）
+	indexAddressPatterns = []string{
+		"https://raw.githubusercontent.com/%s/%s/index.json",
+		"https://cdn.jsdelivr.net/gh/%s@%s/index.json",
+		"https://fastly.jsdelivr.net/gh/%s@%s/index.json",
+		"https://testingcf.jsdelivr.net/gh/%s@%s/index.json",
+		"https://gh-proxy.org/https://raw.githubusercontent.com/%s/%s/index.json",
+		"https://gh-proxy.com/https://raw.githubusercontent.com/%s/%s/index.json",
+		"https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/%s/%s/index.json",
+		"https://ghfast.top/https://raw.githubusercontent.com/%s/%s/index.json",
+	}
+	// github.com/owner/repo 或 raw.githubusercontent.com/owner/repo/...
+	githubRepoPattern = regexp.MustCompile(`(?:github\.com|githubusercontent\.com)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:/|\.git|$)`)
+	// 裸的 owner/repo
+	bareRepoPattern = regexp.MustCompile(`^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$`)
 	moduleIndexRepo = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
 	moduleIndexTag  = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 	moduleIndexHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -50,6 +73,9 @@ type moduleIndexEntry struct {
 	Adult       bool              `json:"adult"`
 	Repo        string            `json:"repo"`
 	Tag         string            `json:"tag"`
+	// Path 是模块在仓库里的子目录（如 modules/xxx）。官方索引把文件放根目录，
+	// 第三方索引常用子目录，留空时按根目录处理。
+	Path        string            `json:"path,omitempty"`
 	SHA256      map[string]string `json:"sha256"`
 	Bundled     bool              `json:"bundled,omitempty"`
 }
@@ -89,7 +115,7 @@ func (engine *nativeEngine) moduleIndex(ctx context.Context, mirrorURL ...string
 		custom = strings.TrimSpace(mirrorURL[0])
 	}
 	if custom != "" {
-		addresses = []string{custom}
+		addresses = expandIndexAddresses(custom)
 	}
 	var failures []string
 	for mirror, address := range addresses {
@@ -102,7 +128,75 @@ func (engine *nativeEngine) moduleIndex(ctx context.Context, mirrorURL ...string
 		}
 		failures = append(failures, err.Error())
 	}
-	return nil, 0, fmt.Errorf("读取模块索引失败：%s", strings.Join(failures, "；"))
+	return nil, 0, fmt.Errorf("读取模块索引失败（%s）：%s",
+		summarizeMirrors(custom != ""), briefFailures(failures))
+}
+
+// expandIndexAddresses 把用户输入的仓库地址展开成多条候选索引地址。
+//
+// 支持三种输入：
+//   - https://github.com/owner/repo      → 补全分支与文件名，并套用各镜像
+//   - https://raw.githubusercontent.com/... 或任意 .../index.json → 原样使用
+//   - owner/repo                          → 按 GitHub 仓库处理
+//
+// 返回顺序：直连优先，其次 jsDelivr，最后各代理镜像。
+// summarizeMirrors 说明本轮用了多少条镜像，便于判断是网络问题还是地址问题。
+func summarizeMirrors(custom bool) string {
+	if custom {
+		return fmt.Sprintf("自定义仓库，%d 个镜像均不可用", len(indexAddressPatterns)*2)
+	}
+	return fmt.Sprintf("%d 个镜像均不可用", len(moduleIndexAddresses))
+}
+
+// briefFailures 只保留前两条错误，避免把十几条拼成一堵墙。
+func briefFailures(failures []string) string {
+	if len(failures) == 0 {
+		return "未知原因"
+	}
+	shown := failures
+	if len(shown) > 2 {
+		shown = shown[:2]
+	}
+	text := strings.Join(shown, "；")
+	if len(failures) > 2 {
+		text += fmt.Sprintf(" 等 %d 条", len(failures))
+	}
+	return text
+}
+
+func expandIndexAddresses(input string) []string {
+	text := strings.TrimSpace(input)
+	if text == "" {
+		return nil
+	}
+
+	// 已经是明确的文件地址，直接用
+	lower := strings.ToLower(text)
+	if strings.HasSuffix(lower, ".json") {
+		return []string{text}
+	}
+
+	// 从 github.com/owner/repo 或 raw.githubusercontent.com/owner/repo/... 里取 owner/repo
+	repo := ""
+	if matched := githubRepoPattern.FindStringSubmatch(text); matched != nil {
+		repo = matched[1] + "/" + matched[2]
+	} else if matched := bareRepoPattern.FindStringSubmatch(text); matched != nil {
+		repo = matched[1] + "/" + matched[2]
+	}
+	if repo == "" {
+		// 认不出来就当成静态地址，补 index.json
+		return []string{strings.TrimRight(text, "/") + "/index.json"}
+	}
+
+	// 常见分支名都试一遍：main 优先，其次 master
+	branches := []string{"main", "master"}
+	out := make([]string, 0, len(branches)*8)
+	for _, branch := range branches {
+		for _, pattern := range indexAddressPatterns {
+			out = append(out, fmt.Sprintf(pattern, repo, branch))
+		}
+	}
+	return out
 }
 
 func (engine *nativeEngine) moduleStore(ctx context.Context, mirrorURL ...string) (map[string]any, error) {
@@ -119,7 +213,7 @@ func (engine *nativeEngine) moduleStore(ctx context.Context, mirrorURL ...string
 	return result, nil
 }
 
-func (engine *nativeEngine) indexedModulePackage(ctx context.Context, id string, bundled bool) ([]byte, error) {
+func (engine *nativeEngine) indexedModulePackage(ctx context.Context, id string, bundled bool, mirrorURL ...string) ([]byte, error) {
 	if bundled {
 		modules, _ := readBundledModules()
 		if modules[id].raw == nil {
@@ -127,7 +221,7 @@ func (engine *nativeEngine) indexedModulePackage(ctx context.Context, id string,
 		}
 		return zipModuleFiles(modules[id].raw, modules[id].code)
 	}
-	entries, mirror, err := engine.moduleIndex(ctx)
+	entries, mirror, err := engine.moduleIndex(ctx, mirrorURL...)
 	if err != nil {
 		return nil, err
 	}
@@ -150,9 +244,16 @@ func (engine *nativeEngine) indexedModulePackage(ctx context.Context, id string,
 
 func (engine *nativeEngine) fetchIndexedFile(ctx context.Context, entry moduleIndexEntry, mirror int, name string, limit int) ([]byte, error) {
 	var failures []string
+	file := name
+	if sub := strings.Trim(entry.Path, "/"); sub != "" {
+		file = sub + "/" + name
+	}
+	// mirror 是索引命中的镜像下标，两张表长度不同，不能直接挪用为偏移量；
+	// 这里始终从第一条开始逐条回落。
+	_ = mirror
 	for offset := range moduleFileAddresses {
-		pattern := moduleFileAddresses[(mirror+offset)%len(moduleFileAddresses)]
-		data, err := engine.fetchModuleResource(ctx, fmt.Sprintf(pattern, entry.Repo, entry.Tag, name), limit)
+		pattern := moduleFileAddresses[offset]
+		data, err := engine.fetchModuleResource(ctx, fmt.Sprintf(pattern, entry.Repo, entry.Tag, file), limit)
 		if err == nil {
 			sum := sha256.Sum256(data)
 			if hex.EncodeToString(sum[:]) == entry.SHA256[name] {
@@ -162,7 +263,8 @@ func (engine *nativeEngine) fetchIndexedFile(ctx context.Context, entry moduleIn
 		}
 		failures = append(failures, err.Error())
 	}
-	return nil, fmt.Errorf("下载 %s 的 %s 失败：%s", entry.Name, name, strings.Join(failures, "；"))
+	return nil, fmt.Errorf("下载 %s 的 %s 失败（已试 %d 个镜像）：%s",
+		entry.Name, name, len(failures), briefFailures(failures))
 }
 
 func (engine *nativeEngine) fetchModuleResource(ctx context.Context, address string, limit int) ([]byte, error) {

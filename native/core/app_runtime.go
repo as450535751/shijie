@@ -81,6 +81,7 @@ type nativeInput struct {
 	Cache           string                  `json:"cache"`
 	Downloads       string                  `json:"downloads"`
 	Source          string                  `json:"source"`
+	Mirror          string                  `json:"mirror"`
 	Page            int                     `json:"page"`
 	Query           string                  `json:"query"`
 	Category        string                  `json:"category"`
@@ -129,6 +130,9 @@ type nativePlan struct {
 }
 
 type nativeEngine struct {
+	// mirrorURL 是自定义模块仓库的索引地址，空表示用内置索引。
+	mirrorMu            sync.Mutex
+	mirrorURL           string
 	settingsMu          sync.Mutex
 	settings            nativeResourceSettings
 	readMu              sync.Mutex
@@ -444,10 +448,18 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "setSourceNetworkMode":
 		return engine.setSourceNetworkMode(input.Source, input.URL)
 	case "moduleIndex":
-		// input.URL 非空时读自定义仓库的索引文件
+		// input.URL 非空时读自定义仓库的索引文件。
+		// 记住它：后续按索引安装模块要从同一个仓库取文件。
+		engine.setIndexMirror(input.URL)
 		return engine.moduleStore(ctx, input.URL)
 	case "prepareModule":
-		return engine.prepareModule(ctx, input.File, input.URL, input.Source, input.Bundled)
+		// input.URL 同时用于「自定义仓库索引」与「直接下载地址」，
+		// 走索引安装时它代表索引所在仓库
+		mirror := strings.TrimSpace(input.Mirror)
+		if mirror == "" {
+			mirror = engine.indexMirror()
+		}
+		return engine.prepareModule(ctx, input.File, input.URL, input.Source, input.Bundled, mirror)
 	case "installModule":
 		return engine.installModule(input.Token)
 	case "uninstallModule":
@@ -558,6 +570,18 @@ func nativeDispatch(input nativeInput) (any, error) {
 	default:
 		return nil, errors.New("不支持的应用操作")
 	}
+}
+
+func (engine *nativeEngine) setIndexMirror(address string) {
+	engine.mirrorMu.Lock()
+	engine.mirrorURL = strings.TrimSpace(address)
+	engine.mirrorMu.Unlock()
+}
+
+func (engine *nativeEngine) indexMirror() string {
+	engine.mirrorMu.Lock()
+	defer engine.mirrorMu.Unlock()
+	return engine.mirrorURL
 }
 
 func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput) (nativeCatalogResult, error) {

@@ -14,7 +14,7 @@ func TestMakeTVBoxSourceIDUnique(t *testing.T) {
 	}
 	seen := map[string]string{}
 	for _, key := range keys {
-		id := makeTVBoxSourceID(tvbox.Site{Key: key})
+		id := makeTVBoxSourceID(&tvboxSubscriptionState{}, tvbox.Site{Key: key})
 		if id == "tvbox_" {
 			t.Fatalf("key %q 生成了空 ID", key)
 		}

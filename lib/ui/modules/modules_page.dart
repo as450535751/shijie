@@ -161,14 +161,14 @@ class _ModulesPageState extends State<ModulesPage>
               keyboardType: TextInputType.url,
               decoration: const InputDecoration(
                 labelText: '索引地址',
-                hintText: 'https://example.com/index.json',
-                helperText: '填 index.json 的完整地址，或只填仓库地址自动补全',
+                hintText: 'https://github.com/owner/repo',
+                helperText: '填仓库地址即可，自动找 index.json 并切换可用镜像',
               ),
               onSubmitted: (text) => Navigator.pop(context, text),
             ),
             const SizedBox(height: 10),
             Text(
-              '支持 GitHub raw、jsDelivr、任意静态托管。留空则使用内置索引。',
+              '支持 GitHub 仓库地址、owner/repo，或任意 index.json 直链。留空则使用内置索引。',
               style: TextStyle(
                 fontSize: 12,
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -199,16 +199,20 @@ class _ModulesPageState extends State<ModulesPage>
     await _loadIndex(mirror: address);
   }
 
+  /// 只做最基本的清洗；仓库地址如何展开成索引地址由原生层处理
+  /// （github.com/owner/repo、owner/repo、完整 json 地址都支持）。
   String _normalizeMirror(String raw) {
     var text = raw.trim();
     if (text.isEmpty) return '';
+    // 裸 owner/repo 不要加协议前缀，原生层按仓库识别
+    if (text.contains('/') && !text.contains('://') &&
+        RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$').hasMatch(text)) {
+      return text;
+    }
     if (!text.startsWith('http://') && !text.startsWith('https://')) {
       text = 'https://$text';
     }
-    text = text.replaceAll(RegExp(r'/+$'), '');
-    final lower = text.toLowerCase();
-    if (lower.endsWith('.json')) return text;
-    return '$text/index.json';
+    return text.replaceAll(RegExp(r'/+$'), '');
   }
 
   void _show(String message) {
@@ -237,6 +241,7 @@ class _ModulesPageState extends State<ModulesPage>
       await _repository.prepareModule(
         indexed: entry.id,
         bundled: entry.bundled,
+        mirror: _customMirror,
       ),
     ),
   );

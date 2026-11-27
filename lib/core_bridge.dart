@@ -191,6 +191,7 @@ abstract class AppRepository {
     String url = '',
     String indexed = '',
     bool bundled = false,
+    String mirror = '',
   }) async => throw AppFailure('当前环境不支持安装模块');
   Future<String> installModule(String token) async =>
       throw AppFailure('当前环境不支持安装模块');
@@ -951,6 +952,7 @@ class NativeRepository extends AppRepository {
     String url = '',
     String indexed = '',
     bool bundled = false,
+    String mirror = '',
   }) async {
     _adminPermission();
     return SourceModule.fromJson(
@@ -958,6 +960,7 @@ class NativeRepository extends AppRepository {
         'action': 'prepareModule',
         'file': file,
         'url': url,
+        'mirror': mirror,
         'source': indexed,
         'bundled': bundled,
       }),
