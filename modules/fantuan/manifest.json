@@ -1,0 +1,25 @@
+{
+  "id": "fantuan",
+  "name": "饭团动漫",
+  "version": "1.0.1",
+  "description": "饭团动漫 · 最新更新 · 榜单 · 季度归档 · 新番时间表 · 多线路选集",
+  "runtime": "js",
+  "api": 1,
+  "adult": true,
+  "hosts": [
+    "acgfta.com",
+    "fantuantv.com",
+    "gimg3.baidu.com",
+    "acgpost.com",
+    "zzmplus.com"
+  ],
+  "capabilities": [
+    "search"
+  ],
+  "baseUrl": "https://acgfta.com",
+  "allowEmptyCatalog": true,
+  "customAction": {
+    "label": "换源",
+    "description": "线路打不开时从发布页抓新地址"
+  }
+}

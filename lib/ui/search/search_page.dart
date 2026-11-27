@@ -45,6 +45,9 @@ class _SearchPageState extends State<SearchPage> {
   DramaFeed? _results;
   String _submitted = '';
   bool _aggregate = false;
+  /// 按分组搜索：只用选中分组里的站源。
+  bool _groupMode = false;
+  String _groupFilter = '';
   int _searchGen = 0;
   bool _aggLoading = false;
   int _aggDone = 0;
@@ -69,6 +72,25 @@ class _SearchPageState extends State<SearchPage> {
       list.insert(0, widget.source);
     }
     return list;
+  }
+
+  /// 全部自定义分组名，按出现顺序。
+  List<String> get _groups {
+    final names = <String>[];
+    for (final site in widget.store.sources) {
+      final name = widget.store.sourceGroupOf(site.id).trim();
+      if (name.isNotEmpty && !names.contains(name)) names.add(name);
+    }
+    return names;
+  }
+
+  /// 当前分组里可搜索的站源。
+  List<SourceSite> get _groupSources {
+    if (_groupFilter.isEmpty) return _searchableSources;
+    return [
+      for (final site in _searchableSources)
+        if (widget.store.sourceGroupOf(site.id).trim() == _groupFilter) site,
+    ];
   }
 
   @override
@@ -109,8 +131,8 @@ class _SearchPageState extends State<SearchPage> {
     unawaited(widget.store.rememberSearch(query).catchError((Object _) {}));
     _results?.dispose();
     _results = null;
-    if (_aggregate) {
-      final sources = _searchableSources;
+    if (_aggregate || _groupMode) {
+      final sources = _groupMode ? _groupSources : _searchableSources;
       setState(() {
         _submitted = query;
         _suggestions = const [];
@@ -187,6 +209,15 @@ class _SearchPageState extends State<SearchPage> {
     await Future.wait([for (var i = 0; i < workerCount; i++) worker()]);
     if (!mounted || gen != _searchGen) return;
     setState(() => _aggLoading = false);
+  }
+
+  void _setGroupMode(bool enabled) {
+    if (_groupMode == enabled) return;
+    setState(() {
+      _groupMode = enabled;
+      if (!enabled) _groupFilter = '';
+      if (enabled) _aggregate = false;
+    });
   }
 
   void _setAggregate(bool aggregate) {
@@ -328,11 +359,54 @@ class _SearchPageState extends State<SearchPage> {
       ),
     );
 
-    return Row(
+    final groups = _groups;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        pill('当前站源', !_aggregate, () => _setAggregate(false)),
-        const SizedBox(width: 8),
-        pill('全网聚合 ($total)', _aggregate, () => _setAggregate(true)),
+        Row(
+          children: [
+            pill('当前站源', !_aggregate && !_groupMode, () {
+              _setGroupMode(false);
+              _setAggregate(false);
+            }),
+            const SizedBox(width: 8),
+            pill('全网聚合 ($total)', _aggregate && !_groupMode, () {
+              _setGroupMode(false);
+              _setAggregate(true);
+            }),
+            if (groups.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              pill('按分组', _groupMode, () => _setGroupMode(true)),
+            ],
+          ],
+        ),
+        if (_groupMode && groups.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: SizedBox(
+              height: 34,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: groups.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (_, index) {
+                  final name = groups[index];
+                  final selected = name == _groupFilter;
+                  final colors = Theme.of(context).colorScheme;
+                  return ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(name),
+                    selected: selected,
+                    selectedColor: colors.primary.withValues(alpha: 0.16),
+                    onSelected: (_) {
+                      setState(() => _groupFilter = name);
+                      if (_submitted.isNotEmpty) _submit(_submitted);
+                    },
+                  );
+                },
+              ),
+            ),
+          ),
       ],
     );
   }

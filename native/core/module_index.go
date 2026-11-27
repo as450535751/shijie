@@ -21,9 +21,17 @@ const (
 )
 
 var (
-	// 模块商店索引。留空表示不启用在线仓库，只支持本地/内置模块安装。
-	// 有自己的索引仓库时，按上面的格式填 raw 地址即可（可填多个，按顺序回落）。
-	moduleIndexAddresses = []string{}
+	// 模块商店索引地址，按顺序回落。第一个直连，后面是 jsDelivr 与各代理镜像。
+	moduleIndexAddresses = []string{
+		"https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
+		"https://cdn.jsdelivr.net/gh/guoapp-modules/index@main/index.json",
+		"https://fastly.jsdelivr.net/gh/guoapp-modules/index@main/index.json",
+		"https://testingcf.jsdelivr.net/gh/guoapp-modules/index@main/index.json",
+		"https://gh-proxy.org/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
+		"https://gh-proxy.com/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
+		"https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
+		"https://ghfast.top/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
+	}
 	moduleFileAddresses = []string{
 		"https://raw.githubusercontent.com/%s/%s/%s",
 		"https://cdn.jsdelivr.net/gh/%s@%s/%s",
@@ -72,9 +80,19 @@ func parseModuleIndex(raw []byte) ([]moduleIndexEntry, error) {
 	return entries, nil
 }
 
-func (engine *nativeEngine) moduleIndex(ctx context.Context) ([]moduleIndexEntry, int, error) {
+// moduleIndex 读取索引。mirrorURL 非空时只用它（自定义仓库），
+// 否则按 moduleIndexAddresses 顺序回落。第二个返回值是命中的镜像下标。
+func (engine *nativeEngine) moduleIndex(ctx context.Context, mirrorURL ...string) ([]moduleIndexEntry, int, error) {
+	addresses := moduleIndexAddresses
+	custom := ""
+	if len(mirrorURL) > 0 {
+		custom = strings.TrimSpace(mirrorURL[0])
+	}
+	if custom != "" {
+		addresses = []string{custom}
+	}
 	var failures []string
-	for mirror, address := range moduleIndexAddresses {
+	for mirror, address := range addresses {
 		raw, err := engine.fetchModuleResource(ctx, address, moduleIndexBytes)
 		if err == nil {
 			var entries []moduleIndexEntry
@@ -87,8 +105,8 @@ func (engine *nativeEngine) moduleIndex(ctx context.Context) ([]moduleIndexEntry
 	return nil, 0, fmt.Errorf("读取模块索引失败：%s", strings.Join(failures, "；"))
 }
 
-func (engine *nativeEngine) moduleStore(ctx context.Context) (map[string]any, error) {
-	entries, _, err := engine.moduleIndex(ctx)
+func (engine *nativeEngine) moduleStore(ctx context.Context, mirrorURL ...string) (map[string]any, error) {
+	entries, _, err := engine.moduleIndex(ctx, mirrorURL...)
 	bundled := bundledIndexEntries()
 	if err != nil && len(bundled) == 0 {
 		return nil, err

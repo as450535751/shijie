@@ -213,6 +213,13 @@ class SettingsSection extends StatelessWidget {
             onChanged: (value) =>
                 savePreferences(preferences.copyWith(preopen: value)),
           ),
+          SwitchTile(
+            title: '播完自动下一集',
+            subtitle: '关闭后播完停在当前集',
+            value: preferences.autoAdvance,
+            onChanged: (value) =>
+                savePreferences(preferences.copyWith(autoAdvance: value)),
+          ),
           if (!television)
             SwitchTile(
               title: '横屏视频也使用竖屏样式',

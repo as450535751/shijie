@@ -1,0 +1,21 @@
+{
+  "id": "liangzi",
+  "name": "量子资源",
+  "version": "1.0.0",
+  "description": "量子资源 · 苹果CMS接口 · 影视聚合 · 短剧动漫综艺 · 自动选可播线路",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "hosts": [
+    "23.224.101.30",
+    "img.lzipic.com",
+    "v.lzcdn27.com",
+    "*.lzcdn27.com",
+    "*.lzipic.com"
+  ],
+  "capabilities": [
+    "search"
+  ],
+  "baseUrl": "http://23.224.101.30",
+  "allowEmptyCatalog": true
+}

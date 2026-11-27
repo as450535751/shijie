@@ -1,0 +1,25 @@
+{
+  "id": "silidm",
+  "name": "电影先生",
+  "version": "1.0.1",
+  "description": "电影先生 · 电影剧集动漫综艺 · 多线路 · player_aaaa 取流",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "hosts": [
+    "silidm.com",
+    "p.bfp261112.com",
+    "*.bfp261112.com",
+    "v.fengbao14.com",
+    "*.fengbao14.com",
+    "v.cdnlz17.com",
+    "*.cdnlz17.com",
+    "*.lzcdn27.com",
+    "*.fengbao.com"
+  ],
+  "capabilities": [
+    "search"
+  ],
+  "baseUrl": "https://silidm.com",
+  "allowEmptyCatalog": true
+}

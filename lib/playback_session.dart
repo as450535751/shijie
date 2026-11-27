@@ -386,13 +386,13 @@ class PlaybackSession extends ChangeNotifier {
   bool get _usable => !_closed && store.profileEpoch == _epoch;
   bool _current(int ticket) => _usable && ticket == _generation;
 
+  // 只覆盖本会话真正改过的项；autoAdvance / preload 等开关直接取用户偏好，
+  // 写死会让设置页的开关失效。
   PlaybackPreferences get _preferences => store.playbackPreferences.copyWith(
     speed: _speed,
     quality: _quality,
     danmaku: _danmakuEnabled,
     videoFit: _videoFit,
-    autoAdvance: true,
-    preload: true,
   );
 
   double get _rate => _boosting ? store.playbackPreferences.boostSpeed : _speed;

@@ -70,6 +70,8 @@ class _ModulesPageState extends State<ModulesPage>
   List<String>? _moving;
   String? _error;
   ModuleStore? _index;
+  /// 自定义仓库地址；非空时优先读它，而不是内置的索引地址列表。
+  String _customMirror = '';
   String? _indexError;
   bool _busy = false;
   final _groupsScope = FocusScopeNode(
@@ -127,17 +129,86 @@ class _ModulesPageState extends State<ModulesPage>
     }
   }
 
-  Future<void> _loadIndex() async {
+  Future<void> _loadIndex({String? mirror}) async {
+    if (mirror != null) _customMirror = mirror.trim();
     setState(() {
       _index = null;
       _indexError = null;
     });
     try {
-      final index = await _repository.moduleIndex();
+      final index = await _repository.moduleIndex(mirror: _customMirror);
       if (mounted) setState(() => _index = index);
     } catch (failure) {
       if (mounted) setState(() => _indexError = '$failure');
     }
+  }
+
+  /// 输入框里填仓库的「索引文件地址」，也可以只填仓库地址，
+  /// 按常见路径（index.json / modules.json）补齐。
+  Future<void> _editCustomMirror() async {
+    final controller = TextEditingController(text: _customMirror);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('自定义仓库'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: controller,
+              autofocus: true,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: '索引地址',
+                hintText: 'https://example.com/index.json',
+                helperText: '填 index.json 的完整地址，或只填仓库地址自动补全',
+              ),
+              onSubmitted: (text) => Navigator.pop(context, text),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              '支持 GitHub raw、jsDelivr、任意静态托管。留空则使用内置索引。',
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, ''),
+            child: const Text('清除'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: const Text('使用'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (value == null || !mounted) return;
+    final address = _normalizeMirror(value);
+    if (address.isNotEmpty && address == _customMirror) return;
+    await _loadIndex(mirror: address);
+  }
+
+  String _normalizeMirror(String raw) {
+    var text = raw.trim();
+    if (text.isEmpty) return '';
+    if (!text.startsWith('http://') && !text.startsWith('https://')) {
+      text = 'https://$text';
+    }
+    text = text.replaceAll(RegExp(r'/+$'), '');
+    final lower = text.toLowerCase();
+    if (lower.endsWith('.json')) return text;
+    return '$text/index.json';
   }
 
   void _show(String message) {
@@ -468,6 +539,20 @@ class _ModulesPageState extends State<ModulesPage>
           ),
         );
     return _list([
+      if (!bundled)
+        SettingsCard(
+          children: [
+            SettingsTile(
+              icon: Icons.source_rounded,
+              title: '自定义仓库',
+              subtitle: _customMirror.isEmpty
+                  ? '默认索引，点击可换成自己的仓库'
+                  : _customMirror,
+              value: _customMirror.isEmpty ? '默认' : '自定义',
+              onTap: _editCustomMirror,
+            ),
+          ],
+        ),
       if (warning.isNotEmpty) _Note(warning),
       if (!bundled && entries.isNotEmpty)
         SettingsCard(

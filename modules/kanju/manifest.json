@@ -1,0 +1,34 @@
+{
+  "id": "kanju",
+  "name": "看剧AI",
+  "version": "1.0.0",
+  "description": "看剧AI · HMAC签名接口 · 电影剧集动漫综艺 · 多线路直链优先",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "hosts": [
+    "kanju3.com",
+    "kanju9.com",
+    "kanju99.com",
+    "kanju1.com",
+    "kanju44.com",
+    "kanju33.com",
+    "kanju.ai",
+    "kanju11.com",
+    "gimg0.baidu.com",
+    "*.baidu.com",
+    "play.modujx11.com",
+    "*.modujx11.com",
+    "vv.jisuzyv.com",
+    "*.jisuzyv.com",
+    "play.xluuss.com",
+    "*.xluuss.com",
+    "hn.bfvvs.com",
+    "*.bfvvs.com"
+  ],
+  "capabilities": [
+    "search"
+  ],
+  "baseUrl": "https://kanju3.com",
+  "allowEmptyCatalog": true
+}

@@ -444,7 +444,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "setSourceNetworkMode":
 		return engine.setSourceNetworkMode(input.Source, input.URL)
 	case "moduleIndex":
-		return engine.moduleStore(ctx)
+		// input.URL 非空时读自定义仓库的索引文件
+		return engine.moduleStore(ctx, input.URL)
 	case "prepareModule":
 		return engine.prepareModule(ctx, input.File, input.URL, input.Source, input.Bundled)
 	case "installModule":
