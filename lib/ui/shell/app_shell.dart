@@ -75,6 +75,22 @@ class ShellBars extends InheritedNotifier<ValueNotifier<bool>> {
       true;
 }
 
+/// 弹层打开期间禁止页面滚动收起顶/底栏。
+///
+/// 用引用计数而不是 bool：面板套面板（分组管理里再开对话框）时，
+/// 先关内层不会误把外层一起解锁。
+abstract final class ScrollChromeLock {
+  static var _depth = 0;
+
+  static bool get locked => _depth > 0;
+
+  static void acquire() => _depth++;
+
+  static void release() {
+    if (_depth > 0) _depth--;
+  }
+}
+
 class HideOnScroll extends StatelessWidget {
   const HideOnScroll({super.key, required this.alignment, required this.child});
   final Alignment alignment;
@@ -97,10 +113,10 @@ class AppShell extends StatefulWidget {
   final LocalStore store;
 
   @override
-  State<AppShell> createState() => AppShellState();
+  State<AppShell> createState() => _AppShellState();
 }
 
-class AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> {
   final _navigators = [
     for (final _ in AppTab.values) GlobalKey<NavigatorState>(),
   ];
@@ -126,25 +142,14 @@ class AppShellState extends State<AppShell> {
 
   NavigatorState? get _navigator => _navigators[_tab.index].currentState;
 
-  bool get canPopCurrentTab => _navigator?.canPop() ?? false;
-
-  Future<bool> popCurrentTab() async {
-    final navigator = _navigator;
-    if (navigator == null || !navigator.canPop()) return false;
-    return navigator.maybePop();
-  }
-
   @override
   void initState() {
     super.initState();
     FocusManager.instance.addListener(_followFocus);
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      startBackgroundStartupTasks(context, widget.store);
-      try {
-        await offerRestoredModules(context, widget.store);
-      } catch (_) {}
-      if (mounted) await runStartupChecks(context, widget.store);
+      unawaited(offerRestoredModules(context, widget.store));
+      runStartupChecks(context, widget.store);
     });
   }
 
@@ -203,7 +208,9 @@ class AppShellState extends State<AppShell> {
     setState(() => _tab = tab);
   }
 
+  /// 弹层（站源面板、选择面板等）打开时，页面本身不该跟着滚动的通知收起顶/底栏。
   bool _scrolled(ScrollNotification notification) {
+    if (ScrollChromeLock.locked) return false;
     final metrics = notification.metrics;
     if (metrics.axis != Axis.vertical) return false;
     if (notification is ScrollStartNotification) {

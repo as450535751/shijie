@@ -22,6 +22,8 @@ type SourceDescriptor struct {
 	Adult              bool
 	SkipVIPPrompt      bool
 	Aliases            []string
+
+	Hosts              []string
 	HostSuffixes       []string
 	MatchesHost        func(host string) bool
 	BaseURL            string
@@ -79,6 +81,25 @@ type WarningSearcher interface {
 type CatalogStateful interface {
 	CatalogState() json.RawMessage
 	RestoreCatalogState(raw json.RawMessage)
+
+}
+
+// CategoryFilter 是 TVBox 订阅源带的二级筛选（排序 / 地区 / 年份…）。
+type CategoryFilter struct {
+	Key    string               `json:"key"`
+	Name   string               `json:"name"`
+	Values []CategoryFilterItem `json:"values"`
+}
+
+type CategoryFilterItem struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// FilterCataloger 由支持二级筛选的 provider 实现（目前是 TVBox 订阅源）。
+type FilterCataloger interface {
+	CategoryFilters(ctx context.Context) (map[string][]CategoryFilter, error)
+	CatalogPageFiltered(ctx context.Context, page int, category string, extend map[string]string) ([]Drama, bool, error)
 }
 
 type LibraryMoreKey struct{}

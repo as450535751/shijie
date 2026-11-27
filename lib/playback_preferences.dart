@@ -4,7 +4,10 @@ import 'dart:ui' show Size;
 import 'catalog_sort.dart';
 
 const playbackSpeeds = [.5, .75, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0];
-const boostSpeeds = [1.5, 2.0, 2.5, 3.0, 4.0];
+const boostSpeeds = [1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0];
+
+/// 双击快进/快退的可选秒数。
+const seekStepOptions = [5, 10, 15, 20, 30, 60];
 const danmakuColors = [
   0xFFFFFFFF,
   0xFFFFE066,
@@ -115,6 +118,7 @@ class PlaybackPreferences {
     this.televisionDecoder = TelevisionDecoder.optimized,
     this.preopen,
     this.doubleTapSeek = true,
+    this.seekStep = 10,
     this.swipeLevels = true,
     this.swipeEpisodes = false,
     this.progressLine = true,
@@ -151,6 +155,9 @@ class PlaybackPreferences {
   final TelevisionDecoder televisionDecoder;
   final bool? preopen;
   final bool doubleTapSeek;
+
+  /// 双击左右两侧快进/快退的秒数。
+  final int seekStep;
   final bool swipeLevels;
   final bool swipeEpisodes;
   final bool progressLine;
@@ -186,6 +193,7 @@ class PlaybackPreferences {
     TelevisionDecoder? televisionDecoder,
     bool? preopen,
     bool? doubleTapSeek,
+    int? seekStep,
     bool? swipeLevels,
     bool? swipeEpisodes,
     bool? progressLine,
@@ -218,6 +226,7 @@ class PlaybackPreferences {
     televisionDecoder: televisionDecoder ?? this.televisionDecoder,
     preopen: preopen ?? this.preopen,
     doubleTapSeek: doubleTapSeek ?? this.doubleTapSeek,
+    seekStep: seekStep ?? this.seekStep,
     swipeLevels: swipeLevels ?? this.swipeLevels,
     swipeEpisodes: swipeEpisodes ?? this.swipeEpisodes,
     progressLine: progressLine ?? this.progressLine,
@@ -252,6 +261,7 @@ class PlaybackPreferences {
     'televisionDecoder': televisionDecoder.name,
     if (preopen != null) 'preopen': preopen,
     'doubleTapSeek': doubleTapSeek,
+    'seekStep': seekStep,
     'swipeLevels': swipeLevels,
     'swipeEpisodes': swipeEpisodes,
     'progressLine': progressLine,
@@ -318,6 +328,9 @@ class PlaybackPreferences {
           TelevisionDecoder.optimized,
       preopen: value['preopen'] as bool?,
       doubleTapSeek: value['doubleTapSeek'] as bool? ?? true,
+      seekStep: seekStepOptions.contains((value['seekStep'] as num?)?.toInt())
+          ? (value['seekStep'] as num).toInt()
+          : 10,
       swipeLevels: value['swipeLevels'] as bool? ?? true,
       swipeEpisodes: value['swipeEpisodes'] as bool? ?? false,
       progressLine: value['progressLine'] as bool? ?? true,

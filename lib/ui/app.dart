@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -15,7 +14,6 @@ import 'app_scope.dart';
 import 'cover_blur.dart';
 import 'device_registration.dart';
 import 'shell/app_shell.dart';
-import 'terms_page.dart';
 import 'theme/app_theme.dart';
 import 'theme/motion.dart';
 import 'theme/system_color.dart';
@@ -45,8 +43,6 @@ class DuanjuApp extends StatefulWidget {
 
 class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
-  GlobalKey<AppShellState>? _shell;
-  int? _shellEpoch;
   Color? _systemColor;
   int? _profileEpoch;
   var _television = false;
@@ -62,8 +58,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     FocusManager.instance
       ..addEarlyKeyEventHandler(_blockKeyboardFocus)
       ..addEarlyKeyEventHandler(_leaveTextField)
-      ..addEarlyKeyEventHandler(_scrollPage)
-      ..addLateKeyEventHandler(_escape);
+      ..addEarlyKeyEventHandler(_scrollPage);
     _loadSystemColor();
   }
 
@@ -72,8 +67,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     FocusManager.instance
       ..removeEarlyKeyEventHandler(_blockKeyboardFocus)
       ..removeEarlyKeyEventHandler(_leaveTextField)
-      ..removeEarlyKeyEventHandler(_scrollPage)
-      ..removeLateKeyEventHandler(_escape);
+      ..removeEarlyKeyEventHandler(_scrollPage);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -191,51 +185,22 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
         event.logicalKey != LogicalKeyboardKey.escape) {
       return KeyEventResult.ignored;
     }
-    final keyboard = HardwareKeyboard.instance;
-    if (keyboard.isAltPressed ||
-        keyboard.isControlPressed ||
-        keyboard.isMetaPressed ||
-        keyboard.isShiftPressed) {
-      return KeyEventResult.ignored;
-    }
-    return _navigateBack() ? KeyEventResult.handled : KeyEventResult.ignored;
-  }
-
-  void _pointerDown(PointerDownEvent event) {
-    if (!desktopPlatform || event.buttons != kBackMouseButton) return;
-    _navigateBack();
-  }
-
-  bool _navigateBack() {
     final context =
         focusedTextField()?.context ??
         FocusManager.instance.primaryFocus?.context;
-    if (context != null) {
-      const intent = DismissIntent();
-      final action = Actions.maybeFind<DismissIntent>(context, intent: intent);
-      if (action != null &&
-          Actions.of(
-            context,
-          ).invokeActionIfEnabled(action, intent, context).$1) {
-        return true;
-      }
-      final navigator = Navigator.maybeOf(context);
-      if (navigator != null && navigator.canPop()) {
-        unawaited(navigator.maybePop());
-        return true;
-      }
+    if (context == null) return KeyEventResult.ignored;
+    const intent = DismissIntent();
+    final action = Actions.maybeFind<DismissIntent>(context, intent: intent);
+    if (action != null &&
+        Actions.of(context).invokeActionIfEnabled(action, intent, context).$1) {
+      return KeyEventResult.handled;
     }
-    final root = _navigator.currentState;
-    if (root != null && root.canPop()) {
-      unawaited(root.maybePop());
-      return true;
+    final navigator = Navigator.maybeOf(context);
+    if (navigator == null || !navigator.canPop()) {
+      return KeyEventResult.ignored;
     }
-    final shell = _shell?.currentState;
-    if (shell != null && shell.canPopCurrentTab) {
-      unawaited(shell.popCurrentTab());
-      return true;
-    }
-    return false;
+    navigator.maybePop();
+    return KeyEventResult.handled;
   }
 
   @override
@@ -245,14 +210,6 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       listenable: Listenable.merge([?store]),
       builder: (_, _) => _application(store),
     );
-  }
-
-  GlobalKey<AppShellState> _shellKey(int epoch) {
-    if (_shell == null || _shellEpoch != epoch) {
-      _shellEpoch = epoch;
-      _shell = GlobalKey<AppShellState>();
-    }
-    return _shell!;
   }
 
   void _resetRoutes(LocalStore? store) {
@@ -322,9 +279,10 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       themeMode: AppTheme.mode(store?.themeMode ?? 'system'),
       builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
         value: AppTheme.systemBars(Theme.of(context).brightness),
-        child: Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: _pointerDown,
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: (_, event) => _escape(event),
           child: Shortcuts(
             shortcuts: const {
               SingleActivator(LogicalKeyboardKey.select, includeRepeats: false):
@@ -380,11 +338,10 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
           error: widget.bootstrapError,
           onRetry: widget.onRetry,
         ),
-        LocalStore(acceptedTerms: < termsVersion) => TermsPage(store: store),
         LocalStore(locked: true) => UnlockPage(store: store),
         _ => DeviceRegistrationGate(
           store: store,
-          child: AppShell(key: _shellKey(store.profileEpoch), store: store),
+          child: AppShell(key: ValueKey(store.profileEpoch), store: store),
         ),
       },
     );

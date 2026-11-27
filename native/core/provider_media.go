@@ -122,6 +122,17 @@ func (d *Downloader) finishProviderMedia(ctx context.Context, media ProviderMedi
 }
 
 func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer string, payload []byte) (string, error) {
+
+	if payload == nil {
+		if html, finalURL, handled, err := webViewBridgeFetch(ctx, rawURL); handled {
+			if err == nil {
+				if responses, ok := ctx.Value(playbackResponseURLsKey{}).(*playbackResponseURLs); ok && responses != nil {
+					responses.values.Store(rawURL, finalURL)
+				}
+			}
+			return html, err
+		}
+	}
 	retries := d.cfg.Retries
 	if retries <= 0 {
 		retries = 3
@@ -165,9 +176,14 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Accept", "application/json")
 			}
+
+			bridgeCookie, bridgeUA := webViewBridgeHeaders(candidate)
 			req.Header.Set("User-Agent", UserAgent)
 			if agent, ok := ctx.Value(providerTextUserAgentKey{}).(string); ok && agent != "" {
 				req.Header.Set("User-Agent", agent)
+
+			} else if bridgeUA != "" {
+				req.Header.Set("User-Agent", bridgeUA)
 			}
 			if ProviderSourceForURL(rawURL) != "" {
 				req.Header.Set("Referer", providerRefererForURL(candidate, referer))
@@ -177,6 +193,9 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 			req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
 			if cookie, ok := ctx.Value(providerTextCookieKey{}).(string); ok && cookie != "" {
 				req.Header.Set("Cookie", cookie)
+
+			} else if bridgeCookie != "" {
+				req.Header.Set("Cookie", bridgeCookie)
 			}
 			if noCache, _ := ctx.Value(providerTextNoCacheKey{}).(bool); noCache {
 				req.Header.Set("Cache-Control", "no-cache")
@@ -223,6 +242,10 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 			rememberPlaybackResponseURL(ctx, rawURL, resp)
 			return string(body), nil
 		}
+
+	}
+	if lastErr != nil && (errors.Is(lastErr, io.EOF) || strings.HasSuffix(lastErr.Error(), ": EOF")) {
+		lastErr = fmt.Errorf("连接被源站断开（EOF）：若开启了 VPN / 代理，请在 FlClash/Clash 规则中设为直连或关闭 VPN 后重试（%w）", lastErr)
 	}
 	if len(candidates) > 1 && lastErr != nil {
 		name := "站源"

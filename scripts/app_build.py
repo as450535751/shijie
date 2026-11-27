@@ -10,12 +10,12 @@ ENVIRONMENT_DEFINES = ['PROJECT_URL', 'TELEGRAM_GROUP_URL', 'TELEGRAM_CHANNEL_UR
 
 
 class AppBuild:
-    slug = 'guoapp'
-    display_name = '小果影视'
+    slug = 'shijie'
+    display_name = '视界'
 
     @property
     def bundle_identifier(self):
-        return os.environ.get('PACKAGE_NAME', '').strip() or 'com.guoapp.app'
+        return os.environ.get('PACKAGE_NAME', '').strip() or 'com.shijie.player'
 
     @property
     def flutter_arguments(self):
@@ -59,10 +59,15 @@ def prepare_bundled_modules(extra=()):
                 shutil.rmtree(child)
             else:
                 child.unlink()
-    for item in [*os.environ.get('BUNDLED_MODULES', '').split(','), *extra]:
-        if not item.strip():
-            continue
-        source = Path(item.strip())
+    configured = [x.strip() for x in os.environ.get('BUNDLED_MODULES', '').split(',') if x.strip()]
+    items = [*configured, *[x.strip() for x in extra if x.strip()]]
+    if not items and (ROOT / 'modules').is_dir():
+        items = sorted(
+            str(entry) for entry in (ROOT / 'modules').iterdir()
+            if entry.is_dir() and all((entry / name).is_file() for name in MODULE_FILES)
+        )
+    for item in items:
+        source = Path(item)
         if not source.is_absolute():
             source = ROOT / source
         missing = [name for name in MODULE_FILES if not (source / name).is_file()]

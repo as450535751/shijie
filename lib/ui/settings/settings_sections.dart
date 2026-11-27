@@ -1,10 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-import '../../app_build.dart';
 import '../../app_device.dart';
 import '../../core_bridge.dart';
 import '../../download_preferences.dart';
@@ -18,10 +15,10 @@ import '../../resource_settings_editor.dart';
 import '../../window_on_top.dart';
 import '../app_scope.dart';
 import '../player/danmaku_settings.dart';
-import '../update_prompt.dart';
 import '../users/users_view.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
+import '../widgets/choice_panel.dart';
 import '../widgets/group_card.dart';
 import 'appearance_settings.dart';
 import 'backup_actions.dart';
@@ -39,7 +36,6 @@ enum SettingsGroup {
   storage('存储', Icons.folder_outlined),
   proxy('代理', Icons.language_rounded),
   users('用户', Icons.manage_accounts_outlined),
-  about('关于', Icons.info_outline_rounded),
   diagnostics('诊断', Icons.receipt_long_outlined);
 
   const SettingsGroup(this.label, this.icon);
@@ -68,18 +64,6 @@ const _androidDecoders = {
   TelevisionDecoder.hardwareSwapUv: '硬解（修正偏蓝）',
   TelevisionDecoder.hardwareDirect: '硬解（直通）',
 };
-const _links = [
-  [
-    ('GitHub · 重建版', String.fromEnvironment('PROJECT_URL')),
-    ('GitHub · 原作者', 'https://github.com/fish2018'),
-  ],
-  [
-    ('Telegram · 交流群组', String.fromEnvironment('TELEGRAM_GROUP_URL')),
-    ('Telegram · 更新频道', String.fromEnvironment('TELEGRAM_CHANNEL_URL')),
-  ],
-  [('感谢赞助 · mnyyds', 'https://github.com/mnyyds')],
-];
-
 class SettingsSection extends StatelessWidget {
   const SettingsSection({
     super.key,
@@ -112,7 +96,6 @@ class SettingsSection extends StatelessWidget {
               SettingsGroup.storage => _storage(),
               SettingsGroup.proxy => _proxy(context),
               SettingsGroup.users => [UsersView(store: store, open: open)],
-              SettingsGroup.about => _about(context),
               SettingsGroup.diagnostics => _diagnostics(),
               _ => const [],
             },
@@ -250,11 +233,18 @@ class SettingsSection extends StatelessWidget {
           children: [
             SwitchTile(
               title: '双击快退/快进',
-              subtitle: '左侧双击快退，右侧双击快进，关闭时均为暂停',
+              subtitle: '左侧 1/3 双击快退，右侧 1/3 双击快进，关闭时均为暂停',
               value: preferences.doubleTapSeek,
               onChanged: (value) =>
                   savePreferences(preferences.copyWith(doubleTapSeek: value)),
             ),
+            if (preferences.doubleTapSeek)
+              _SeekStepTile(
+                value: preferences.seekStep,
+                onSelected: (step) => savePreferences(
+                  preferences.copyWith(seekStep: step),
+                ),
+              ),
             SwitchTile(
               title: '滑动调节亮度/音量',
               subtitle: '左侧上下滑动调整亮度，右侧上下滑动调整音量',
@@ -639,62 +629,6 @@ class SettingsSection extends StatelessWidget {
     );
   }
 
-  List<Widget> _about(BuildContext context) {
-    final version = AppScope.of(context).version;
-    return [
-      SettingsCard(
-        children: [
-          SettingsTile(
-            title: appName,
-            value: version.isEmpty ? '版本未知' : '版本 $version',
-          ),
-          const _UpdateCheckTile(),
-          SwitchTile(
-            title: '启动时检查更新',
-            subtitle: '应用或已安装站源有新版本时启动提示，可忽略指定版本',
-            value: store.checkUpdates,
-            onChanged: (value) =>
-                saveSetting(context, () => store.setCheckUpdates(value)),
-          ),
-          SwitchTile(
-            title: '匿名使用统计',
-            subtitle: '启动时发送随机编号、版本号、平台和所属版本，用于统计使用人数',
-            value: store.shareUsage,
-            onChanged: (value) =>
-                saveSetting(context, () => store.setShareUsage(value)),
-          ),
-        ],
-      ),
-      for (final links in _links)
-        if (links.any((link) => link.$2.isNotEmpty))
-          SettingsCard(
-            children: [
-              for (final (title, url) in links)
-                if (url.isNotEmpty)
-                  SettingsTile(
-                    title: title,
-                    subtitle: url.replaceFirst('https://', ''),
-                    onTap: () => _openLink(context, url),
-                  ),
-            ],
-          ),
-    ];
-  }
-
-  Future<void> _openLink(BuildContext context, String url) async {
-    final opened = await launchUrl(
-      Uri.parse(url),
-      mode: LaunchMode.externalApplication,
-    ).catchError((_) => false);
-    if (opened) return;
-    await Clipboard.setData(ClipboardData(text: url));
-    if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('无法打开浏览器，链接已复制')));
-    }
-  }
-
   List<Widget> _diagnostics() => [
     SettingsCard(
       children: [
@@ -707,34 +641,6 @@ class SettingsSection extends StatelessWidget {
     ),
     _BackupCard(store: store),
   ];
-}
-
-class _UpdateCheckTile extends StatefulWidget {
-  const _UpdateCheckTile();
-
-  @override
-  State<_UpdateCheckTile> createState() => _UpdateCheckTileState();
-}
-
-class _UpdateCheckTileState extends State<_UpdateCheckTile> {
-  var _busy = false;
-
-  Future<void> _check() async {
-    setState(() => _busy = true);
-    try {
-      await checkUpdateManually(context);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => SettingsTile(
-    title: '检查更新',
-    value: _busy ? '检查中' : null,
-    enabled: !_busy,
-    onTap: _check,
-  );
 }
 
 class _BackupCard extends StatefulWidget {
@@ -916,5 +822,33 @@ class _ProxyDialogState extends State<_ProxyDialog> {
         child: FilledButton(onPressed: _submit, child: const Text('保存')),
       ),
     ],
+  );
+}
+
+/// 双击快进/快退的秒数选择。
+class _SeekStepTile extends StatelessWidget {
+  const _SeekStepTile({required this.value, required this.onSelected});
+  final int value;
+  final ValueChanged<int> onSelected;
+
+  Future<void> _pick(BuildContext context) async {
+    final selected = await showChoicePanel<int>(
+      context: context,
+      title: '快进/快退时长',
+      options: [
+        for (final step in seekStepOptions) ChoiceOption(step, '$step 秒'),
+      ],
+      selected: value,
+      grid: ChoiceGrid.categories,
+    );
+    if (selected != null && selected != value) onSelected(selected);
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsTile(
+    title: '快进/快退时长',
+    subtitle: '双击左右两侧时跳转的秒数',
+    value: '$value 秒',
+    onTap: () => _pick(context),
   );
 }

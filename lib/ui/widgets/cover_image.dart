@@ -108,26 +108,57 @@ class DramaCover extends StatelessWidget {
                 ),
               ),
             ),
-          if (details && (drama.badge.isNotEmpty || drama.episodes > 0))
+          // 集数角标和评分统一放右下角的同一行：角标吃剩余宽度并右对齐截断，
+          // 评分固定在行尾，两者永远同一基线，不会因为有没有评分而上下错位。
+          if (details &&
+              (drama.badge.isNotEmpty ||
+                  drama.episodes > 0 ||
+                  (showScore && drama.score.isNotEmpty)))
             Positioned(
               left: 9,
-              bottom: 9,
-              child: Text(
-                drama.badge.isNotEmpty ? drama.badge : '共 ${drama.episodes} 集',
-                style: const TextStyle(color: Colors.white, fontSize: 12),
-              ),
-            ),
-          if (details && showScore && drama.score.isNotEmpty)
-            Positioned(
               right: 9,
-              bottom: 9,
-              child: Text(
-                drama.score,
-                style: const TextStyle(
-                  color: Color(0xFFFFC542),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                ),
+              bottom: 8,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (drama.badge.isNotEmpty || drama.episodes > 0)
+                    Flexible(
+                      child: Text(
+                        drama.badge.isNotEmpty
+                            ? drama.badge
+                            : '共 ${drama.episodes} 集',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          height: 1.4,
+                          shadows: [
+                            Shadow(color: Color(0xCC000000), blurRadius: 6),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (showScore && drama.score.isNotEmpty) ...[
+                    if (drama.badge.isNotEmpty || drama.episodes > 0)
+                      const SizedBox(width: 6),
+                    Text(
+                      drama.score,
+                      style: const TextStyle(
+                        color: Color(0xFFFFC542),
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        height: 1.4,
+                        shadows: [
+                          Shadow(color: Color(0xCC000000), blurRadius: 6),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
           if (details && drama.vip)
@@ -277,11 +308,15 @@ class _CoverImageState extends State<CoverImage> {
 
   Future<void> _retry(String? path) async {
     if (path != null) {
+      // 三个 key 都要清：带 cacheWidth 的、不带的、以及原始 FileImage。
+      // 只清一个会让上一次的解码失败结果留在 memCache 里，封面永远出不来。
       await ResizeImage.resizeIfNeeded(
         _decodeWidth,
         null,
         FileImage(File(path)),
       ).evict();
+      await FileImage(File(path)).evict();
+      _scaledRetry.remove(path);
     }
     if (!mounted) return;
     _request?.cancel();
@@ -330,9 +365,32 @@ class _CoverImageState extends State<CoverImage> {
   Widget _image(String path) => Image.file(
     File(path),
     fit: BoxFit.cover,
-    cacheWidth: _decodeWidth,
+    // 动图（GIF）不能带 cacheWidth：Skia 的缩放路径对动图会报
+    // "Failed to create image decoder with message 'unimplemented'"，
+    // 一旦报错 errorBuilder 就会把封面永久判为失败。
+    // 不传 cacheWidth：Impeller 下对解密出来的 JPEG/GIF 做缩放解码会报
+    // "Failed to create image decoder with message 'unimplemented'"，封面直接变空。
+    // 图片本身已按封面尺寸下载，交给引擎自己按显示尺寸解码即可。
+    cacheWidth: null,
     excludeFromSemantics: true,
     frameBuilder: fadeInFrameBuilder,
-    errorBuilder: (_, _, _) => _failure(path),
+    errorBuilder: (_, _, _) {
+      // 带 cacheWidth 解码失败时，退回不缩放再给一次机会
+      if (!_scaledRetry.contains(path)) {
+        _scaledRetry.add(path);
+        return Image.file(
+          File(path),
+          fit: BoxFit.cover,
+          excludeFromSemantics: true,
+          frameBuilder: fadeInFrameBuilder,
+          errorBuilder: (_, _, _) => _failure(path),
+        );
+      }
+      return _failure(path);
+    },
   );
+
+  /// 已是完整尺寸解码失败过的路径，避免无限重试。
+  static final _scaledRetry = <String>{};
+
 }

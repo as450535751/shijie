@@ -84,6 +84,8 @@ type nativeInput struct {
 	Page            int                     `json:"page"`
 	Query           string                  `json:"query"`
 	Category        string                  `json:"category"`
+
+	Extend          map[string]string       `json:"extend"`
 	Drama           LibraryDrama            `json:"drama"`
 	Chapter         Chapter                 `json:"chapter"`
 	Index           int                     `json:"index"`
@@ -337,6 +339,9 @@ func nativeDispatch(input nativeInput) (any, error) {
 		}
 		engine := nativeState.engine
 		nativeState.Unlock()
+
+		_, _ = engine.netdiskInit()
+		engine.tvboxEnsureLoaded()
 		return map[string]any{"version": "0.2.17", "standalone": true, "sources": engine.sourceList()}, nil
 	}
 	engine := nativeState.engine
@@ -393,6 +398,51 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "modules":
 		items, err := engine.modules()
 		return map[string]any{"items": items}, err
+
+	case "netdiskStatus":
+		return engine.netdiskStatus()
+	case "netdiskLogin":
+		return engine.netdiskLoginStart(ctx)
+	case "netdiskLoginPoll":
+		return engine.netdiskLoginPoll(ctx, input.Session)
+	case "netdiskLogout":
+		return engine.netdiskLogout(input.Source)
+	case "netdiskShare":
+		return engine.netdiskShare(ctx, input.URL)
+	case "netdiskPlay":
+		return engine.netdiskPlay(ctx, input.URL, input.Index)
+	case "netdiskInfo":
+		return engine.netdiskInfo(), nil
+	case "netdiskOpenShare":
+		return engine.netdiskOpenShare(ctx, input.URL)
+	case "netdiskCleanup":
+		return engine.netdiskCleanup(ctx)
+	case "customAction":
+		return engine.customAction(ctx, input)
+	case "tvboxStatus":
+		return engine.tvboxStatus(), nil
+	case "tvboxSubscribe":
+		res, err := engine.tvboxSubscribe(ctx, input.URL, input.Command)
+		if err != nil {
+			return nil, err
+		}
+		res["sources"] = engine.sourceList()
+		return res, nil
+	case "tvboxClear":
+		res, err := engine.tvboxClear(input.URL)
+		if err != nil {
+			return nil, err
+		}
+		res["sources"] = engine.sourceList()
+		return res, nil
+	case "webViewBridge":
+		return engine.setWebViewBridge(input.Index, input.URL, input.Source, input.Token, input.Device), nil
+	case "spiderBridge":
+		return engine.setSpiderBridge(input.Index), nil
+	case "sourceChallengeUrl":
+		return map[string]any{"url": engine.sourceChallengeURL(input.Source)}, nil
+	case "setSourceNetworkMode":
+		return engine.setSourceNetworkMode(input.Source, input.URL)
 	case "moduleIndex":
 		return engine.moduleStore(ctx)
 	case "prepareModule":
@@ -463,6 +513,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.nativeCached(nativeCatalogKey(input.Source, input.Category)), nil
 	case "categories":
 		items, err := engine.nativeCategories(ctx, input.Source, input.Force)
+		return map[string]any{"items": items}, err
+
+	case "filters":
+		items, err := engine.nativeFilters(ctx, input.Source)
 		return map[string]any{"items": items}, err
 	case "cover":
 		return engine.loadCover(ctx, input.Drama, input.Force)
@@ -632,6 +686,17 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama LibraryDrama
 		return nil, errors.New("请选择有效站源")
 	}
 	raw, chapters, err := p.Detail(ctx, sourceID)
+
+	if _, isTVBox := p.(*tvboxProvider); isTVBox && (err != nil || len(chapters) == 0) {
+		// 订阅里的 jar 站源多半是聚合站：列表条目只是"去别处搜这个词"的占位符，
+		// detailContent 返回空。用片名到其它站源搜一遍，命中就换成真实站源。
+		if altSource, altID, altRaw, altChapters, ok := engine.nativeSearchElsewhere(ctx, drama.Title, source); ok {
+			raw, chapters, err = altRaw, altChapters, nil
+			source, sourceID = altSource, altID
+		} else if err != nil || len(chapters) == 0 {
+			return nil, errors.New("该剧在饭太硬里只有条目、没有分集，其它站源也没搜到同名资源")
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -650,6 +715,53 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama LibraryDrama
 		warning = err.Error()
 	}
 	return map[string]any{"drama": drama, "chapters": chapters, "warning": warning}, nil
+}
+
+// nativeSearchElsewhere 用片名去其它站源找一部能播的剧，给聚合型订阅源兜底。
+func (engine *nativeEngine) nativeSearchElsewhere(ctx context.Context, title, skipSource string) (string, string, Drama, []Chapter, bool) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "", "", Drama{}, nil, false
+	}
+	want := NativeSearchText(title)
+	// 兜底搜索最多花 15 秒，别让一次点开详情卡住整个界面。
+	searchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for _, descriptor := range registeredDescriptors() {
+		if searchCtx.Err() != nil {
+			break
+		}
+		if descriptor.ID == skipSource || descriptor.Group == "tvbox" {
+			continue
+		}
+		p, ok := engine.downloader.provider(descriptor.ID)
+		if !ok {
+			continue
+		}
+		searcher, ok := providerAs[Searcher](p)
+		if !ok {
+			continue
+		}
+		items, _, err := searcher.Search(searchCtx, 1, title)
+		if err != nil || len(items) == 0 {
+			continue
+		}
+		for _, item := range items {
+			if !strings.Contains(NativeSearchText(item.Title), want) {
+				continue
+			}
+			_, sourceID, valid := SplitProviderDramaID(item.ID)
+			if !valid {
+				continue
+			}
+			raw, chapters, err := p.Detail(searchCtx, sourceID)
+			if err != nil || len(chapters) == 0 {
+				continue
+			}
+			return descriptor.ID, sourceID, raw, chapters, true
+		}
+	}
+	return "", "", Drama{}, nil, false
 }
 
 func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput) (nativePlan, error) {

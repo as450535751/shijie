@@ -72,8 +72,12 @@ class DramaSliverGrid extends StatelessWidget {
     this.entered,
     this.showScore = false,
     this.exploreBlur = false,
+    this.heroScope,
+    this.subtitleOf,
   });
   final bool exploreBlur;
+  final String? heroScope;
+  final String? Function(Drama drama)? subtitleOf;
   final double width;
   final List<Drama> items;
   final ValueChanged<Drama> onOpen;
@@ -103,6 +107,7 @@ class DramaSliverGrid extends StatelessWidget {
             autofocus: autofocus && index == 0,
             showScore: showScore,
             exploreBlur: exploreBlur,
+            subtitle: subtitleOf?.call(drama),
             onTap: () => onOpen(drama),
             onMore: onMore == null ? null : () => onMore!(drama),
           ),

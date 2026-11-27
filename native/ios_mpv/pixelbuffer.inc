@@ -1,4 +1,4 @@
-// Included by vo_libmpv.c in the GuoApp iOS libmpv build.
+// included by vo_libmpv.c in the Shijie iOS libmpv build.
 #include <CoreVideo/CoreVideo.h>
 #include <libavutil/hwcontext.h>
 

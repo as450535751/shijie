@@ -76,6 +76,18 @@ type ModuleManifest struct {
 
 	Rankings       []ModuleRanking `json:"rankings"`
 	MediaAuthPaths []string        `json:"mediaAuthPaths"`
+
+	// CustomAction 声明模块提供的「定制功能」：非空时，长按站源会多一个入口，
+	// 点开由模块的 customAction(state, form) 渲染面板（换源、设置等）。
+	CustomAction *ModuleCustomAction `json:"customAction,omitempty"`
+}
+
+// ModuleCustomAction 描述模块的定制功能入口。
+type ModuleCustomAction struct {
+	// Label 按钮文字，留空用「定制功能」
+	Label string `json:"label,omitempty"`
+	// Description 一句话说明，显示在按钮下方
+	Description string `json:"description,omitempty"`
 }
 
 type jsModule struct {
@@ -183,6 +195,8 @@ func (module *jsModule) descriptor() SourceDescriptor {
 		Adult:              *module.manifest.Adult,
 		SkipVIPPrompt:      module.manifest.SkipVIPPrompt,
 		Aliases:            module.manifest.Aliases,
+
+		Hosts:              append([]string(nil), module.manifest.Hosts...),
 		HostSuffixes:       module.manifest.HostSuffixes,
 		BaseURL:            module.manifest.BaseURL,
 		NoHostRotation:     module.manifest.NoHostRotation,

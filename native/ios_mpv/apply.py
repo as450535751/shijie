@@ -1,4 +1,4 @@
-"""Add GuoApp's pixel-buffer render backend to an mpv 0.36.0 source tree."""
+"""Add Shijie's pixel-buffer render backend to an mpv 0.36.0 source tree."""
 
 import argparse
 from pathlib import Path

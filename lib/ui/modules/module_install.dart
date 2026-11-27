@@ -30,19 +30,15 @@ Future<String?> applyModuleInstall(
   return null;
 }
 
-Future<({int succeeded, int failed, String message})> installIndexedModules(
+Future<String> installIndexedModules(
   AppRepository repository,
   LocalStore store,
   List<ModuleIndexEntry> entries, {
   bool enable = true,
-  String verb = '安装',
-  bool Function()? canContinue,
 }) async {
   final failures = <String>[];
   final notices = <String>[];
-  var succeeded = 0;
   for (final entry in entries) {
-    if (canContinue != null && !canContinue()) break;
     try {
       final warning = await applyModuleInstall(
         repository,
@@ -53,21 +49,16 @@ Future<({int succeeded, int failed, String message})> installIndexedModules(
         ),
         enable: enable,
       );
-      succeeded++;
       if (warning != null) notices.add(warning);
     } catch (failure) {
       failures.add('${entry.name}：$failure');
     }
   }
-  final message = succeeded == 0 && failures.isNotEmpty
-      ? '站源$verb失败：${failures.join('；')}'
-      : [
-          '已$verb $succeeded 个站源',
-          if (failures.isNotEmpty)
-            '${failures.length} 个失败：${failures.join('；')}',
-          ...notices,
-        ].join('，');
-  return (succeeded: succeeded, failed: failures.length, message: message);
+  return [
+    '已安装 ${entries.length - failures.length} 个站源',
+    if (failures.isNotEmpty) '${failures.length} 个失败：${failures.join('；')}',
+    ...notices,
+  ].join('，');
 }
 
 Future<void> offerRestoredModules(
@@ -76,7 +67,6 @@ Future<void> offerRestoredModules(
 ) async {
   final wanted = store.takeRestoredModules();
   if (wanted.isEmpty || !store.profile.admin || store.locked) return;
-  final epoch = store.profileEpoch;
   final repository = AppScope.of(context).repository;
   final messenger = ScaffoldMessenger.of(context);
   final List<ModuleIndexEntry> entries;
@@ -108,13 +98,7 @@ Future<void> offerRestoredModules(
     );
     return;
   }
-  if (entries.isEmpty ||
-      !context.mounted ||
-      !store.profile.admin ||
-      store.locked ||
-      store.profileEpoch != epoch) {
-    return;
-  }
+  if (entries.isEmpty || !context.mounted) return;
   final accepted = await showDialog<bool>(
     context: context,
     builder: (_) => BatchInstallDialog(
@@ -126,25 +110,15 @@ Future<void> offerRestoredModules(
       ].join(''),
     ),
   );
-  if (accepted != true ||
-      !context.mounted ||
-      !store.profile.admin ||
-      store.locked ||
-      store.profileEpoch != epoch) {
-    return;
-  }
+  if (accepted != true) return;
   messenger.showSnackBar(SnackBar(content: Text('正在安装 ${entries.length} 个模块')));
-  final result = await installIndexedModules(
+  final summary = await installIndexedModules(
     repository,
     store,
     entries,
     enable: false,
-    canContinue: () =>
-        store.profile.admin && !store.locked && store.profileEpoch == epoch,
   );
-  if (context.mounted && store.profileEpoch == epoch) {
-    messenger.showSnackBar(SnackBar(content: Text(result.message)));
-  }
+  messenger.showSnackBar(SnackBar(content: Text(summary)));
 }
 
 class BatchInstallDialog extends StatelessWidget {

@@ -380,6 +380,68 @@ class LocalStore extends ChangeNotifier {
     _ => true,
   };
 
+  String sourceNetworkMode(String source) =>
+      switch (_settings['sourceNetworkModes']) {
+        final Map modes when modes[source] is String => modes[source] as String,
+        _ => 'follow',
+      };
+
+  Future<void> setSourceNetworkMode(String source, String mode) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      final next = {..._map(_settings['sourceNetworkModes'])};
+      if (mode == 'follow' || mode.isEmpty) {
+        next.remove(source);
+      } else {
+        next[source] = mode;
+      }
+      await _saveSettings({..._settings, 'sourceNetworkModes': next});
+    });
+  }
+
+  /// 用户自定义的分组列表（有序，可新增/重命名/删除）。
+  List<String> get sourceGroups => switch (_settings['sourceGroups']) {
+    final List list => [
+      for (final item in list)
+        if (item is String && item.trim().isNotEmpty) item.trim(),
+    ],
+    _ => const [],
+  };
+
+  Future<void> setSourceGroups(List<String> groups) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      final cleaned = <String>[];
+      for (final item in groups) {
+        final name = item.trim();
+        if (name.isNotEmpty && !cleaned.contains(name)) cleaned.add(name);
+      }
+      await _saveSettings({..._settings, 'sourceGroups': cleaned});
+    });
+  }
+
+  /// 用户给站源手工指定的分组名；空表示跟随后端。
+  String sourceGroupOf(String source) => switch (_settings['sourceGroupOf']) {
+    final Map groups when groups[source] is String => groups[source] as String,
+    _ => '',
+  };
+
+  Future<void> setSourceGroupOf(String source, String group) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      final next = {..._map(_settings['sourceGroupOf'])};
+      if (group.trim().isEmpty) {
+        next.remove(source);
+      } else {
+        next[source] = group.trim();
+      }
+      await _saveSettings({..._settings, 'sourceGroupOf': next});
+    });
+  }
+
   Future<void> setSourceEnabled(String source, bool enabled) {
     if (!SourceSite.isAvailable(source)) {
       return Future.error(StateError('站源无效'));
@@ -518,6 +580,12 @@ class LocalStore extends ChangeNotifier {
         : sources.firstOrNull?.id ?? '';
   }
 
+  /// 站源面板上次停留的分段（''/builtin/tvbox/netdisk）。
+  String get sourceGroup => switch (_userSettings['sourceGroup']) {
+    final String value => value,
+    _ => '',
+  };
+
   DownloadPreferences get downloadPreferences {
     if (locked) return const DownloadPreferences();
     try {
@@ -606,6 +674,9 @@ class LocalStore extends ChangeNotifier {
     if (!allowsSource(value)) return Future.error(StateError('当前用户没有此站源权限'));
     return _userSetting('source', value);
   }
+
+  Future<void> setSourceGroup(String value) =>
+      _userSetting('sourceGroup', value);
 
   Future<void> setDisplayMode(String value) => _displayModes.contains(value)
       ? _setting('displayMode', value)

@@ -7,6 +7,7 @@ type nativeSourceInfo struct {
 	Group           string `json:"group"`
 	GroupName       string `json:"groupName"`
 	EntryName       string `json:"entryName"`
+	CustomAction    *CustomActionButton `json:"customAction,omitempty"`
 	Available       bool   `json:"available"`
 	Search          bool   `json:"search"`
 	Suggestions     bool   `json:"suggestions"`
@@ -42,6 +43,12 @@ func (engine *nativeEngine) sourceList() []nativeSourceInfo {
 		_, info.Devices = providerAs[DeviceProvider](p)
 		_, info.Account = providerAs[AccountProvider](p)
 		_, info.Metadata = providerAs[MetadataEnricher](p)
+		// 模块声明了 customAction 才有这个入口。
+		// 这里不走 providerAs：能力表只由 manifest.capabilities 填充，
+		// customAction 是独立字段，不参与能力声明。
+		if module, ok := p.(*jsProvider); ok {
+			info.CustomAction = module.customActionButton()
+		}
 		list = append(list, info)
 	}
 	return list

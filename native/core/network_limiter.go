@@ -29,6 +29,11 @@ func (backoff *RequestBackoff) Error() string {
 		reason = "：" + backoff.reason
 	}
 	seconds := max(1, int(time.Until(backoff.until).Seconds()+0.999))
+
+	if strings.Contains(reason, "人机验证") {
+		// 人机验证不会因为等待而通过，不要给出「秒后重试」的误导提示。
+		return fmt.Sprintf("%s HTTP %d%s", backoff.host, backoff.status, reason)
+	}
 	return fmt.Sprintf("%s HTTP %d%s，请在 %d 秒后重试", backoff.host, backoff.status, reason, seconds)
 }
 

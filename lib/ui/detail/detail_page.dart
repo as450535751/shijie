@@ -13,7 +13,6 @@ import '../downloads/download_picker_page.dart';
 import '../player/playback_handle.dart';
 import '../player/playback_page.dart';
 import '../shell/app_shell.dart';
-import '../widgets/choice_panel.dart';
 import '../widgets/cover_backdrop.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/focus_ring.dart';
@@ -186,7 +185,6 @@ class _DetailPageState extends State<DetailPage> {
   String? _groupPagerDrama;
   int? _groupTarget;
   bool _groupDragging = false;
-  final _groupScroll = ScrollController();
   final _televisionDetail = GlobalKey<TelevisionDetailState>();
   bool _entered = false;
   PlaybackHandle? _watched;
@@ -211,7 +209,6 @@ class _DetailPageState extends State<DetailPage> {
     _handle?.dispose();
     _details?.dispose();
     _groupPager?.dispose();
-    _groupScroll.dispose();
     super.dispose();
   }
 
@@ -414,6 +411,7 @@ class _DetailPageState extends State<DetailPage> {
     (_) => DownloadPickerPage(store: widget.store, detail: _detail),
   );
 
+  /// index 为**全局**索引；内部换算成线路内位置。
   void _locate(int index) {
     final group = index ~/ episodeGroupSize;
     _details!.selectGroup(group);
@@ -422,7 +420,6 @@ class _DetailPageState extends State<DetailPage> {
       _groupTarget = null;
       pager.jumpToPage(group);
     }
-    _revealGroupChip(group);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final target = _currentEpisode.currentContext;
       if (target == null || !target.mounted) return;
@@ -605,6 +602,10 @@ class _DetailPageState extends State<DetailPage> {
                   child: _episodeHeader(details, m),
                 ),
               ),
+              if (details.routes.length > 1)
+                SliverToBoxAdapter(
+                  child: _routeRow(details, m),
+                ),
               if (details.groupCount > 1)
                 SliverToBoxAdapter(
                   child: SizedBox(
@@ -728,10 +729,18 @@ class _DetailPageState extends State<DetailPage> {
                 height: desktop ? 44 : 48,
                 child: _episodeHeader(details, m),
               ),
+              if (details.routes.length > 1) _routeRow(details, m),
               if (details.groupCount > 1)
                 Padding(
                   padding: const EdgeInsets.only(top: 6),
-                  child: _wideGroupBar(details, m),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (var group = 0; group < details.groupCount; group++)
+                        _groupChip(details, m, group),
+                    ],
+                  ),
                 ),
               Padding(
                 padding: const EdgeInsets.only(top: 14),
@@ -753,49 +762,31 @@ class _DetailPageState extends State<DetailPage> {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: _appBar(details, 64),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final split = constraints.maxWidth - inset * 2 >= side + gap + 480;
-          if (!split) {
-            return SingleChildScrollView(
-              child: _withBackdrop(
-                drama,
-                top + 336,
-                Padding(
-                  padding: EdgeInsets.fromLTRB(inset, top + 4, inset, 40),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: gap,
-                    children: [info, episodes],
-                  ),
-                ),
-              ),
-            );
-          }
-          return _withBackdrop(
-            drama,
-            top + 336,
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: side + inset,
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(inset, top + 4, 0, 40),
-                    child: info,
-                  ),
-                ),
-                SizedBox(width: gap),
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(0, top + 4, inset, 40),
-                    child: episodes,
-                  ),
-                ),
-              ],
+      body: SingleChildScrollView(
+        child: _withBackdrop(
+          drama,
+          top + 336,
+          Padding(
+            padding: EdgeInsets.fromLTRB(inset, top + 4, inset, 40),
+            child: LayoutBuilder(
+              builder: (context, constraints) =>
+                  constraints.maxWidth >= side + gap + 480
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: gap,
+                      children: [
+                        SizedBox(width: side, child: info),
+                        Expanded(child: episodes),
+                      ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: gap,
+                      children: [info, episodes],
+                    ),
             ),
-          );
-        },
+          ),
+        ),
       ),
     );
   }
@@ -1156,9 +1147,9 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Widget _episodeTitle(DramaDetails details, _Metrics m) {
-    final current = details.currentIndex;
+    final current = details.currentGlobalIndex;
     final summary = [
-      '${details.episodes.length} 集',
+      '${details.routedEpisodes.length} 集',
       if (current != null) '当前第 ${details.episodes[current].number} 集',
     ].join(' · ');
     return Row(
@@ -1216,74 +1207,38 @@ class _DetailPageState extends State<DetailPage> {
     await details.selectSeason(season);
   }
 
-  Widget _wideGroupBar(DramaDetails details, _Metrics m) {
-    if (details.groupCount <= 8) {
-      return Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (var group = 0; group < details.groupCount; group++)
-            _groupChip(details, m, group),
-        ],
-      );
-    }
-    return Row(
-      spacing: 8,
-      children: [
-        Expanded(
-          child: SizedBox(
-            height: m.chip + 2,
-            child: ListView.separated(
-              controller: _groupScroll,
-              scrollDirection: Axis.horizontal,
-              itemCount: details.groupCount,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (context, group) => _groupChip(details, m, group),
-            ),
-          ),
-        ),
-        Builder(
-          builder: (anchor) => FocusRing(
-            radius: m.chipRadius,
-            child: OutlinedButton.icon(
-              onPressed: () => unawaited(_openGroupPicker(anchor, details)),
-              style: OutlinedButton.styleFrom(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(m.chipRadius),
-                ),
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                minimumSize: Size(0, m.chip),
-                foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
-                side: BorderSide(
-                  color: Theme.of(context).colorScheme.outlineVariant,
-                ),
-                textStyle: TextStyle(fontSize: m.chipText),
+  /// 多线路时的线路栏。只在分集标题带「线路 · 集名」时出现，
+  /// 和下面的分集分组（按集数分段）互不影响。
+  Widget _routeRow(DramaDetails details, _Metrics m) {
+    final routes = details.routes;
+    final current = details.routeName;
+    final colors = Theme.of(context).colorScheme;
+    return SizedBox(
+      height: m.chip + 6,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+        itemCount: routes.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (_, index) {
+          final route = routes[index];
+          final selected = route.name == current;
+          return ChoiceChip(
+            visualDensity: VisualDensity.compact,
+            label: Text(
+              '${route.name} ${route.entries.length}',
+              style: TextStyle(
+                fontSize: m.chipText - 1,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               ),
-              icon: const Icon(Icons.apps_rounded, size: 16),
-              label: const Text('全部'),
             ),
-          ),
-        ),
-      ],
+            selected: selected,
+            selectedColor: colors.primary.withValues(alpha: 0.16),
+            onSelected: (_) => details.selectRoute(route.name),
+          );
+        },
+      ),
     );
-  }
-
-  Future<void> _openGroupPicker(
-    BuildContext anchor,
-    DramaDetails details,
-  ) async {
-    final picked = await showChoicePanel<int>(
-      context: anchor,
-      title: '选集分段',
-      selected: details.group,
-      grid: ChoiceGrid.categories,
-      options: [
-        for (var group = 0; group < details.groupCount; group++)
-          ChoiceOption(group, details.groupLabel(group)),
-      ],
-    );
-    if (!mounted || picked == null) return;
-    _swipeTo(details, picked);
   }
 
   Widget _groupChip(DramaDetails details, _Metrics m, int group) => _GroupChip(
@@ -1311,7 +1266,7 @@ class _DetailPageState extends State<DetailPage> {
     final pager = _groupPagerFor(details);
     final group = details.group;
     WidgetsBinding.instance.addPostFrameCallback((_) => _followGroup(group));
-    final extent = _cellExtent(details, m);
+    final extent = _cellExtent(m);
     return LayoutBuilder(
       builder: (context, constraints) {
         final columns = _columnsFor(
@@ -1422,10 +1377,6 @@ class _DetailPageState extends State<DetailPage> {
 
   void _swipeTo(DramaDetails details, int group) {
     details.selectGroup(group);
-    _revealGroupChip(group);
-  }
-
-  void _revealGroupChip(int group) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final chip = _groupKey(group).currentContext;
       if (chip == null || !chip.mounted) return;
@@ -1446,20 +1397,14 @@ class _DetailPageState extends State<DetailPage> {
     });
   }
 
-  int _columnsFor(DramaDetails details, _Metrics m, double width) {
-    if (!episodesNamed(details.episodes)) return m.columnsFor(width);
-    return math.max(1, ((width + m.cellGap) / (280 + m.cellGap)).floor());
-  }
+  int _columnsFor(DramaDetails details, _Metrics m, double width) =>
+      episodesNamed(details.routedEpisodes) ? 1 : m.columnsFor(width);
 
-  double _cellExtent(DramaDetails details, _Metrics m) {
-    final named = episodesNamed(details.episodes);
-    final base = named && m.columns == 0 ? 44.0 : m.cell;
-    final text = named && m.columns == 0 ? 14.0 : m.cellText;
-    return math.max(base, MediaQuery.textScalerOf(context).scale(text) + 24);
-  }
+  double _cellExtent(_Metrics m) =>
+      math.max(m.cell, MediaQuery.textScalerOf(context).scale(m.cellText) + 28);
 
   Widget _grid(DramaDetails details, _Metrics m) {
-    final extent = _cellExtent(details, m);
+    final extent = _cellExtent(m);
     return LayoutBuilder(
       builder: (context, constraints) {
         final fade = Motion.of(context, Motion.medium);
@@ -1490,28 +1435,30 @@ class _DetailPageState extends State<DetailPage> {
   ) {
     final current = details.currentIndex;
     final start = group * episodeGroupSize;
-    final episodes = details.episodesIn(group);
-    final named = episodesNamed(details.episodes);
+    // 与播放页同一口径：entries 里同时有全局 index 和集名，别再用 number 反查
+    final entries = details.routeEntries;
+    final visible = entries.skip(start).take(episodeGroupSize).toList();
+    final named = episodesNamed(details.routedEpisodes);
     Widget cell(int offset) {
-      final index = start + offset;
-      final episode = episodes[offset];
+      final pos = start + offset;
+      final entry = visible[offset];
       return _EpisodeCell(
-        key: index == current
+        key: pos == current
             ? _currentEpisode
-            : ValueKey('episode-${episode.number}'),
-        episode: episode,
+            : ValueKey('episode-${entry.index}'),
+        episode: entry.episode,
         named: named,
         metrics: m,
-        current: index == current,
-        watched: current != null && index < current,
-        onPressed: () => _play(index),
+        current: pos == current,
+        watched: current != null && pos < current,
+        onPressed: () => _play(entry.index),
       );
     }
 
     return Column(
       spacing: m.cellGap,
       children: [
-        for (var row = 0; row < episodes.length; row += columns)
+        for (var row = 0; row < visible.length; row += columns)
           SizedBox(
             height: extent,
             child: Row(
@@ -1520,7 +1467,7 @@ class _DetailPageState extends State<DetailPage> {
               children: [
                 for (var offset = row; offset < row + columns; offset++)
                   Expanded(
-                    child: offset < episodes.length
+                    child: offset < visible.length
                         ? cell(offset)
                         : const SizedBox.shrink(),
                   ),
@@ -1610,7 +1557,7 @@ class _EpisodeCell extends StatelessWidget {
     final dark = theme.brightness == Brightness.dark;
     final radius = BorderRadius.circular(metrics.cellRadius);
     final style = TextStyle(
-      fontSize: named && metrics.columns == 0 ? 14 : metrics.cellText,
+      fontSize: metrics.cellText,
       fontWeight: current
           ? FontWeight.w800
           : watched

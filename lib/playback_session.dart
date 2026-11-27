@@ -453,17 +453,12 @@ class PlaybackSession extends ChangeNotifier {
   void _syncMedia() {
     if (_closed) return;
     final controls = MediaControls.instance;
-    if (!_engaged || !_usable || store.locked) {
+    if (!_backgroundPlayback || !_engaged || !_usable || store.locked) {
       controls.release(this);
       return;
     }
     if (!_playIntent && !controls.owns(this)) return;
     final state = player.state;
-    final playing = _playIntent && state.playing;
-    if (!_backgroundPlayback) {
-      controls.track(this, playing, _mediaCommand);
-      return;
-    }
     final opened = ready && _openedIndex == _index;
     controls.update(
       this,
@@ -472,7 +467,7 @@ class PlaybackSession extends ChangeNotifier {
         subtitle: episode.title,
         artwork: repository.knownCover(detail.drama) ?? '',
         active: _playIntent && _error == null,
-        playing: playing,
+        playing: _playIntent && state.playing,
         position: opened ? state.position : Duration.zero,
         duration: opened ? state.duration : Duration.zero,
         rate: state.rate,
@@ -1502,6 +1497,20 @@ class PlaybackSession extends ChangeNotifier {
     _speed = value;
     _notify();
     if (!_boosting) await _setRate(value);
+  }
+
+  /// 双击快进/快退的秒数。
+  Future<void> setSeekStep(int value) async {
+    if (value == preferences.seekStep) return;
+    await _savePreferences(_preferences.copyWith(seekStep: value));
+    _notify();
+  }
+
+  /// 长按临时倍速档位。只在按住期间生效，不改常驻倍速。
+  Future<void> setBoostSpeed(double value) async {
+    if (value == preferences.boostSpeed) return;
+    await _savePreferences(_preferences.copyWith(boostSpeed: value));
+    _notify();
   }
 
   Future<void> setVideoFit(VideoFit value) async {

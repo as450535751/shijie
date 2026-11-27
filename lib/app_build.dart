@@ -1,2 +1,2 @@
-const appName = '小果影视';
-const appSlug = 'guoapp';
+const appName = '视界';
+const appSlug = 'shijie';

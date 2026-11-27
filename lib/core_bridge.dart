@@ -186,6 +186,48 @@ abstract class AppRepository {
   Future<void> uninstallModule(String id) async =>
       throw AppFailure('当前环境不支持卸载模块');
   Future<bool> updateBundledModules() async => false;
+  Future<Map<String, dynamic>> netdiskStatus() async => const {};
+  Future<Map<String, dynamic>> netdiskLogin() async =>
+      throw AppFailure('当前环境不支持网盘登录');
+  Future<Map<String, dynamic>> netdiskLoginPoll(String session) async =>
+      throw AppFailure('当前环境不支持网盘登录');
+  Future<void> netdiskLogout(String provider) async {}
+  Future<Map<String, dynamic>> netdiskShare(String url) async =>
+      throw AppFailure('当前环境不支持网盘分享');
+  Future<Map<String, dynamic>> netdiskPlay(String url, int index) async =>
+      throw AppFailure('当前环境不支持网盘播放');
+  Future<Drama> netdiskOpenShare(String url) async =>
+      throw AppFailure('当前环境不支持网盘分享');
+  Future<Map<String, dynamic>> netdiskCleanup() async => const {};
+  Future<Map<String, dynamic>> customActionUi(
+    String source, {
+    Map<String, dynamic>? state,
+  }) async => throw AppFailure('该站源没有定制功能');
+  Future<Map<String, dynamic>> customActionRun(
+    String source,
+    String action, {
+    Map<String, dynamic>? state,
+    Map<String, dynamic>? form,
+  }) async => throw AppFailure('该站源没有定制功能');
+  Future<Map<String, dynamic>> tvboxStatus() async => const {};
+  Future<Map<String, dynamic>> tvboxSubscribe(
+    String url, {
+    String name = '',
+  }) async => throw AppFailure('当前环境不支持订阅接口');
+  Future<Map<String, dynamic>> tvboxClear([String url = '']) async => const {};
+  Future<String> sourceChallengeUrl(String source) async => '';
+  Future<void> registerWebViewBridge({
+    required int port,
+    required String url,
+    required String source,
+    String cookies = '',
+    String userAgent = '',
+  }) async {}
+  Future<void> registerSpiderBridge(int port) async {}
+  Future<void> setSourceNetworkMode(String source, String mode) async {}
+  Future<Map<String, List<CatalogFilter>>> categoryFilters(
+    String source,
+  ) async => const {};
   Map<String, int> missingSourceDownloads() => const {};
   Future<List<String>> suggestions(String source, String query) async =>
       const [];
@@ -917,6 +959,147 @@ class NativeRepository extends AppRepository {
       return true;
     }
     return false;
+  }
+
+  @override
+  Future<Map<String, dynamic>> netdiskStatus() async =>
+      await _call({'action': 'netdiskStatus'});
+
+  @override
+  Future<Map<String, dynamic>> netdiskLogin() async =>
+      await _call({'action': 'netdiskLogin'});
+
+  @override
+  Future<Map<String, dynamic>> netdiskLoginPoll(String session) async =>
+      await _call({'action': 'netdiskLoginPoll', 'session': session});
+
+  @override
+  Future<void> netdiskLogout(String provider) async {
+    await _call({'action': 'netdiskLogout', 'source': provider});
+  }
+
+  @override
+  Future<Map<String, dynamic>> netdiskShare(String url) async =>
+      await _call({'action': 'netdiskShare', 'url': url});
+
+  @override
+  Future<Map<String, dynamic>> netdiskPlay(String url, int index) async =>
+      await _call({'action': 'netdiskPlay', 'url': url, 'index': index});
+
+  @override
+  Future<Drama> netdiskOpenShare(String url) async {
+    final result = await _call({'action': 'netdiskOpenShare', 'url': url});
+    return Drama.fromJson(Map<String, dynamic>.from(result['drama'] as Map));
+  }
+
+  @override
+  Future<Map<String, dynamic>> netdiskCleanup() async =>
+      await _call({'action': 'netdiskCleanup'});
+
+  @override
+  @override
+  Future<Map<String, dynamic>> customActionUi(
+    String source, {
+    Map<String, dynamic>? state,
+  }) async => await _call({
+    'action': 'customAction',
+    'source': source,
+    'message': jsonEncode(state ?? const <String, dynamic>{}),
+  });
+
+  @override
+  Future<Map<String, dynamic>> customActionRun(
+    String source,
+    String action, {
+    Map<String, dynamic>? state,
+    Map<String, dynamic>? form,
+  }) async => await _call({
+    'action': 'customAction',
+    'source': source,
+    'url': action,
+    'message': jsonEncode(state ?? const <String, dynamic>{}),
+    'command': jsonEncode(form ?? const <String, dynamic>{}),
+  });
+
+  @override
+  Future<Map<String, dynamic>> tvboxStatus() async =>
+      await _call({'action': 'tvboxStatus'});
+
+  @override
+  Future<Map<String, dynamic>> tvboxSubscribe(
+    String url, {
+    String name = '',
+  }) async {
+    final result = await _call({
+      'action': 'tvboxSubscribe',
+      'url': url,
+      'command': name,
+    });
+    if (result['sources'] != null) _installSources(result['sources']);
+    return result;
+  }
+
+  @override
+  Future<Map<String, dynamic>> tvboxClear([String url = '']) async {
+    final result = await _call({'action': 'tvboxClear', 'url': url});
+    if (result['sources'] != null) _installSources(result['sources']);
+    return result;
+  }
+
+  @override
+  Future<String> sourceChallengeUrl(String source) async {
+    final result = await _call({
+      'action': 'sourceChallengeUrl',
+      'source': source,
+    });
+    return result['url'] as String? ?? '';
+  }
+
+  @override
+  Future<void> registerWebViewBridge({
+    required int port,
+    required String url,
+    required String source,
+    String cookies = '',
+    String userAgent = '',
+  }) async {
+    await _call({
+      'action': 'webViewBridge',
+      'index': port,
+      'url': url,
+      'source': source,
+      'token': cookies,
+      'device': userAgent,
+    });
+  }
+
+  @override
+  Future<void> registerSpiderBridge(int port) async {
+    await _call({'action': 'spiderBridge', 'index': port});
+  }
+
+  @override
+  Future<void> setSourceNetworkMode(String source, String mode) async {
+    await _call({
+      'action': 'setSourceNetworkMode',
+      'source': source,
+      'url': mode,
+    });
+  }
+
+  @override
+  Future<Map<String, List<CatalogFilter>>> categoryFilters(
+    String source,
+  ) async {
+    final result = await _call({'action': 'filters', 'source': source});
+    final raw = result['items'] as Map? ?? const {};
+    return {
+      for (final entry in raw.entries)
+        '${entry.key}': [
+          for (final row in (entry.value as List? ?? const []))
+            CatalogFilter.fromJson(Map<String, dynamic>.from(row as Map)),
+        ],
+    };
   }
 
   @override

@@ -17,29 +17,16 @@ import (
 const (
 	moduleIndexFormat  = 1
 	moduleIndexBytes   = 1 << 20
-	moduleFetchTimeout = 10 * time.Second
+	moduleFetchTimeout = 20 * time.Second
 )
 
 var (
-	moduleIndexAddresses = []string{
-		"https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
-		"https://cdn.jsdelivr.net/gh/guoapp-modules/index@main/index.json",
-		"https://fastly.jsdelivr.net/gh/guoapp-modules/index@main/index.json",
-		"https://testingcf.jsdelivr.net/gh/guoapp-modules/index@main/index.json",
-		"https://gh-proxy.org/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
-		"https://gh-proxy.com/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
-		"https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
-		"https://ghfast.top/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
-	}
+	// 模块商店索引。留空表示不启用在线仓库，只支持本地/内置模块安装。
+	// 有自己的索引仓库时，按上面的格式填 raw 地址即可（可填多个，按顺序回落）。
+	moduleIndexAddresses = []string{}
 	moduleFileAddresses = []string{
 		"https://raw.githubusercontent.com/%s/%s/%s",
 		"https://cdn.jsdelivr.net/gh/%s@%s/%s",
-		"https://fastly.jsdelivr.net/gh/%s@%s/%s",
-		"https://testingcf.jsdelivr.net/gh/%s@%s/%s",
-		"https://gh-proxy.org/https://raw.githubusercontent.com/%s/%s/%s",
-		"https://gh-proxy.com/https://raw.githubusercontent.com/%s/%s/%s",
-		"https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/%s/%s/%s",
-		"https://ghfast.top/https://raw.githubusercontent.com/%s/%s/%s",
 	}
 	moduleIndexRepo = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
 	moduleIndexTag  = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)

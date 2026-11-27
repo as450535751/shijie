@@ -61,47 +61,19 @@ def build() -> Path:
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
     if revision != UPSTREAM:
         raise SystemExit(f'iOS libmpv 构建器版本不符：{revision}')
-    run('git', 'restore', '--', 'Makefile', 'cross-files', 'scripts', cwd=source)
+    run('git', 'restore', '--', 'Makefile', 'scripts', cwd=source)
 
     edit(source, 'Makefile', 'BINARIES="meson ninja cmake nasm"',
          'BINARIES="meson ninja cmake"')
-    sdk_path = subprocess.check_output(
-        ['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
-    cross_file = source / 'cross-files/ios-arm64.ini'
-    cross_file.write_text(cross_file.read_text().replace(
-        '/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk',
-        sdk_path))
-    cmake_cross = source / 'cross-files/ios-arm64-cmake.ini'
-    cmake_cross.write_text("[binaries]\ncmake = ['cmake']\n")
-    for script in ('scripts/mbedtls/build.sh', 'scripts/uchardet/build.sh'):
-        edit(source, script,
-             '--cross-file ${PROJECT_DIR}/cross-files/${OS}-${ARCH}.ini \\',
-             '--cross-file ${PROJECT_DIR}/cross-files/${OS}-${ARCH}.ini \\\n'
-             '    --cross-file ${PROJECT_DIR}/cross-files/ios-arm64-cmake.ini \\')
     edit(source, 'scripts/mpv/build.sh', 'patches/mpv-fix-missing-objc.patch',
          'patches/mpv-fix-missing-objc.patch\n' +
          shlex.join([sys.executable, str(HERE / 'apply.py')]) + ' "$SRC_DIR"')
     edit(source, 'scripts/libxml2/meson.build', 'configure_options : [',
          "configure_options : [\n        '--without-lzma',")
-    edit(source, 'scripts/ffmpeg/meson.build', "find_program('pkgconfig')",
-         "find_program('pkg-config')")
-    edit(source, 'scripts/mbedtls/build.sh',
-         "find . -type f -name '*.dylib' -exec sh -c 'mv {} dist/lib' \\;",
-         "find build_cross/subprojects/mbedtls -maxdepth 1 -name '*.dylib' -exec cp -P {} dist/lib \\;\n"
-         "for lib in mbedtls mbedcrypto mbedx509; do\n"
-         "    if [ ! -e \"dist/lib/lib${lib}.dylib\" ]; then\n"
-         "        ver=$(cd dist/lib && ls lib${lib}.*.dylib | head -n 1)\n"
-         "        ln -s \"$ver\" \"dist/lib/lib${lib}.dylib\"\n"
-         "    fi\n"
-         "done")
     edit(source, 'scripts/uchardet/meson.build', 'options.add_cmake_defines({',
-         "options.add_cmake_defines({\n    'CMAKE_POLICY_VERSION_MINIMUM': '3.5',\n    'CMAKE_BUILD_TYPE': 'Release',")
+         "options.add_cmake_defines({\n    'CMAKE_POLICY_VERSION_MINIMUM': '3.5',")
     edit(source, 'scripts/uchardet/build.sh', 'cmake ./subprojects/uchardet',
          'export CMAKE_POLICY_VERSION_MINIMUM=3.5\ncmake ./subprojects/uchardet')
-    edit(source, 'scripts/uchardet/build.sh',
-         "cp 'build_cross/subprojects/uchardet/liblibuchardet.dylib' \"$DYLIB_FILE\"",
-         "CROSS_DYLIB=$(find build_cross/subprojects/uchardet -maxdepth 1 -type f -name 'liblibuchardet*.dylib' | head -n 1)\n"
-         "cp \"$CROSS_DYLIB\" \"$DYLIB_FILE\"")
     edit(source, 'scripts/harfbuzz/build.sh', 'cd ${SRC_DIR}',
          'cd ${SRC_DIR}\nsed -i "" "s/sincosf (/__sincosf (/g" src/OT/glyf/VarCompositeGlyph.hh')
     edit(source, 'scripts/freetype/build.sh', '-Dpng=enabled', '-Dpng=disabled')

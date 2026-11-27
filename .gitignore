@@ -51,3 +51,20 @@ desktop.ini
 /bundled-modules/
 # Widget Preview related
 .widget_preview/
+
+# 构建产物（本项目额外）
+/android/app/src/main/jniLibs/
+/shijie-src/
+
+# 本地路径与凭据
+/android/local.properties
+**/local.properties
+
+# 构建日志（脚本产物，不是源码）
+/*.log
+/scripts/*.log
+
+# 编辑器临时文件
+*.swp
+*.swo
+*~

@@ -272,13 +272,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       return;
     }
     final x = details.localPosition.dx;
-    final side =
-        !full && widget.onFullscreen == null ||
-            !_session.store.playbackPreferences.doubleTapSeek
+    // 横屏非全屏（onFullscreen == null）也要能双击快退快进，
+    // 只有用户自己在设置里关掉 doubleTapSeek 时才禁用。
+    final side = !_session.store.playbackPreferences.doubleTapSeek
         ? 0
-        : x < width / 4
+        : x < width / 3
         ? -1
-        : x > width * 3 / 4
+        : x > width * 2 / 3
         ? 1
         : 0;
     if (_streak != 0) {
@@ -331,7 +331,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     if (steps == 0 || !_session.ready || state.duration <= Duration.zero) {
       return;
     }
-    final target = (state.position.inMilliseconds + steps * 10000).clamp(
+    final step = _session.store.playbackPreferences.seekStep;
+    final target = (state.position.inMilliseconds + steps * step * 1000).clamp(
       0,
       state.duration.inMilliseconds,
     );
@@ -1111,38 +1112,29 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     },
   );
 
+  /// 双击快进/快退角标：小胶囊 + `+Ns` / `-Ns`，贴在对应一侧。
   Widget _streakBadge(bool full) {
     final forward = _streak > 0;
+    final step = _session.store.playbackPreferences.seekStep;
+    final amount = _streak.abs() * step;
     return IgnorePointer(
       child: Align(
-        alignment: Alignment(forward ? .75 : -.75, 0),
+        // 贴在对应一侧、垂直居中
+        alignment: Alignment(forward ? .86 : -.86, 0),
         child: Container(
-          height: 40,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: .5),
-            borderRadius: BorderRadius.circular(20),
+            color: Colors.black.withValues(alpha: .42),
+            borderRadius: BorderRadius.circular(999),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 6,
-            children: [
-              Icon(
-                forward
-                    ? Icons.fast_forward_rounded
-                    : Icons.fast_rewind_rounded,
-                size: 20,
-                color: Colors.white,
-              ),
-              Text(
-                '${forward ? '快进' : '快退'} ${_streak.abs() * 10} 秒',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
+          child: Text(
+            '${forward ? '+' : '-'}${amount}s',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              height: 1.1,
+            ),
           ),
         ),
       ),

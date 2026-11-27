@@ -116,7 +116,6 @@ Future<T?> showAnchoredPanel<T>({
   required BuildContext context,
   required double width,
   required WidgetBuilder builder,
-  ThemeData? theme,
 }) {
   final navigator = Navigator.of(context);
   final overlay = navigator.overlay!.context.findRenderObject()! as RenderBox;
@@ -127,7 +126,6 @@ Future<T?> showAnchoredPanel<T>({
           anchor.localToGlobal(Offset.zero, ancestor: overlay) & anchor.size,
       width: width,
       builder: builder,
-      theme: theme,
       barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     ),
   );
@@ -312,13 +310,11 @@ class _AnchoredRoute<T> extends PopupRoute<T> {
     required this.anchor,
     required this.width,
     required this.builder,
-    this.theme,
     required this.barrierLabel,
   });
   final Rect anchor;
   final double width;
   final WidgetBuilder builder;
-  final ThemeData? theme;
   @override
   final String barrierLabel;
 
@@ -331,21 +327,19 @@ class _AnchoredRoute<T> extends PopupRoute<T> {
 
   @override
   Widget buildPage(BuildContext context, _, _) {
-    final activeTheme = theme ?? Theme.of(context);
-    final colors = activeTheme.colorScheme;
-    final panel = Material(
-      color: colors.surfaceContainerHigh,
-      elevation: 6,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: colors.outlineVariant),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Builder(builder: builder),
-    );
+    final colors = Theme.of(context).colorScheme;
     return CustomSingleChildLayout(
       delegate: _AnchoredLayout(anchor, width),
-      child: theme != null ? Theme(data: activeTheme, child: panel) : panel,
+      child: Material(
+        color: colors.surfaceContainerHigh,
+        elevation: 6,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: colors.outlineVariant),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: builder(context),
+      ),
     );
   }
 
@@ -366,39 +360,25 @@ class _AnchoredLayout extends SingleChildLayoutDelegate {
   final Rect anchor;
   final double width;
   static const _margin = 16.0;
-  static const _gap = 6.0;
-
-  bool _placeAbove(double maxHeight) {
-    final below = maxHeight - anchor.bottom - _gap - _margin;
-    final above = anchor.top - _gap - _margin;
-    return below < 220 && above > below;
-  }
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
-    final maxWidth = math.min(width, constraints.maxWidth - _margin * 2);
-    final above = _placeAbove(constraints.maxHeight);
-    final available = above
-        ? anchor.top - _gap - _margin
-        : constraints.maxHeight - anchor.bottom - _gap - _margin;
+    final top = anchor.bottom + 6;
     return BoxConstraints(
-      maxWidth: maxWidth,
-      minWidth: maxWidth,
-      maxHeight: math.max(0, available),
+      maxWidth: math.min(width, constraints.maxWidth - _margin * 2),
+      minWidth: math.min(width, constraints.maxWidth - _margin * 2),
+      maxHeight: math.max(0, constraints.maxHeight - top - _margin),
     );
   }
 
   @override
-  Offset getPositionForChild(Size size, Size childSize) {
-    final x = (anchor.right - childSize.width).clamp(
+  Offset getPositionForChild(Size size, Size childSize) => Offset(
+    (anchor.right - childSize.width).clamp(
       _margin,
       math.max(_margin, size.width - childSize.width - _margin),
-    );
-    final y = _placeAbove(size.height)
-        ? math.max(_margin, anchor.top - _gap - childSize.height)
-        : anchor.bottom + _gap;
-    return Offset(x.toDouble(), y.toDouble());
-  }
+    ),
+    anchor.bottom + 6,
+  );
 
   @override
   bool shouldRelayout(_AnchoredLayout oldDelegate) =>

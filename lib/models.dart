@@ -11,6 +11,8 @@ class SourceSite {
     this.description, {
     this.group = '',
     this.groupLabel = '',
+    this.customActionLabel = '',
+    this.customActionHint = '',
     this.entryLabel = '',
     this.available = true,
     this.pagedSearch = false,
@@ -29,6 +31,8 @@ class SourceSite {
     json['description'] as String? ?? '',
     group: json['group'] as String? ?? '',
     groupLabel: json['groupName'] as String? ?? '',
+    customActionLabel: (json['customAction'] as Map?)?['label'] as String? ?? '',
+    customActionHint: (json['customAction'] as Map?)?['description'] as String? ?? '',
     entryLabel: json['entryName'] as String? ?? '',
     available: json['available'] == true,
     pagedSearch: json['search'] == true,
@@ -46,6 +50,11 @@ class SourceSite {
   final String description;
   final String group;
   final String groupLabel;
+
+  /// 模块声明了 customAction 时非空，长按菜单会出现这个入口。
+  final String customActionLabel;
+  final String customActionHint;
+  bool get hasCustomAction => customActionLabel.isNotEmpty;
   final String entryLabel;
   final bool available;
   final bool pagedSearch;
@@ -305,7 +314,13 @@ class Episode {
     return text.isNotEmpty && !_numbered.hasMatch(text);
   }
 
-  String get label => named ? title.trim() : '第 $number 集';
+  /// 分集标题。带线路的标题形如「线路名 · 第01集」，展示时只留分隔符之后的部分。
+  String get label {
+    if (!named) return '第 $number 集';
+    final raw = title.trim();
+    final sep = raw.indexOf(' · ');
+    return sep > 0 ? raw.substring(sep + 3).trim() : raw;
+  }
 }
 
 bool episodesNamed(List<Episode> episodes) =>
@@ -550,4 +565,30 @@ List<Map<String, dynamic>> readJsonList(String? value) {
   } catch (_) {
     return [];
   }
+}
+
+class CatalogFilter {
+  const CatalogFilter(this.key, this.name, this.values);
+  final String key;
+  final String name;
+  final List<CatalogFilterValue> values;
+  factory CatalogFilter.fromJson(Map<String, dynamic> json) => CatalogFilter(
+    json['key'] as String? ?? '',
+    json['name'] as String? ?? '',
+    [
+      for (final row in json['values'] as List? ?? const [])
+        CatalogFilterValue.fromJson(Map<String, dynamic>.from(row as Map)),
+    ],
+  );
+}
+
+class CatalogFilterValue {
+  const CatalogFilterValue(this.name, this.value);
+  final String name;
+  final String value;
+  factory CatalogFilterValue.fromJson(Map<String, dynamic> json) =>
+      CatalogFilterValue(
+        json['name'] as String? ?? '',
+        json['value'] as String? ?? '',
+      );
 }

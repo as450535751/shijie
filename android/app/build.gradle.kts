@@ -5,7 +5,7 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val appPackageName = System.getenv("PACKAGE_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "com.guoapp.app"
+val appPackageName = System.getenv("PACKAGE_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "com.shijie.player"
 
 val releaseKey = rootProject.file("key.properties")
 val releaseProperties = Properties()
@@ -22,7 +22,7 @@ if (releaseKey.exists()) {
 val hasReleaseKey = releaseProperties.getProperty("storeFile") != null
 
 android {
-    namespace = "com.guoapp"
+    namespace = "com.shijie.player"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "28.2.13676358"
 
@@ -37,7 +37,19 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["appLabel"] = "小果影视"
+        ndk {
+            abiFilters.clear()
+            // 默认只出 arm64；-PemuAbi=x86_64 时出模拟器用的包
+            val emuAbi = (project.findProperty("emuAbi") as String?)?.trim().orEmpty()
+            if (emuAbi.isEmpty()) {
+                abiFilters.add("arm64-v8a")
+            } else {
+                for (abi in emuAbi.split(",")) {
+                    if (abi.isNotBlank()) abiFilters.add(abi.trim())
+                }
+            }
+        }
+        manifestPlaceholders["appLabel"] = "视界"
         manifestPlaceholders["appBanner"] = "@drawable/tv_banner"
     }
 
@@ -59,6 +71,13 @@ android {
         }
         release {
             signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
+
+            // TVBox 的 spider jar 运行时靠 DexClassLoader 继承 com.github.catvod.crawler.Spider，
+            // 不 keep 就会在真机上报 "Class not found using the boot class loader"。
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
         getByName("profile") {
             signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
@@ -76,6 +95,15 @@ kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
+
+}
+
+dependencies {
+    // TVBox spider jar 通过 DexClassLoader 在运行时链接这些库（R8 看不到引用，
+    // 所以 proguard-rules.pro 里同时 keep），缺失会报 Lokhttp3/ConnectionPool 之类。
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.code.gson:gson:2.11.0")
+    implementation("org.jsoup:jsoup:1.17.2")
 }
 
 flutter { source = "../.." }

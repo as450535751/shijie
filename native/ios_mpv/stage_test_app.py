@@ -1,4 +1,4 @@
-"""Prepare a separate signed GuoApp bundle with an experimental iOS libmpv."""
+"""Prepare a separate signed Shijie bundle with an experimental iOS libmpv."""
 
 import argparse
 from pathlib import Path

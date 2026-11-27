@@ -168,6 +168,51 @@ class PlaybackSettingsList extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 18),
+          Text('长按倍速', style: label),
+          Padding(
+            padding: const EdgeInsets.only(top: 2, bottom: 8),
+            child: Text(
+              '按住画面或方向键时临时使用',
+              style: TextStyle(
+                fontSize: 12,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final speed in boostSpeeds)
+                _Choice(
+                  label: '${speed}x',
+                  selected: speed == session.preferences.boostSpeed,
+                  onSelected: () => _change(() => session.setBoostSpeed(speed)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Text('快进/快退时长', style: label),
+          Padding(
+            padding: const EdgeInsets.only(top: 2, bottom: 8),
+            child: Text(
+              '双击画面左右两侧时跳转的秒数',
+              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+            ),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final step in seekStepOptions)
+                _Choice(
+                  label: '$step 秒',
+                  selected: step == session.preferences.seekStep,
+                  onSelected: () => _change(() => session.setSeekStep(step)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 18),
           Text('清晰度', style: label),
           const SizedBox(height: 10),
           Wrap(

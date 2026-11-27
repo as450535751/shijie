@@ -16,14 +16,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 )
 
 const (
 	modulePackageBytes  = 8 << 20
 	moduleManifestBytes = 64 << 10
 	modulePackageFolder = "module-packages"
-	modulePackageTTL    = time.Hour
 )
 
 var modulePackageToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -99,16 +97,11 @@ func (engine *nativeEngine) prepareModule(ctx context.Context, file, address, in
 		return nativeModuleInfo{}, err
 	}
 	folder := filepath.Join(engine.cacheDirectory, modulePackageFolder)
-	if err := os.MkdirAll(folder, 0o700); err != nil {
+	if err := os.RemoveAll(folder); err != nil {
 		return nativeModuleInfo{}, err
 	}
-	if entries, err := os.ReadDir(folder); err == nil {
-		cutoff := time.Now().Add(-modulePackageTTL)
-		for _, entry := range entries {
-			if info, err := entry.Info(); err == nil && info.ModTime().Before(cutoff) {
-				_ = os.Remove(filepath.Join(folder, entry.Name()))
-			}
-		}
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		return nativeModuleInfo{}, err
 	}
 	token := make([]byte, 16)
 	_, _ = rand.Read(token)

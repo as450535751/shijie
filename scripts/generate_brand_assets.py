@@ -1,10 +1,17 @@
 import argparse
 import io
 import json
+
+import subprocess
 from pathlib import Path
 
 import resvg_py
 from PIL import Image, ImageDraw
+
+try:
+    import resvg_py
+except ImportError:
+    resvg_py = None
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description='从统一图形生成各平台图标与电视横幅；需要 Pillow 和 resvg-py。')

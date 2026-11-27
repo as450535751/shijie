@@ -6,6 +6,7 @@ import '../models.dart';
 import 'app_scope.dart';
 import 'settings/settings_page.dart';
 import 'update_prompt.dart';
+import '../webview_bridge.dart';
 import 'widgets/focus_ring.dart';
 
 var _devicesReady = false;
@@ -35,6 +36,10 @@ class _DeviceRegistrationGateState extends State<DeviceRegistrationGate> {
   Future<void> _open() async {
     if (!mounted) return;
     final repository = AppScope.of(context).repository;
+    // TVBox 订阅源的 spider jar 要靠这个 loopback 端口回连 Kotlin 侧，
+    // 不注册就永远是「安卓 .jar 插件引擎尚未就绪」。
+    await WebViewBridge.ensureSpiderBridge(repository).catchError((_) {});
+    if (!mounted) return;
     final pending = <SourceSite>[
       for (final site in SourceSite.values.where((site) => site.devices))
         if (!await repository.sourceDevices(site.id).catchError((_) => false))
@@ -42,7 +47,7 @@ class _DeviceRegistrationGateState extends State<DeviceRegistrationGate> {
     ];
     var ready = pending.isEmpty;
     if (!ready && mounted) {
-      await runStartupChecks(context, widget.store, checkModules: false);
+      await runStartupChecks(context, widget.store);
       if (!mounted) return;
       ready =
           await showDialog<bool>(

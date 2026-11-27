@@ -11,6 +11,7 @@ import '../detail/detail_page.dart';
 import '../downloads/downloads_page.dart';
 import '../history/history_page.dart';
 import '../modules/modules_page.dart';
+import '../netdisk/netdisk_page.dart';
 import '../shell/app_shell.dart';
 import '../settings/settings_page.dart';
 import '../widgets/drama_tile.dart';
@@ -63,19 +64,25 @@ class MinePage extends StatelessWidget {
     ),
   );
 
-  Widget _userCard(BuildContext context) =>
-      _UserCard(store: store, onTap: () => openUsers(context, store));
-
   void _openModules(BuildContext context) =>
       openPage<void>(context, (_) => ModulesPage(store: store));
 
   void _openSettings(BuildContext context) =>
       openPage<void>(context, (_) => SettingsPage(store: store));
 
+  void _openNetdisk(BuildContext context) =>
+      openPage<void>(context, (_) => NetdiskPage(store: store));
+
   Widget _entries(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     spacing: 12,
     children: [
+      _Entry(
+        icon: Icons.cloud_done_outlined,
+        title: '网盘与订阅',
+        subtitle: '夸克网盘 · 饭太硬 / TVBox',
+        onTap: () => _openNetdisk(context),
+      ),
       if (store.canDownload)
         _Entry(
           icon: Icons.download_rounded,
@@ -120,6 +127,9 @@ class MinePage extends StatelessWidget {
     );
   }
 
+  /// 底栏已经能进历史时，我的页不再重复展示「最近观看」。
+  bool get _showRecent => !store.historyTab;
+
   Widget _phone(BuildContext context) {
     const width = 100.0;
     final history = store.history.take(20).toList();
@@ -127,34 +137,32 @@ class MinePage extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 24),
       children: [
         const PageHeader(title: '我的'),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: _userCard(context),
-        ),
-        SectionHeader(
-          title: '最近观看',
-          action: '全部',
-          onAction: () => _openHistory(context),
-        ),
-        const SizedBox(height: 6),
-        if (history.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: _EmptyHistory(height: 150),
-          )
-        else
-          SizedBox(
-            height: ProgressPoster.extentFor(context, width),
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              itemCount: history.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 10),
-              itemBuilder: (context, index) =>
-                  _poster(context, history[index], width),
-            ),
+        if (_showRecent) ...[
+          SectionHeader(
+            title: '最近观看',
+            action: '全部',
+            onAction: () => _openHistory(context),
           ),
-        const SizedBox(height: 16),
+          const SizedBox(height: 6),
+          if (history.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: _EmptyHistory(height: 150),
+            )
+          else
+            SizedBox(
+              height: ProgressPoster.extentFor(context, width),
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: history.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
+                itemBuilder: (context, index) =>
+                    _poster(context, history[index], width),
+              ),
+            ),
+          const SizedBox(height: 16),
+        ],
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: _entries(context),
@@ -175,28 +183,30 @@ class MinePage extends StatelessWidget {
         final summary = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _userCard(context),
-            const SizedBox(height: 16),
             _entries(context),
           ],
         );
-        final recent = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SectionHeader(
-              title: '最近观看',
-              action: '全部',
-              onAction: () => _openHistory(context),
-              padding: split ? const EdgeInsets.only(left: 4) : sectionPadding,
-            ),
-            const SizedBox(height: 10),
-            _historyGrid(
-              context,
-              split ? width - side - gap : width,
-              desktop: desktop,
-            ),
-          ],
-        );
+        final recent = _showRecent
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SectionHeader(
+                    title: '最近观看',
+                    action: '全部',
+                    onAction: () => _openHistory(context),
+                    padding: split
+                        ? const EdgeInsets.only(left: 4)
+                        : sectionPadding,
+                  ),
+                  const SizedBox(height: 10),
+                  _historyGrid(
+                    context,
+                    split ? width - side - gap : width,
+                    desktop: desktop,
+                  ),
+                ],
+              )
+            : const SizedBox.shrink();
         return ListView(
           padding: const EdgeInsets.only(bottom: 32),
           children: [
@@ -255,39 +265,41 @@ class MinePage extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   spacing: 14,
                   children: [
-                    Semantics(
-                      header: true,
-                      child: const Text(
-                        '最近观看',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
+                    if (_showRecent)
+                      Semantics(
+                        header: true,
+                        child: const Text(
+                          '最近观看',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
-                    ),
-                    if (recent.isEmpty)
-                      const _EmptyHistory(height: 200)
-                    else
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        spacing: gap,
-                        children: [
-                          for (final (index, entry) in recent.indexed)
-                            _poster(
-                              context,
-                              entry,
-                              tile,
-                              focusNode: index == 0 ? entryFocus : null,
+                    if (_showRecent)
+                      if (recent.isEmpty)
+                        const _EmptyHistory(height: 200)
+                      else
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: gap,
+                          children: [
+                            for (final (index, entry) in recent.indexed)
+                              _poster(
+                                context,
+                                entry,
+                                tile,
+                                focusNode: index == 0 ? entryFocus : null,
+                              ),
+                            SizedBox(
+                              width: tile,
+                              child: _AllHistoryTile(
+                                count: history.length,
+                                onTap: () => _openHistory(context),
+                              ),
                             ),
-                          SizedBox(
-                            width: tile,
-                            child: _AllHistoryTile(
-                              count: history.length,
-                              onTap: () => _openHistory(context),
-                            ),
-                          ),
-                        ],
-                      ),
+                          ],
+                        ),
                   ],
                 ),
                 Row(
@@ -383,82 +395,16 @@ class MinePage extends StatelessWidget {
   }
 }
 
-class _UserCard extends StatelessWidget {
-  const _UserCard({required this.store, required this.onTap});
-  final LocalStore store;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final profile = store.profile;
-    return FocusRing(
-      radius: 20,
-      child: Material(
-        color: colors.surfaceContainer,
-        borderRadius: BorderRadius.circular(20),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              spacing: 14,
-              children: [
-                Container(
-                  width: 48,
-                  height: 48,
-                  decoration: BoxDecoration(
-                    color: colors.primaryContainer,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.person_rounded,
-                    size: 26,
-                    color: colors.onPrimaryContainer,
-                  ),
-                ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: 2,
-                    children: [
-                      Text(
-                        profile.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        '${profile.admin ? '管理员' : '普通用户'} · 轻点切换用户',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: colors.onSurfaceVariant,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _Entry extends StatelessWidget {
-  const _Entry({required this.icon, required this.title, required this.onTap});
+  const _Entry({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    this.subtitle,
+  });
   final IconData icon;
   final String title;
+  final String? subtitle;
   final VoidCallback onTap;
 
   @override
@@ -481,12 +427,31 @@ class _Entry extends StatelessWidget {
                 children: [
                   Icon(icon, size: 22, color: colors.onSurfaceVariant),
                   Expanded(
-                    child: Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w500,
-                      ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        if (subtitle != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              subtitle!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                   Icon(
