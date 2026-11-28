@@ -10,6 +10,7 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
+import '../../desktop_player_bindings.dart';
 import '../app_scope.dart';
 import '../detail/season_strip.dart';
 import '../downloads/download_actions.dart';
@@ -490,6 +491,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   late final _inputs = PlayerInputController(
     session: () => _session,
+    scope: PlayerInputScope.video,
     onHint: _say,
     onFullscreen: () => _rotate(
       MediaQuery.sizeOf(context).width > MediaQuery.sizeOf(context).height,

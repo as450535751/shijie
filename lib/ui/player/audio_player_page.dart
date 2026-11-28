@@ -9,6 +9,7 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
+import '../../desktop_player_bindings.dart';
 import '../app_scope.dart';
 import '../downloads/download_actions.dart';
 import '../downloads/download_picker_page.dart';
@@ -50,6 +51,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     with WidgetsBindingObserver {
   late final _inputs = PlayerInputController(
     session: () => _session,
+    scope: PlayerInputScope.audio,
     seekStep: _seekStep.inSeconds,
   );
   final List<StreamSubscription<dynamic>> _subscriptions = [];
@@ -367,28 +369,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
         body: DesktopPlayerShortcuts(
           store: widget.store,
           controller: _inputs,
-          fallback: {
-            const SingleActivator(LogicalKeyboardKey.space):
-                _session.togglePlayback,
-            const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
-                _seekBy(-_seekStep),
-            const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
-                _seekBy(_seekStep),
-            const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
-                _session.changeVolume(5),
-            const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
-                _session.changeVolume(-5),
-            const SingleActivator(LogicalKeyboardKey.keyM): _session.toggleMute,
-            const SingleActivator(LogicalKeyboardKey.pageUp): () {
-              if (_session.hasPrevious) unawaited(_session.previous());
-            },
-            const SingleActivator(LogicalKeyboardKey.pageDown): () {
-              if (_session.hasNext) unawaited(_session.next());
-            },
-          },
-          child: Focus(
-            autofocus: true,
-            child: Stack(
+          child: Stack(
               fit: StackFit.expand,
               children: [
                 CoverBackdrop(
@@ -412,8 +393,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                     return _narrow();
                   },
                 ),
-              ],
-            ),
+            ],
           ),
         ),
       ),
@@ -748,7 +728,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
   }
 
   Widget _artwork({required bool fade, double? maxHeight}) {
-    return PlayerWheelRegion(
+    return PlayerPointerRegion(
       controller: _inputs,
       child: _artworkBody(fade: fade, maxHeight: maxHeight),
     );

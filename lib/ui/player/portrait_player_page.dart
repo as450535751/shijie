@@ -10,6 +10,7 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
+import '../../desktop_player_bindings.dart';
 import '../app_scope.dart';
 import '../downloads/download_actions.dart';
 import '../theme/app_theme.dart';
@@ -56,6 +57,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   late final _pages = PageController(initialPage: _session.index);
   late final _inputs = PlayerInputController(
     session: () => _session,
+    scope: PlayerInputScope.portrait,
     onFullscreen: widget.onFullscreen,
     onHint: _say,
   );

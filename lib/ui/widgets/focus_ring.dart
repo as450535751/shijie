@@ -19,16 +19,21 @@ EditableTextState? focusedTextField() => FocusManager
     ?.findAncestorStateOfType<EditableTextState>();
 
 class KeyboardControls extends InheritedWidget {
-  const KeyboardControls({super.key, required super.child});
+  const KeyboardControls({super.key, this.handles, required super.child});
+
+  /// 判断某个按键是否已由播放器处理，避免和焦点系统抢键。
+  final bool Function(KeyEvent event)? handles;
 
   @override
   bool updateShouldNotify(KeyboardControls oldWidget) => false;
 }
 
-bool keyboardControlsFocused() =>
-    FocusManager.instance.primaryFocus?.context
-        ?.getInheritedWidgetOfExactType<KeyboardControls>() !=
-    null;
+bool keyboardControlsFocused([KeyEvent? event]) {
+  final controls = FocusManager.instance.primaryFocus?.context
+      ?.getInheritedWidgetOfExactType<KeyboardControls>();
+  return controls != null &&
+      (event == null || (controls.handles?.call(event) ?? true));
+}
 
 bool textFieldKeepsKey(LogicalKeyboardKey key) {
   final value = focusedTextField()?.textEditingValue;
