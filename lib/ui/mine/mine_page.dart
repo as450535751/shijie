@@ -80,7 +80,7 @@ class MinePage extends StatelessWidget {
       _Entry(
         icon: Icons.cloud_done_outlined,
         title: '网盘与订阅',
-        subtitle: '夸克网盘 · 饭太硬 / TVBox',
+        subtitle: '夸克 / UC 网盘 · 饭太硬 / TVBox',
         onTap: () => _openNetdisk(context),
       ),
       if (store.canDownload)
