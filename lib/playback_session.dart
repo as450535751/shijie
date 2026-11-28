@@ -40,6 +40,40 @@ Future<String> _swapChromaShader() async {
   return file.path;
 }
 
+/// 视频本身的显示宽高比（display aspect ratio）。
+///
+/// 优先级：aspect（mpv 直接给的宽高比，与窗口无关）
+///       → dw/dh（按宽高比缩放后的尺寸）
+///       → w/h（原始分辨率）
+/// 都用不了时返回 null。
+///
+/// 注意不能只用 w/h：部分容器（如带旋转元数据的 mp4）在切全屏时
+/// 这两个值会跟着窗口刷新，起播阶段会来回跳。
+double? videoAspectRatio(VideoParams parameters) {
+  final aspect = parameters.aspect;
+  if (aspect != null && aspect > 0) {
+    final rotation = (parameters.rotate ?? 0) % 180;
+    // 旋转 90/270 度时宽高互换
+    return rotation == 90 ? 1 / aspect : aspect;
+  }
+  final dw = parameters.dw ?? 0;
+  final dh = parameters.dh ?? 0;
+  if (dw > 0 && dh > 0) return dw / dh;
+  final w = parameters.w ?? 0;
+  final h = parameters.h ?? 0;
+  if (w > 0 && h > 0) {
+    final rotation = (parameters.rotate ?? 0) % 180;
+    return rotation == 90 ? h / w : w / h;
+  }
+  return null;
+}
+
+/// 视频是否本身是横屏（宽高比明显大于 1）。
+bool videoLooksWide(VideoParams parameters) {
+  final ratio = videoAspectRatio(parameters);
+  return ratio != null && ratio > 1.05;
+}
+
 Size? videoDisplaySize(VideoParams parameters) {
   final width = (parameters.dw ?? 0) > 0 ? parameters.dw! : parameters.w ?? 0;
   final height = (parameters.dh ?? 0) > 0 ? parameters.dh! : parameters.h ?? 0;
@@ -149,6 +183,8 @@ class PlaybackSession extends ChangeNotifier {
     _subscriptions.clear();
     final size = videoDisplaySize(player.state.videoParams);
     if (size != null) _videoSize = size;
+    final natural = videoAspectRatio(player.state.videoParams);
+    if (natural != null) _naturalRatio = natural;
     if (audioOnly(player.state.tracks)) _audioDetected = true;
     _buffering(player.state.buffering);
     final stream = player.stream;
@@ -185,7 +221,22 @@ class PlaybackSession extends ChangeNotifier {
       stream.videoParams.listen((parameters) {
         final size = videoDisplaySize(parameters);
         if (size == null || _closed) return;
+        final previous = _videoSize;
         _videoSize = size;
+        final natural = videoAspectRatio(parameters);
+        if (natural != null) _naturalRatio = natural;
+        if (previous != size) {
+          // 起播阶段尺寸会变好几次，记下来才好判断「为什么判成竖屏」。
+          debugPrint(
+            '[size] display=${size.width.toStringAsFixed(0)}x'
+            '${size.height.toStringAsFixed(0)} '
+            'aspect=${(videoAspectRatio(parameters) ?? 0).toStringAsFixed(3)} '
+            'w=${parameters.w} h=${parameters.h} '
+            'dw=${parameters.dw} dh=${parameters.dh} '
+            'rotate=${parameters.rotate} '
+            'wide=${videoLooksWide(parameters)}',
+          );
+        }
         _notify();
         unawaited(_logVideoOutput(parameters));
       }),
@@ -268,6 +319,8 @@ class PlaybackSession extends ChangeNotifier {
   late final PlaybackLoader _loader;
   late final PlaybackPreloader _preloader;
   bool _preloading = false;
+  /// 视频本身的宽高比（与窗口无关），用于判断横竖屏。
+  double? _naturalRatio;
   final _recovery = PlaybackRecovery();
   final _health = PlaybackHealth();
   final int _epoch;
@@ -355,6 +408,15 @@ class PlaybackSession extends ChangeNotifier {
     null => 9 / 16,
   };
   bool get aspectKnown => _videoSize != null;
+
+  /// 视频本身是横屏。用 aspect 判定，不受窗口尺寸影响。
+  bool get naturalWide {
+    final ratio = _naturalRatio;
+    if (ratio == null) return false;
+    return ratio > 1.05;
+  }
+
+  bool get naturalKnown => _naturalRatio != null;
   bool get audio => episode.audio || _audioDetected;
   VideoFit get videoFit => _videoFit;
   double get speed => _speed;

@@ -51,12 +51,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   PlaybackSession get _session => widget.handle.session;
 
-  /// 判定「横屏视频」。起播阶段宽高未知时返回 false，
-  /// 但只有宽高比明显大于 1 才算，避免 1:1 附近来回抖动。
-  bool _measure() =>
-      _session.aspectKnown &&
-      _session.aspectRatio > 1.05 &&
-      !_session.audio;
+  /// 判定「横屏视频」。
+  /// 用视频原始分辨率（w/h）而不是 aspectRatio —— 后者基于显示尺寸，
+  /// 会随窗口和全屏状态变化，起播阶段判断不稳。
+  bool _measure() => _session.naturalWide && !_session.audio;
 
   bool get _television =>
       AppScope.formFactorOf(context) == FormFactor.television;
@@ -107,7 +105,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       // 转回竖屏再转回去，表现为「进了横屏又自己退出来」。
       // 真正需要释放的场合只有：整集都是竖屏（_wideVideo 稳定为 false
       // 且已确认过尺寸），见下面的 _maybeAutoLandscape。
-      if (wasWide && !wide && _autoLandscapeApplied && _session.aspectKnown) {
+      if (wasWide && !wide && _autoLandscapeApplied && _session.naturalKnown) {
         _autoLandscapeApplied = false;
         unawaited(AppDevice.releaseOrientation());
       }
@@ -122,19 +120,30 @@ class _PlaybackPageState extends State<PlaybackPage> {
   /// 横屏视频默认横屏播放：确认是横屏后切到锁定横屏。
   /// 只在手机形态、非电视、视频确实是横屏时触发一次。
   void _maybeAutoLandscape() {
-    if (_autoLandscapeApplied ||
-        !mounted ||
-        !widget.store.playbackPreferences.autoLandscapeForWide ||
-        !_wideVideo ||
-        // 宽高还没确认时不要动方向，否则会先转横屏再被后面的
-        // 尺寸变化打回竖屏。
-        !_session.aspectKnown ||
-        _television ||
-        AppScope.formFactorOf(context) != FormFactor.phone) {
+    final reason = _autoLandscapeBlocked();
+    if (reason != null) {
+      debugPrint('[autoLandscape] skip: $reason wide=$_wideVideo '
+          'natural=${_session.naturalKnown}');
       return;
     }
     _autoLandscapeApplied = true;
-    unawaited(AppDevice.setPlayerOrientation(PlayerOrientation.lockedLandscape));
+    debugPrint('[autoLandscape] apply lockedLandscape');
+    // 用 autoLandscape 而不是 lockedLandscape：后者会挂重力监听，
+    // 重力方向还没转过来时会把刚锁好的横屏解除。
+    unawaited(AppDevice.setPlayerOrientation(PlayerOrientation.autoLandscape));
+  }
+
+  /// 返回不能自动横屏的原因；null 表示可以执行。
+  String? _autoLandscapeBlocked() {
+    if (_autoLandscapeApplied) return 'done';
+    if (!mounted) return 'unmounted';
+    if (!widget.store.playbackPreferences.autoLandscapeForWide) return 'disabled';
+    if (!_wideVideo) return 'notWide';
+    // 宽高还没确认时不要动方向，否则会先转横屏再被后面的尺寸变化打回竖屏。
+    if (!_session.naturalKnown) return 'aspectUnknown';
+    if (_television) return 'television';
+    if (AppScope.formFactorOf(context) != FormFactor.phone) return 'notPhone';
+    return null;
   }
 
   void _holdOrientation(bool locked) {

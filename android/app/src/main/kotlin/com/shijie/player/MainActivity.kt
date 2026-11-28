@@ -169,6 +169,17 @@ class MainActivity : FlutterActivity() {
                 heldOrientationMode = null
                 applyPlayerOrientation(held)
             }
+            // autoLandscape：进入播放时按视频方向自动锁横屏。
+            // 与 lockedLandscape 的区别是不挂重力监听 —— 那个监听会在
+            // 重力方向还没转过来时把刚锁好的横屏又解除掉。
+            "autoLandscape" -> {
+                heldOrientationMode = null
+                orientationListener?.disable()
+                orientationListener = null
+                orientationMode = "lockedLandscape"
+                requestedOrientation =
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
             else -> {
                 heldOrientationMode = null
                 applyPlayerOrientation(mode)

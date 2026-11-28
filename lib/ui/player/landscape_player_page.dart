@@ -95,7 +95,12 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (widget.onFullscreen == null && widget.followSensor) {
-      unawaited(AppDevice.setPlayerOrientation(PlayerOrientation.auto));
+      // 自动横屏已经把方向锁成横屏时不要覆盖成 auto ——
+      // 这个页面在锁屏后会立刻被创建，此时设 auto 会把刚锁好的横屏
+      // 撤销，表现为「进入横屏后又弹回非全屏」。
+      if (!AppDevice.playerOrientationIsLockedLandscape) {
+        unawaited(AppDevice.setPlayerOrientation(PlayerOrientation.auto));
+      }
     }
     _session.addListener(_bind);
     _tabs.addListener(_tabChanged);

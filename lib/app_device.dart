@@ -92,6 +92,12 @@ class AppDevice {
     _phoneMode ? PlayerOrientation.lockedPortrait : PlayerOrientation.auto,
   );
 
+  /// 当前是否锁定在横屏（含自动横屏）。
+  /// 供播放页判断是否该跳过「重置为 auto」。
+  static bool get playerOrientationIsLockedLandscape =>
+      _orientation == PlayerOrientation.lockedLandscape ||
+      _orientation == PlayerOrientation.autoLandscape;
+
   static Future<void> setPlayerOrientation(PlayerOrientation orientation) {
     _orientation = orientation;
     _heldOrientation = null;
@@ -123,7 +129,11 @@ class AppDevice {
   static Future<void> _sendOrientation(String mode) async {
     try {
       await channel.invokeMethod<void>('setPlayerOrientation', {'mode': mode});
-    } catch (_) {}
+      debugPrint('[orient] sent $mode');
+    } catch (error) {
+      // 别静默吞：方向切换失败是「自动横屏不生效」的常见原因。
+      debugPrint('[orient] failed $mode: $error');
+    }
   }
 
   static Future<void> _preferOrientation(PlayerOrientation orientation) async {
@@ -132,7 +142,8 @@ class AppDevice {
           ? PlayerOrientation.landscape
           : orientation) {
         PlayerOrientation.landscape ||
-        PlayerOrientation.lockedLandscape => const [
+        PlayerOrientation.lockedLandscape ||
+        PlayerOrientation.autoLandscape => const [
           DeviceOrientation.landscapeLeft,
           DeviceOrientation.landscapeRight,
         ],
@@ -233,6 +244,10 @@ class AppDevice {
 enum PlayerOrientation {
   landscape,
   lockedLandscape,
+
+  /// 按视频方向自动锁横屏：锁住横屏但不挂重力监听。
+  /// [lockedLandscape] 会跟随重力，重力还没转过来时会把锁定的横屏解除。
+  autoLandscape,
   portrait,
   lockedPortrait,
   auto,
