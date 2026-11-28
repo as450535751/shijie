@@ -428,6 +428,27 @@ class LocalStore extends ChangeNotifier {
     _ => '',
   };
 
+  /// 自定义模块仓库地址；空表示用内置索引。
+  String get moduleMirror => switch (_settings['moduleMirror']) {
+    final String value => value.trim(),
+    _ => '',
+  };
+
+  Future<void> setModuleMirror(String address) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      final text = address.trim();
+      final next = {..._settings};
+      if (text.isEmpty) {
+        next.remove('moduleMirror');
+      } else {
+        next['moduleMirror'] = text;
+      }
+      await _saveSettings(next);
+    });
+  }
+
   Future<void> setSourceGroupOf(String source, String group) {
     final epoch = _epoch;
     return _queue(() async {

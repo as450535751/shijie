@@ -96,6 +96,7 @@ class _ModulesPageState extends State<ModulesPage>
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refresh();
+      _customMirror = widget.store.moduleMirror;
       _loadIndex();
     });
   }
@@ -195,7 +196,14 @@ class _ModulesPageState extends State<ModulesPage>
     controller.dispose();
     if (value == null || !mounted) return;
     final address = _normalizeMirror(value);
-    if (address.isNotEmpty && address == _customMirror) return;
+    if (address == _customMirror) return;
+    // 地址本身要落盘，否则重启/重装后会退回默认索引
+    try {
+      await widget.store.setModuleMirror(address);
+    } catch (_) {
+      if (mounted) _show('仓库地址未能保存，本次仍然生效');
+    }
+    if (!mounted) return;
     await _loadIndex(mirror: address);
   }
 
