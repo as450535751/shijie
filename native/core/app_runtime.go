@@ -409,6 +409,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.netdiskLoginStart(ctx)
 	case "netdiskLoginPoll":
 		return engine.netdiskLoginPoll(ctx, input.Session)
+	case "netdiskSetCookie":
+		return engine.netdiskSetCookie(input.Source, input.Token)
 	case "netdiskLogout":
 		return engine.netdiskLogout(input.Source)
 	case "netdiskShare":

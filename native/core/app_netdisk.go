@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"time"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,6 +82,44 @@ func (engine *nativeEngine) netdiskStatus() (map[string]any, error) {
 		ready[name] = err == nil && netdisk.ProviderReady(creds)
 	}
 	return map[string]any{"loggedIn": status, "ready": ready}, nil
+}
+
+// netdiskSetCookie 用网页端 Cookie 直接登录 UC 网盘。
+// UC 没有扫码登录接口，只能粘贴浏览器里的完整 Cookie。
+func (engine *nativeEngine) netdiskSetCookie(provider, rawCookie string) (bool, error) {
+	rt, err := engine.netdiskInit()
+	if err != nil {
+		return false, err
+	}
+	if provider != "quark" && provider != "uc" {
+		return false, errors.New("不支持的网盘类型")
+	}
+	cookies := make([]netdisk.Cookie, 0)
+	for _, part := range strings.Split(rawCookie, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, value, ok := strings.Cut(part, "=")
+		name = strings.TrimSpace(name)
+		value = strings.TrimSpace(value)
+		if !ok || name == "" || value == "" {
+			continue
+		}
+		cookies = append(cookies, netdisk.Cookie{Name: name, Value: value})
+	}
+	creds := &netdisk.Credentials{
+		Provider: provider,
+		Cookies:  cookies,
+		SavedAt:  time.Now().Unix(),
+	}
+	if !netdisk.ProviderReady(creds) {
+		return false, errors.New("Cookie 不完整（缺少 __puus），请从网页端复制完整 Cookie")
+	}
+	if err := rt.store.Put(creds); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // netdiskLoginStart 生成扫码登录二维码。

@@ -67,10 +67,12 @@ class _SwipeControlsState extends State<SwipeControls> {
 
   void _seekUpdate(DragUpdateDetails details) {
     final from = _seekFrom;
-    if (from == null) return;
+    // context.size 在 widget 已卸载时是 null，用 ! 解包会直接崩。
+    final size = context.size;
+    if (from == null || size == null || size.width <= 0) return;
     final preferences = _session.store.playbackPreferences;
     final span = math.min(_duration, preferences.swipeSeekSpan);
-    final offset = _seekOffset + details.delta.dx / context.size!.width * span;
+    final offset = _seekOffset + details.delta.dx / size.width * span;
     final clamped = offset.clamp(-from, _duration - from).toDouble();
     setState(() => _seekOffset = clamped);
 
@@ -106,7 +108,9 @@ class _SwipeControlsState extends State<SwipeControls> {
   }
 
   Future<void> _levelStart(DragStartDetails details) async {
-    final level = details.localPosition.dx < context.size!.width / 2
+    final size = context.size;
+    if (size == null || size.width <= 0 || size.height <= 0) return;
+    final level = details.localPosition.dx < size.width / 2
         ? _Level.brightness
         : _Level.volume;
     setState(() {
@@ -123,8 +127,9 @@ class _SwipeControlsState extends State<SwipeControls> {
   }
 
   void _levelUpdate(DragUpdateDetails details) {
-    if (_level == null) return;
-    final delta = -details.delta.dy / context.size!.height;
+    final size = context.size;
+    if (_level == null || size == null || size.height <= 0) return;
+    final delta = -details.delta.dy / size.height;
     if (_value case final value?) {
       _apply(value + delta);
     } else {

@@ -81,7 +81,8 @@ const detailPhoneMetrics = DetailMetrics(
   cellRadius: 12,
   cellText: 16,
   cellGap: 10,
-  columns: 5,
+  // 不写死列数：按每格 64 宽自动算，小屏少排几列也不会挤。
+  cellWidth: 64,
 );
 
 const detailDesktopMetrics = DetailMetrics(

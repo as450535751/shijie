@@ -46,8 +46,10 @@ class _NetdiskPageState extends State<NetdiskPage> {
   final _link = TextEditingController();
   final _tvboxUrl = TextEditingController();
   bool _loading = false;
-  bool _loggedIn = false;
-  String _status = '';
+  bool _quarkLoggedIn = false;
+  bool _ucLoggedIn = false;
+  String _quarkStatus = '';
+  String _ucStatus = '';
   String _tvboxSummary = '未订阅饭太硬 / TVBox 接口';
   List<Map<String, dynamic>> _tvboxSubs = const [];
   final _tvboxName = TextEditingController();
@@ -57,7 +59,11 @@ class _NetdiskPageState extends State<NetdiskPage> {
   @override
   void initState() {
     super.initState();
-    _refreshStatus();
+    // 首帧之后再拉状态：initState 里直接发请求，回调 setState 时
+    // widget 可能还没挂到树上。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _refreshStatus();
+    });
   }
 
   @override
@@ -81,8 +87,10 @@ class _NetdiskPageState extends State<NetdiskPage> {
           Map<String, dynamic>.from(row as Map),
       ];
       setState(() {
-        _loggedIn = ready['quark'] == true;
-        _status = _loggedIn ? '夸克已登录' : '夸克未登录';
+        _quarkLoggedIn = ready['quark'] == true;
+        _ucLoggedIn = ready['uc'] == true;
+        _quarkStatus = _quarkLoggedIn ? '夸克已登录' : '夸克未登录';
+        _ucStatus = _ucLoggedIn ? 'UC 网盘已登录' : 'UC 网盘未登录';
         _tvboxSubs = subs;
         _tvboxSummary = subs.isEmpty
             ? '未订阅饭太硬 / TVBox 接口'
@@ -91,7 +99,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
       });
     } catch (error) {
       if (!mounted) return;
-      setState(() => _status = '$error');
+      setState(() => _quarkStatus = '$error');
     }
   }
 
@@ -124,9 +132,63 @@ class _NetdiskPageState extends State<NetdiskPage> {
     }
   }
 
-  Future<void> _logout() async {
-    await AppScope.of(context).repository.netdiskLogout('quark');
+  Future<void> _logout(String provider) async {
+    await AppScope.of(context).repository.netdiskLogout(provider);
     await _refreshStatus();
+  }
+
+  /// UC 网盘没有扫码登录，用网页端 Cookie 直接登录。
+  Future<void> _loginCookie(String provider, String title) async {
+    final controller = TextEditingController();
+    final cookie = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('$title Cookie 登录'),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: SizedBox(
+            width: double.maxFinite,
+            child: TextField(
+              controller: controller,
+              minLines: 3,
+              maxLines: 6,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: '粘贴网页端完整 Cookie（需包含 __puus）',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: const Text('登录'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (cookie == null || cookie.trim().isEmpty || !mounted) return;
+    setState(() => _loading = true);
+    try {
+      await AppScope.of(
+        context,
+      ).repository.netdiskSetCookie(provider, cookie.trim());
+      if (!mounted) return;
+      setState(() => _loading = false);
+      await _refreshStatus();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('$error')));
+    }
   }
 
   Future<void> _cleanupTemp() async {
@@ -227,14 +289,21 @@ class _NetdiskPageState extends State<NetdiskPage> {
       setState(() {
         _episodes = rows;
         _loading = false;
-        _status = rows.isEmpty ? '这个分享里没有可播放的视频' : '共 ${rows.length} 集';
       });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            rows.isEmpty ? '这个分享里没有可播放的视频' : '共 ${rows.length} 集',
+          ),
+        ),
+      );
     } catch (error) {
       if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _status = '$error';
-      });
+      setState(() => _loading = false);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('$error')));
     }
   }
 
@@ -310,37 +379,28 @@ class _NetdiskPageState extends State<NetdiskPage> {
               padding: EdgeInsets.only(bottom: 12),
               child: LinearProgressIndicator(minHeight: 3),
             ),
-          const SectionHeader(title: '夸克网盘账号'),
+          const SectionHeader(title: '网盘账号'),
           GroupCard(
             children: [
-              ListTile(
-                contentPadding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
-                leading: Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(
-                    _loggedIn ? Icons.cloud_done_rounded : Icons.cloud_outlined,
-                    size: 20,
-                    color: _loggedIn ? colors.primary : colors.onSurfaceVariant,
-                  ),
-                ),
-                title: const Text(
-                  '夸克网盘',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                subtitle: Text(_status.isEmpty ? '正在检查登录态…' : _status),
-                trailing: _loggedIn
-                    ? TextButton(onPressed: _logout, child: const Text('退出登录'))
-                    : FilledButton(
-                        onPressed: _loading ? null : _login,
-                        child: const Text('扫码登录'),
-                      ),
+              _NetdiskTile(
+                title: '夸克网盘',
+                loggedIn: _quarkLoggedIn,
+                status: _quarkStatus,
+                loading: _loading,
+                onLogin: _login,
+                onLogout: () => _logout('quark'),
               ),
-              if (_loggedIn)
+              const Divider(height: 1, indent: 68),
+              _NetdiskTile(
+                title: 'UC 网盘',
+                loggedIn: _ucLoggedIn,
+                status: _ucStatus,
+                loading: _loading,
+                cookieLogin: true,
+                onLogin: () => _loginCookie('uc', 'UC 网盘'),
+                onLogout: () => _logout('uc'),
+              ),
+              if (_quarkLoggedIn || _ucLoggedIn)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 12, 10),
                   child: Align(
@@ -597,6 +657,58 @@ class _QrDialogState extends State<_QrDialog> {
           child: const Text('取消'),
         ),
       ],
+    );
+  }
+}
+
+/// 网盘账号条目：显示登录态，提供登录/退出入口。
+class _NetdiskTile extends StatelessWidget {
+  const _NetdiskTile({
+    required this.title,
+    required this.loggedIn,
+    required this.status,
+    required this.loading,
+    required this.onLogin,
+    required this.onLogout,
+    this.cookieLogin = false,
+  });
+
+  final String title;
+  final bool loggedIn;
+  final String status;
+  final bool loading;
+  final VoidCallback onLogin;
+  final VoidCallback onLogout;
+
+  /// true 表示该网盘用 Cookie 登录而不是扫码。
+  final bool cookieLogin;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ListTile(
+      contentPadding: const EdgeInsets.fromLTRB(16, 6, 12, 6),
+      leading: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Icon(
+          loggedIn ? Icons.cloud_done_rounded : Icons.cloud_outlined,
+          size: 20,
+          color: loggedIn ? colors.primary : colors.onSurfaceVariant,
+        ),
+      ),
+      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+      subtitle: Text(status.isEmpty ? '正在检查登录态…' : status),
+      trailing: loggedIn
+          ? TextButton(onPressed: onLogout, child: const Text('退出登录'))
+          : FilledButton(
+              onPressed: loading ? null : onLogin,
+              child: Text(cookieLogin ? 'Cookie 登录' : '扫码登录'),
+            ),
     );
   }
 }
