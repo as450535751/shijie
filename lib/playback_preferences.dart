@@ -118,6 +118,7 @@ class PlaybackPreferences {
     this.boostSpeed = 2,
     this.quality = 0,
     this.autoAdvance = true,
+    this.autoSwitchRoute = true,
     this.danmaku = true,
     this.danmakuScale = 1,
     this.danmakuColor = 0xFFFFFFFF,
@@ -155,6 +156,10 @@ class PlaybackPreferences {
   final double speed;
   final int quality;
   final bool autoAdvance;
+
+  /// 播放失败时自动换到下一路线重试。
+  /// 与「自动换清晰度」互补：那是同一线路内换源，这是换线路。
+  final bool autoSwitchRoute;
   final bool danmaku;
   final double danmakuScale;
   final int danmakuColor;
@@ -206,6 +211,7 @@ class PlaybackPreferences {
     double? speed,
     int? quality,
     bool? autoAdvance,
+    bool? autoSwitchRoute,
     bool? danmaku,
     double? danmakuScale,
     int? danmakuColor,
@@ -243,6 +249,7 @@ class PlaybackPreferences {
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
     autoAdvance: autoAdvance ?? this.autoAdvance,
+    autoSwitchRoute: autoSwitchRoute ?? this.autoSwitchRoute,
     danmaku: danmaku ?? this.danmaku,
     danmakuScale: danmakuScale ?? this.danmakuScale,
     danmakuColor: danmakuColor ?? this.danmakuColor,
@@ -283,6 +290,7 @@ class PlaybackPreferences {
     'speed': speed,
     'quality': quality,
     'autoAdvance': autoAdvance,
+    'autoSwitchRoute': autoSwitchRoute,
     'danmaku': danmaku,
     'danmakuScale': danmakuScale,
     'danmakuColor': danmakuColor,

@@ -221,6 +221,14 @@ class SettingsSection extends StatelessWidget {
             onChanged: (value) =>
                 savePreferences(preferences.copyWith(autoAdvance: value)),
           ),
+          SwitchTile(
+            title: '播放失败自动换线路',
+            subtitle: '这条线路播不出来时，自动换到下一条线路的同集重试',
+            value: preferences.autoSwitchRoute,
+            onChanged: (value) => savePreferences(
+              preferences.copyWith(autoSwitchRoute: value),
+            ),
+          ),
           if (!television)
             SwitchTile(
               title: '横屏视频默认横屏播放',

@@ -17,6 +17,7 @@ import 'models.dart';
 import 'playback_loader.dart';
 import 'playback_preferences.dart';
 import 'playback_preloader.dart';
+import 'episode_routes.dart';
 import 'playback_recovery.dart';
 
 final _mpvHardwareLog = RegExp(
@@ -309,6 +310,12 @@ class PlaybackSession extends ChangeNotifier {
   /// 视频本身的宽高比（与窗口无关），用于判断横竖屏。
   double? _naturalRatio;
   final _recovery = PlaybackRecovery();
+
+  /// 本次播放尝试过的线路名，避免在同一条坏线路上反复重试。
+  final _triedRoutes = <String>{};
+
+  /// 当前线路所属的路线名；空表示这部剧没有多线路。
+  String _currentRouteName = '';
   final _health = PlaybackHealth();
   final int _epoch;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
@@ -816,6 +823,47 @@ class PlaybackSession extends ChangeNotifier {
     });
   }
 
+  /// 播放失败时换到另一条线路重试。
+  ///
+  /// 线路是从分集标题拆出来的，同一部剧的每条线路各有一套分集。
+  /// 这里挑「当前没试过的一条」，用它在同一集号上的分集重新 resolve。
+  /// 返回 true 表示已发起切换。
+  Future<bool> _switchRoute(String reason) async {
+    if (!store.playbackPreferences.autoSwitchRoute) return false;
+    final routes = extractDetailRoutes(detail.episodes);
+    if (routes.length < 2) return false;
+    if (_currentRouteName.isEmpty) {
+      _currentRouteName = _routeOfIndex(_index, routes);
+    }
+    _triedRoutes.add(_currentRouteName);
+    if (_triedRoutes.length >= routes.length) return false;
+
+    // 目标：同集号的下一条未试线路
+    final wanted = detail.episodes[_index].number;
+    for (final route in routes) {
+      if (_triedRoutes.contains(route.name)) continue;
+      final match = route.entries.where((e) => e.episode.number == wanted);
+      if (match.isEmpty) continue;
+      final entry = match.first;
+      DiaryService.add(
+        '[Play] 自动换线路 $reason：$_currentRouteName → ${route.name}（第 $wanted 集）',
+      );
+      _currentRouteName = route.name;
+      final position = currentPosition;
+      // 走 play 会重算地址；这里传入目标集的全局下标
+      await play(entry.index, position: position);
+      return true;
+    }
+    return false;
+  }
+
+  String _routeOfIndex(int index, List<EpisodeRoute> routes) {
+    for (final route in routes) {
+      if (route.entries.any((e) => e.index == index)) return route.name;
+    }
+    return routes.isEmpty ? '' : routes.first.name;
+  }
+
   Future<void> _recover(String reason) async {
     final current = _plan;
     if (_closed ||
@@ -840,6 +888,8 @@ class PlaybackSession extends ChangeNotifier {
       await play(_index, position: position, recovery: action);
       return;
     }
+    // 同一线路内换清晰度也失败了，再试换线路
+    if (await _switchRoute(reason)) return;
     _resumePosition = position;
     final ticket = _generation;
     try {
@@ -995,6 +1045,9 @@ class PlaybackSession extends ChangeNotifier {
     _health.reset();
     if (recovery == null) {
       _recovery.reset();
+      // 新一轮播放（切集/手动播放）重置换线路的尝试记录
+      _triedRoutes.clear();
+      _currentRouteName = '';
       _playIntent = playWhenReady;
     }
     _resumePosition = position;
@@ -1082,6 +1135,9 @@ class PlaybackSession extends ChangeNotifier {
           if (prepared != null) await _release(prepared.session);
           if (_current(ticket)) {
             DiaryService.add('[Play] 无法播放：${_diagnostic(error)}');
+            // 解析就失败时先试换线路，换到了就不必报错
+            if (await _switchRoute('resolve_failed')) return;
+            if (!_current(ticket)) return;
             _loading = false;
             _localFailure = error is AppFailure && error.code == 'local_media';
             _loginRequired =
