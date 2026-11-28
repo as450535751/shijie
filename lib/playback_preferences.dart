@@ -9,6 +9,20 @@ const boostSpeeds = [1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0];
 
 /// 双击快进/快退的可选秒数。
 const seekStepOptions = [5, 10, 15, 20, 30, 60];
+
+/// 横向滑动一整屏快进/快退的跨度（毫秒），档位从慢到快。
+const swipeSeekSpans = [
+  120000,
+  180000,
+  240000,
+  360000,
+  480000,
+  600000,
+  720000,
+];
+const defaultSwipeSeekSpan = 240000;
+
+String swipeSeekSpanLabel(int ms) => '${ms ~/ 1000} 秒/屏';
 const danmakuColors = [
   0xFFFFFFFF,
   0xFFFFE066,
@@ -120,6 +134,9 @@ class PlaybackPreferences {
     this.preopen,
     this.doubleTapSeek = true,
     this.seekStep = 10,
+    this.swipeSeekSpan = defaultSwipeSeekSpan,
+    this.swipeSeekHaptic = true,
+    this.autoLandscapeForWide = false,
     this.swipeLevels = true,
     this.swipeEpisodes = false,
     this.progressLine = true,
@@ -160,6 +177,15 @@ class PlaybackPreferences {
 
   /// 双击左右两侧快进/快退的秒数。
   final int seekStep;
+
+  /// 横向滑动快进时一整屏对应的时间跨度（毫秒）。
+  final int swipeSeekSpan;
+
+  /// 滑动快进时是否按刻度轻震。
+  final bool swipeSeekHaptic;
+
+  /// 横屏视频一进入播放就自动切到锁定横屏。与 portraitStyleForWide 互斥。
+  final bool autoLandscapeForWide;
   final bool swipeLevels;
   final bool swipeEpisodes;
   final bool progressLine;
@@ -197,6 +223,9 @@ class PlaybackPreferences {
     bool? preopen,
     bool? doubleTapSeek,
     int? seekStep,
+    int? swipeSeekSpan,
+    bool? swipeSeekHaptic,
+    bool? autoLandscapeForWide,
     bool? swipeLevels,
     bool? swipeEpisodes,
     bool? progressLine,
@@ -231,6 +260,10 @@ class PlaybackPreferences {
     preopen: preopen ?? this.preopen,
     doubleTapSeek: doubleTapSeek ?? this.doubleTapSeek,
     seekStep: seekStep ?? this.seekStep,
+    swipeSeekSpan: swipeSeekSpan ?? this.swipeSeekSpan,
+    swipeSeekHaptic: swipeSeekHaptic ?? this.swipeSeekHaptic,
+    autoLandscapeForWide:
+        autoLandscapeForWide ?? this.autoLandscapeForWide,
     swipeLevels: swipeLevels ?? this.swipeLevels,
     swipeEpisodes: swipeEpisodes ?? this.swipeEpisodes,
     progressLine: progressLine ?? this.progressLine,
@@ -267,6 +300,9 @@ class PlaybackPreferences {
     if (preopen != null) 'preopen': preopen,
     'doubleTapSeek': doubleTapSeek,
     'seekStep': seekStep,
+    'swipeSeekSpan': swipeSeekSpan,
+    'swipeSeekHaptic': swipeSeekHaptic,
+    'autoLandscapeForWide': autoLandscapeForWide,
     'swipeLevels': swipeLevels,
     'swipeEpisodes': swipeEpisodes,
     'progressLine': progressLine,
@@ -337,6 +373,12 @@ class PlaybackPreferences {
       seekStep: seekStepOptions.contains((value['seekStep'] as num?)?.toInt())
           ? (value['seekStep'] as num).toInt()
           : 10,
+      swipeSeekSpan: swipeSeekSpans.contains((value['swipeSeekSpan'] as num?)?.toInt())
+          ? (value['swipeSeekSpan'] as num).toInt()
+          : defaultSwipeSeekSpan,
+      swipeSeekHaptic: value['swipeSeekHaptic'] as bool? ?? true,
+      autoLandscapeForWide:
+          value['autoLandscapeForWide'] as bool? ?? false,
       swipeLevels: value['swipeLevels'] as bool? ?? true,
       swipeEpisodes: value['swipeEpisodes'] as bool? ?? false,
       progressLine: value['progressLine'] as bool? ?? true,

@@ -16,6 +16,7 @@ import '../widgets/motion/motion_widgets.dart';
 import 'cast_page.dart';
 import 'danmaku_overlay.dart';
 import 'fade_presence.dart';
+import '../widgets/loading_halo.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
 import 'player_lock.dart';
@@ -405,7 +406,9 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               duration: Motion.medium,
               child: _session.ready && _session.stalled
                   ? const IgnorePointer(
-                      child: Center(child: CircularProgressIndicator()),
+                      child: Center(
+                        child: LoadingHalo(size: 44, glow: false),
+                      ),
                     )
                   : null,
             ),

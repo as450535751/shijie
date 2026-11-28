@@ -222,14 +222,33 @@ class SettingsSection extends StatelessWidget {
           ),
           if (!television)
             SwitchTile(
+              title: '横屏视频默认横屏播放',
+              subtitle: preferences.portraitStyleForWide
+                  ? '需先关闭下方的「横屏视频也使用竖屏样式」'
+                  : '横屏视频一进入播放就自动切到横屏',
+              value: preferences.autoLandscapeForWide,
+              onChanged: (value) => savePreferences(
+                preferences.copyWith(
+                  autoLandscapeForWide: value,
+                  portraitStyleForWide: value
+                      ? false
+                      : preferences.portraitStyleForWide,
+                ),
+              ),
+            ),
+            SwitchTile(
               title: '横屏视频也使用竖屏样式',
-              subtitle: Platform.isAndroid || Platform.isIOS
+              subtitle: preferences.autoLandscapeForWide
+                  ? '需先关闭上方的「横屏视频默认横屏播放」'
+                  : Platform.isAndroid || Platform.isIOS
                   ? '竖屏观看横屏视频时画面居中，上下滑动切集，点选集右边的按钮进入全屏'
                   : '窗口竖长时横屏视频画面居中，滚轮切集，点选集右边的按钮进入全屏',
               value: preferences.portraitStyleForWide,
-              onChanged: (value) => savePreferences(
-                preferences.copyWith(portraitStyleForWide: value),
-              ),
+              onChanged: preferences.autoLandscapeForWide
+                  ? null
+                  : (value) => savePreferences(
+                      preferences.copyWith(portraitStyleForWide: value),
+                    ),
             ),
           if (!television)
             SwitchTile(
@@ -258,6 +277,20 @@ class SettingsSection extends StatelessWidget {
                   preferences.copyWith(seekStep: step),
                 ),
               ),
+            _SwipeSeekSpanTile(
+              value: preferences.swipeSeekSpan,
+              onSelected: (span) => savePreferences(
+                preferences.copyWith(swipeSeekSpan: span),
+              ),
+            ),
+            SwitchTile(
+              title: '滑动快进震动',
+              subtitle: '横向拖动快进时按刻度轻震，越滑越快越密',
+              value: preferences.swipeSeekHaptic,
+              onChanged: (value) => savePreferences(
+                preferences.copyWith(swipeSeekHaptic: value),
+              ),
+            ),
             SwitchTile(
               title: '滑动调节亮度/音量',
               subtitle: '左侧上下滑动调整亮度，右侧上下滑动调整音量',
@@ -862,6 +895,35 @@ class _SeekStepTile extends StatelessWidget {
     title: '快进/快退时长',
     subtitle: '双击左右两侧时跳转的秒数',
     value: '$value 秒',
+    onTap: () => _pick(context),
+  );
+}
+
+/// 横向滑动一整屏对应的快进跨度。
+class _SwipeSeekSpanTile extends StatelessWidget {
+  const _SwipeSeekSpanTile({required this.value, required this.onSelected});
+  final int value;
+  final ValueChanged<int> onSelected;
+
+  Future<void> _pick(BuildContext context) async {
+    final selected = await showChoicePanel<int>(
+      context: context,
+      title: '滑动快进跨度',
+      options: [
+        for (final span in swipeSeekSpans)
+          ChoiceOption(span, swipeSeekSpanLabel(span)),
+      ],
+      selected: value,
+      grid: ChoiceGrid.categories,
+    );
+    if (selected != null && selected != value) onSelected(selected);
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsTile(
+    title: '滑动快进跨度',
+    subtitle: '横向滑过一整屏对应的时间，越大滑得越快',
+    value: swipeSeekSpanLabel(value),
     onTap: () => _pick(context),
   );
 }

@@ -322,11 +322,19 @@ class FollowCheck {
   }
 }
 
+/// 每集至少要播过这么多秒才算「看过」，否则当作假进度。
+const minimumWatchedSeconds = 3;
+
 int resumeEpisodeIndex(List<Episode> episodes, WatchEntry? watch) {
   if (episodes.isEmpty || watch == null) return 0;
+  // 只点开过、几乎没播的当作没看过。列表的自动预览、误触详情
+  // 都会留下这种假进度，不清掉会让人下次进来莫名接着播。
+  if (watch.position < minimumWatchedSeconds) return 0;
   final current = episodes.indexWhere((item) => item.number == watch.episode);
   if (current >= 0 && !watch.finished) return current;
   final next = episodes.indexWhere((item) => item.number > watch.episode);
   if (next >= 0) return next;
-  return current >= 0 ? current : episodes.length - 1;
+  // 记录里的集号在当前列表里对不上（换源、集数变动、记录串了），
+  // 兜底到第一集，而不是最后一集。
+  return current >= 0 ? current : 0;
 }

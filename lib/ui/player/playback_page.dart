@@ -40,6 +40,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
   final _pageScope = FocusScopeNode(debugLabel: 'playbackPage');
   final _pip = PictureInPicture.instance;
   late bool _wideVideo = _measure();
+  /// 自动横屏只做一次：避免用户手动转回竖屏后又被拉回去。
+  bool _autoLandscapeApplied = false;
   late bool _audio = _session.audio;
   MediaQueryData? _media;
   bool _shown = false;
@@ -63,7 +65,10 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _pip.addListener(_pipChanged);
     _pip.onAction = _action;
     _bind();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _sync());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _sync();
+      _maybeAutoLandscape();
+    });
   }
 
   @override
@@ -88,15 +93,38 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final wide = _measure();
     final audio = _session.audio;
     if (wide != _wideVideo || audio != _audio) {
+      final wasWide = _wideVideo;
       setState(() {
         _wideVideo = wide;
         _audio = audio;
       });
+      // 自动横屏后切到竖屏视频，要把方向放回来，
+      // 否则竖屏视频会卡在锁定横屏的屏幕里只剩一小条。
+      if (wasWide && !wide && _autoLandscapeApplied) {
+        _autoLandscapeApplied = false;
+        unawaited(AppDevice.releaseOrientation());
+      }
     }
+    _maybeAutoLandscape();
     if (_session.locked != _locked) {
       _locked = _session.locked;
       _holdOrientation(_locked);
     }
+  }
+
+  /// 横屏视频默认横屏播放：确认是横屏后切到锁定横屏。
+  /// 只在手机形态、非电视、视频确实是横屏时触发一次。
+  void _maybeAutoLandscape() {
+    if (_autoLandscapeApplied ||
+        !mounted ||
+        !widget.store.playbackPreferences.autoLandscapeForWide ||
+        !_wideVideo ||
+        _television ||
+        AppScope.formFactorOf(context) != FormFactor.phone) {
+      return;
+    }
+    _autoLandscapeApplied = true;
+    unawaited(AppDevice.setPlayerOrientation(PlayerOrientation.lockedLandscape));
   }
 
   void _holdOrientation(bool locked) {
