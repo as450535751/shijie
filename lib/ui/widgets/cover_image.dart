@@ -108,12 +108,8 @@ class DramaCover extends StatelessWidget {
                 ),
               ),
             ),
-          // 集数角标和评分统一放右下角的同一行：角标吃剩余宽度并右对齐截断，
-          // 评分固定在行尾，两者永远同一基线，不会因为有没有评分而上下错位。
-          if (details &&
-              (drama.badge.isNotEmpty ||
-                  drama.episodes > 0 ||
-                  (showScore && drama.score.isNotEmpty)))
+          // 集数角标：右对齐，长标题截断
+          if (details && (drama.badge.isNotEmpty || drama.episodes > 0))
             Positioned(
               left: 9,
               right: 9,
@@ -142,38 +138,64 @@ class DramaCover extends StatelessWidget {
                         ),
                       ),
                     ),
-                  if (showScore && drama.score.isNotEmpty) ...[
-                    if (drama.badge.isNotEmpty || drama.episodes > 0)
-                      const SizedBox(width: 6),
-                    Text(
-                      drama.score,
-                      style: const TextStyle(
-                        color: Color(0xFFFFC542),
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        height: 1.4,
-                        shadows: [
-                          Shadow(color: Color(0xCC000000), blurRadius: 6),
-                        ],
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),
           if (details && drama.vip)
+            Positioned(right: 8, top: 8, child: const VipBadge()),
+          // 左上：榜单排名紧贴角落，评分紧随其后。
+          // 两者可能同时出现，用 Row 并排避免重叠。
+          if ((rank != null) || (showScore && drama.score.isNotEmpty))
             Positioned(
-              left: rank == null ? 8 : null,
-              right: rank == null ? null : 8,
-              top: 8,
-              child: const VipBadge(),
+              left: 0,
+              top: 0,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (rank case final rank?) RankBadge(rank: rank),
+                  if (showScore && drama.score.isNotEmpty)
+                    Padding(
+                      padding: EdgeInsets.only(
+                        // 有排名时排在角标右侧留 6 间隙，
+                        // 没排名时自己贴左上角留 8 边距
+                        left: rank == null ? 8 : 6,
+                        top: rank == null ? 8 : 2,
+                      ),
+                      child: _ScoreBadge(score: drama.score),
+                    ),
+                ],
+              ),
             ),
-          if (rank case final rank?)
-            Positioned(left: 0, top: 0, child: RankBadge(rank: rank)),
         ],
       ),
     );
   }
+}
+
+/// 左上角的评分角标。带半透明底色，避免在亮封面上糊成一片。
+class _ScoreBadge extends StatelessWidget {
+  const _ScoreBadge({required this.score});
+
+  final String score;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    decoration: BoxDecoration(
+      color: const Color(0x8C000000),
+      borderRadius: BorderRadius.circular(6),
+    ),
+    child: Text(
+      score,
+      style: const TextStyle(
+        color: Color(0xFFFFC542),
+        fontSize: 12,
+        fontWeight: FontWeight.w800,
+        height: 1.3,
+      ),
+    ),
+  );
 }
 
 class RankBadge extends StatelessWidget {
