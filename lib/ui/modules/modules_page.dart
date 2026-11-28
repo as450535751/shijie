@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -1342,7 +1343,7 @@ class _FullTextDialogState extends State<_FullTextDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     content: SizedBox(
-      width: 600,
+      width: math.min(600.0, MediaQuery.sizeOf(context).width - 48),
       child: Focus(
         autofocus: true,
         onKeyEvent: (_, event) => _onKey(event),

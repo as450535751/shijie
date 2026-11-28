@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -843,7 +844,7 @@ class _ProxyDialogState extends State<_ProxyDialog> {
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('代理地址'),
     content: SizedBox(
-      width: 420,
+      width: math.min(420.0, MediaQuery.sizeOf(context).width - 48),
       child: FormTextField(
         controller: _address,
         autofocus: true,

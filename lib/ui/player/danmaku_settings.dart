@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../catalog_sort.dart';
@@ -333,7 +334,7 @@ class _WordsDialogState extends State<_WordsDialog> {
     return AlertDialog(
       title: const Text('弹幕屏蔽词'),
       content: SizedBox(
-        width: 420,
+        width: math.min(420.0, MediaQuery.sizeOf(context).width - 48),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,

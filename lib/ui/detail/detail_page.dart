@@ -1793,7 +1793,7 @@ class _DescriptionDialogState extends State<_DescriptionDialog> {
     child: AlertDialog(
       title: Text(widget.drama.title),
       content: SizedBox(
-        width: 560,
+        width: math.min(560.0, MediaQuery.sizeOf(context).width - 48),
         child: SingleChildScrollView(
           controller: _scroll,
           child: Text(
