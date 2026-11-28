@@ -199,7 +199,19 @@ func expandIndexAddresses(input string) []string {
 	return out
 }
 
+// moduleStore 返回已安装判断与更新检测用的完整索引。
+//
+// 自定义仓库只是「补充」而不是「替换」：用户可能同时用着官方索引里的
+// 模块和自己仓库里的模块，只读一个会让另一批模块永远检测不到更新。
+// 合并时自定义仓库优先（同 id 取自定义，允许用户覆盖官方版本）。
 func (engine *nativeEngine) moduleStore(ctx context.Context, mirrorURL ...string) (map[string]any, error) {
+	custom := ""
+	if len(mirrorURL) > 0 {
+		custom = strings.TrimSpace(mirrorURL[0])
+	}
+	if custom != "" {
+		return engine.mergedModuleStore(ctx, custom)
+	}
 	entries, _, err := engine.moduleIndex(ctx, mirrorURL...)
 	bundled := bundledIndexEntries()
 	if err != nil && len(bundled) == 0 {
@@ -213,6 +225,44 @@ func (engine *nativeEngine) moduleStore(ctx context.Context, mirrorURL ...string
 	return result, nil
 }
 
+// mergedModuleStore 把自定义仓库和官方索引合并。
+// 同 id 以自定义仓库为准；任一方失败都不影响另一方。
+func (engine *nativeEngine) mergedModuleStore(ctx context.Context, custom string) (map[string]any, error) {
+	customEntries, _, customErr := engine.moduleIndex(ctx, custom)
+	officialEntries, _, officialErr := engine.moduleIndex(ctx)
+
+	merged := make([]moduleIndexEntry, 0, len(customEntries)+len(officialEntries))
+	seen := make(map[string]bool, len(customEntries))
+	for _, entry := range customEntries {
+		merged = append(merged, entry)
+		seen[entry.ID] = true
+	}
+	for _, entry := range officialEntries {
+		if seen[entry.ID] {
+			continue
+		}
+		merged = append(merged, entry)
+	}
+
+	bundled := bundledIndexEntries()
+	items := append(bundled, merged...)
+	result := map[string]any{"items": items}
+
+	// 两边都失败才报错；只挂一边时给出提示但仍然可用
+	switch {
+	case customErr != nil && officialErr != nil:
+		if len(bundled) == 0 {
+			return nil, customErr
+		}
+		result["warning"] = "自定义仓库与官方索引都读取失败：" + customErr.Error()
+	case customErr != nil:
+		result["warning"] = "自定义仓库读取失败，已回退官方索引：" + customErr.Error()
+	case officialErr != nil:
+		result["warning"] = "官方索引读取失败，仅显示自定义仓库：" + officialErr.Error()
+	}
+	return result, nil
+}
+
 func (engine *nativeEngine) indexedModulePackage(ctx context.Context, id string, bundled bool, mirrorURL ...string) ([]byte, error) {
 	if bundled {
 		modules, _ := readBundledModules()
@@ -221,25 +271,51 @@ func (engine *nativeEngine) indexedModulePackage(ctx context.Context, id string,
 		}
 		return zipModuleFiles(modules[id].raw, modules[id].code)
 	}
-	entries, mirror, err := engine.moduleIndex(ctx, mirrorURL...)
+	// 模块可能来自自定义仓库，也可能来自官方索引。两边都要找：
+	// 只看一边的话，另一边的模块就装不上（列表能显示但下载 404）。
+	custom := ""
+	if len(mirrorURL) > 0 {
+		custom = strings.TrimSpace(mirrorURL[0])
+	}
+	sources := []string{custom}
+	if custom != "" {
+		sources = append(sources, "")
+	}
+	var lastErr error
+	for _, source := range sources {
+		entries, mirror, err := engine.moduleIndex(ctx, source)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		for _, entry := range entries {
+			if entry.ID != id {
+				continue
+			}
+			raw, err := engine.packageFromEntry(ctx, entry, mirror)
+			if err == nil {
+				return raw, nil
+			}
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("模块索引里没有 %s", id)
+}
+
+// packageFromEntry 按索引条目下载 manifest 与 main.js 并打成 zip。
+func (engine *nativeEngine) packageFromEntry(ctx context.Context, entry moduleIndexEntry, mirror int) ([]byte, error) {
+	manifest, err := engine.fetchIndexedFile(ctx, entry, mirror, moduleManifest, moduleManifestBytes)
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range entries {
-		if entry.ID != id {
-			continue
-		}
-		manifest, err := engine.fetchIndexedFile(ctx, entry, mirror, moduleManifest, moduleManifestBytes)
-		if err != nil {
-			return nil, err
-		}
-		code, err := engine.fetchIndexedFile(ctx, entry, mirror, moduleEntry, moduleEntryBytes)
-		if err != nil {
-			return nil, err
-		}
-		return zipModuleFiles(manifest, code)
+	code, err := engine.fetchIndexedFile(ctx, entry, mirror, moduleEntry, moduleEntryBytes)
+	if err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("模块索引里没有 %s", id)
+	return zipModuleFiles(manifest, code)
 }
 
 func (engine *nativeEngine) fetchIndexedFile(ctx context.Context, entry moduleIndexEntry, mirror int, name string, limit int) ([]byte, error) {
