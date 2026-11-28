@@ -186,14 +186,21 @@ class _ScoreBadge extends StatelessWidget {
       color: const Color(0x8C000000),
       borderRadius: BorderRadius.circular(6),
     ),
-    child: Text(
-      score,
-      style: const TextStyle(
-        color: Color(0xFFFFC542),
-        fontSize: 12,
-        fontWeight: FontWeight.w800,
-        height: 1.3,
-      ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.star_rounded, size: 12, color: Color(0xFFFFC542)),
+        const SizedBox(width: 2),
+        Text(
+          score,
+          style: const TextStyle(
+            color: Color(0xFFFFC542),
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+            height: 1.3,
+          ),
+        ),
+      ],
     ),
   );
 }
