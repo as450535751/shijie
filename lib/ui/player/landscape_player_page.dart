@@ -282,9 +282,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     // 只有用户自己在设置里关掉 doubleTapSeek 时才禁用。
     final side = !_session.store.playbackPreferences.doubleTapSeek
         ? 0
-        : x < width / 3
+        : x < width / 4
         ? -1
-        : x > width * 2 / 3
+        : x > width * 3 / 4
         ? 1
         : 0;
     if (_streak != 0) {

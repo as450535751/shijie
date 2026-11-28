@@ -266,7 +266,7 @@ class SettingsSection extends StatelessWidget {
           children: [
             SwitchTile(
               title: '双击快退/快进',
-              subtitle: '左侧 1/3 双击快退，右侧 1/3 双击快进，关闭时均为暂停',
+              subtitle: '左侧 1/4 双击快退，右侧 1/4 双击快进，关闭时均为暂停',
               value: preferences.doubleTapSeek,
               onChanged: (value) =>
                   savePreferences(preferences.copyWith(doubleTapSeek: value)),

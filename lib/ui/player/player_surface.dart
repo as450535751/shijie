@@ -16,7 +16,6 @@ import '../widgets/motion/motion_widgets.dart';
 import 'cast_page.dart';
 import 'danmaku_overlay.dart';
 import 'fade_presence.dart';
-import '../widgets/loading_halo.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
 import 'player_lock.dart';
@@ -240,12 +239,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   void _tapUp(TapUpDetails details, double width) {
     widget.onSurface();
     final x = details.localPosition.dx;
-    // 左 1/3 / 右 1/3 双击快退快进，中间 1/3 仍是暂停
+    // 左 1/4 双击快退，右 1/4 双击快进，中间为暂停/播放
     final side = !_session.store.playbackPreferences.doubleTapSeek
         ? 0
-        : x < width / 3
+        : x < width / 4
         ? -1
-        : x > width * 2 / 3
+        : x > width * 3 / 4
         ? 1
         : 0;
     if (_streak != 0) {
@@ -406,9 +405,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               duration: Motion.medium,
               child: _session.ready && _session.stalled
                   ? const IgnorePointer(
-                      child: Center(
-                        child: LoadingHalo(size: 44, glow: false),
-                      ),
+                      child: Center(child: CircularProgressIndicator()),
                     )
                   : null,
             ),
