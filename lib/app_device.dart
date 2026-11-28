@@ -129,11 +129,7 @@ class AppDevice {
   static Future<void> _sendOrientation(String mode) async {
     try {
       await channel.invokeMethod<void>('setPlayerOrientation', {'mode': mode});
-      debugPrint('[orient] sent $mode');
-    } catch (error) {
-      // 别静默吞：方向切换失败是「自动横屏不生效」的常见原因。
-      debugPrint('[orient] failed $mode: $error');
-    }
+    } catch (_) {}
   }
 
   static Future<void> _preferOrientation(PlayerOrientation orientation) async {

@@ -221,22 +221,9 @@ class PlaybackSession extends ChangeNotifier {
       stream.videoParams.listen((parameters) {
         final size = videoDisplaySize(parameters);
         if (size == null || _closed) return;
-        final previous = _videoSize;
         _videoSize = size;
         final natural = videoAspectRatio(parameters);
         if (natural != null) _naturalRatio = natural;
-        if (previous != size) {
-          // 起播阶段尺寸会变好几次，记下来才好判断「为什么判成竖屏」。
-          debugPrint(
-            '[size] display=${size.width.toStringAsFixed(0)}x'
-            '${size.height.toStringAsFixed(0)} '
-            'aspect=${(videoAspectRatio(parameters) ?? 0).toStringAsFixed(3)} '
-            'w=${parameters.w} h=${parameters.h} '
-            'dw=${parameters.dw} dh=${parameters.dh} '
-            'rotate=${parameters.rotate} '
-            'wide=${videoLooksWide(parameters)}',
-          );
-        }
         _notify();
         unawaited(_logVideoOutput(parameters));
       }),

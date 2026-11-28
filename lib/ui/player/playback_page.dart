@@ -120,14 +120,8 @@ class _PlaybackPageState extends State<PlaybackPage> {
   /// 横屏视频默认横屏播放：确认是横屏后切到锁定横屏。
   /// 只在手机形态、非电视、视频确实是横屏时触发一次。
   void _maybeAutoLandscape() {
-    final reason = _autoLandscapeBlocked();
-    if (reason != null) {
-      debugPrint('[autoLandscape] skip: $reason wide=$_wideVideo '
-          'natural=${_session.naturalKnown}');
-      return;
-    }
+    if (_autoLandscapeBlocked() != null) return;
     _autoLandscapeApplied = true;
-    debugPrint('[autoLandscape] apply lockedLandscape');
     // 用 autoLandscape 而不是 lockedLandscape：后者会挂重力监听，
     // 重力方向还没转过来时会把刚锁好的横屏解除。
     unawaited(AppDevice.setPlayerOrientation(PlayerOrientation.autoLandscape));
