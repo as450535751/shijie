@@ -51,8 +51,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   PlaybackSession get _session => widget.handle.session;
 
+  /// 判定「横屏视频」。起播阶段宽高未知时返回 false，
+  /// 但只有宽高比明显大于 1 才算，避免 1:1 附近来回抖动。
   bool _measure() =>
-      _session.aspectKnown && _session.aspectRatio >= 1 && !_session.audio;
+      _session.aspectKnown &&
+      _session.aspectRatio > 1.05 &&
+      !_session.audio;
 
   bool get _television =>
       AppScope.formFactorOf(context) == FormFactor.television;
@@ -98,9 +102,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
         _wideVideo = wide;
         _audio = audio;
       });
-      // 自动横屏后切到竖屏视频，要把方向放回来，
-      // 否则竖屏视频会卡在锁定横屏的屏幕里只剩一小条。
-      if (wasWide && !wide && _autoLandscapeApplied) {
+      // 自动横屏一旦生效就不再跟随尺寸抖动释放。
+      // 起播阶段宽高会在「未知 → 已知」之间闪跳，跟着释放会让屏幕
+      // 转回竖屏再转回去，表现为「进了横屏又自己退出来」。
+      // 真正需要释放的场合只有：整集都是竖屏（_wideVideo 稳定为 false
+      // 且已确认过尺寸），见下面的 _maybeAutoLandscape。
+      if (wasWide && !wide && _autoLandscapeApplied && _session.aspectKnown) {
         _autoLandscapeApplied = false;
         unawaited(AppDevice.releaseOrientation());
       }
@@ -119,6 +126,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
         !mounted ||
         !widget.store.playbackPreferences.autoLandscapeForWide ||
         !_wideVideo ||
+        // 宽高还没确认时不要动方向，否则会先转横屏再被后面的
+        // 尺寸变化打回竖屏。
+        !_session.aspectKnown ||
         _television ||
         AppScope.formFactorOf(context) != FormFactor.phone) {
       return;
@@ -265,9 +275,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
       unawaited(setWindowFullScreen(full));
       return;
     }
+    // 退出平板的「伪全屏」时，如果自动横屏正在生效，方向仍应是
+    // 锁定横屏；设成 auto 会让刚转好的屏幕立刻弹回竖屏。
+    final keepLandscape = !full && _autoLandscapeApplied;
     unawaited(
       AppDevice.setPlayerOrientation(
-        full ? PlayerOrientation.lockedLandscape : PlayerOrientation.auto,
+        full || keepLandscape
+            ? PlayerOrientation.lockedLandscape
+            : PlayerOrientation.auto,
       ),
     );
     unawaited(

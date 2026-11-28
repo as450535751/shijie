@@ -343,6 +343,9 @@ class _DetailPageState extends State<DetailPage> {
       position: _startAt(index, resume: true),
       autoplay: false,
     );
+    // 预开播放器只省掉了建播放器的时间；地址解析仍要等用户点播放。
+    // 这里把首集地址提前取好，点击时直接开播。
+    _handle?.session.warmEpisode(index);
   }
 
   Future<bool> _play(int index, {bool resume = false}) async {

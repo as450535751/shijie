@@ -15,6 +15,8 @@ class PlaybackPreloader extends ChangeNotifier {
   String? _identity;
   Timer? _delay;
   DateTime _expires = DateTime(2000), _retryAt = DateTime(2000);
+  /// 本次预取的有效期；详情页预取比「预开下一集」留得更久。
+  Duration _ttl = const Duration(minutes: 2);
   int _generation = 0;
   bool _closed = false, loading = false;
   String error = '';
@@ -44,6 +46,7 @@ class PlaybackPreloader extends ChangeNotifier {
     Episode episode, {
     int quality = 0,
     bool online = false,
+    Duration ttl = const Duration(minutes: 2),
   }) {
     if (_closed) return;
     final identity = _key(drama, episode, quality, online);
@@ -51,6 +54,7 @@ class PlaybackPreloader extends ChangeNotifier {
       clear();
       _identity = identity;
     }
+    _ttl = ttl;
     if (_ready != null && !_now().isBefore(_expires)) {
       final expired = _ready!;
       _ready = null;
@@ -79,7 +83,7 @@ class PlaybackPreloader extends ChangeNotifier {
           return;
         }
         if (plan == null || plan.url.isEmpty) throw AppFailure('未取得预加载结果');
-        var expires = _now().add(const Duration(minutes: 2));
+        var expires = _now().add(_ttl);
         if (plan.expiresAt > 0) {
           final authorizationExpiry = DateTime.fromMillisecondsSinceEpoch(
             plan.expiresAt,

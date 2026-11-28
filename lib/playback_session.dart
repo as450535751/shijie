@@ -267,6 +267,7 @@ class PlaybackSession extends ChangeNotifier {
   late final DanmakuController danmaku;
   late final PlaybackLoader _loader;
   late final PlaybackPreloader _preloader;
+  bool _preloading = false;
   final _recovery = PlaybackRecovery();
   final _health = PlaybackHealth();
   final int _epoch;
@@ -580,6 +581,27 @@ class PlaybackSession extends ChangeNotifier {
       detail.episodes[_index + 1],
       quality: _quality,
       online: _online,
+    );
+  }
+
+  /// 预解析某一集的播放地址并缓存，点击播放时可直接取用。
+  /// 详情页在预开播放器后调用，把首集地址提前拿到手。
+  void warmEpisode(int index) {
+    if (!_usable ||
+        _engaged ||
+        index < 0 ||
+        index >= detail.episodes.length ||
+        _preloading) {
+      return;
+    }
+    _preloading = true;
+    // 详情页可能停留较久，有效期给到 5 分钟。
+    _preloader.prepare(
+      detail.drama,
+      detail.episodes[index],
+      quality: _quality,
+      online: _online,
+      ttl: const Duration(minutes: 5),
     );
   }
 
