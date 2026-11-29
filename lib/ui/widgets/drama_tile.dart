@@ -10,6 +10,15 @@ import 'motion/motion_widgets.dart';
 
 const _coverRadius = 12.0;
 
+/// 默认封面比例（竖版海报）。
+const defaultCoverAspect = 2 / 3;
+
+/// 列表布局用的宽图比例。
+const listCoverAspect = 16 / 9;
+
+/// 瀑布流用的比例：比海报宽，但仍偏竖，能装下宽图。
+const waterfallCoverAspect = 3 / 4;
+
 class _PosterButton extends StatefulWidget {
   const _PosterButton({
     required this.cover,
@@ -20,8 +29,16 @@ class _PosterButton extends StatefulWidget {
     this.focusNode,
     this.autofocus = false,
     this.checked,
+    this.coverAspect = defaultCoverAspect,
+    this.radius = _coverRadius,
   });
   final Widget cover;
+
+  /// 封面圆角；网格模式用更小的值以显紧凑。
+  final double radius;
+
+  /// 封面宽高比；不同布局用不同比例。
+  final double coverAspect;
   final List<Widget> caption;
   final String label;
   final VoidCallback onTap;
@@ -58,10 +75,10 @@ class _PosterButtonState extends State<_PosterButton> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           AspectRatio(
-            aspectRatio: 2 / 3,
+            aspectRatio: widget.coverAspect,
             child: FocusOutline(
               visible: visible,
-              radius: _coverRadius,
+              radius: widget.radius,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -70,7 +87,7 @@ class _PosterButtonState extends State<_PosterButton> {
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 120),
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(_coverRadius),
+                        borderRadius: BorderRadius.circular(widget.radius),
                         color: Theme.of(
                           context,
                         ).colorScheme.onSurface.withValues(alpha: layer),
@@ -132,8 +149,24 @@ class DramaTile extends StatelessWidget {
     this.showScore = false,
     this.exploreBlur = false,
     this.watched = false,
+    this.coverAspect = defaultCoverAspect,
+    this.titleLines = 2,
+    this.showSubtitle = true,
+    this.radius = _coverRadius,
   });
   final Drama drama;
+
+  /// 封面宽高比。网格用 2:3，瀑布流用 3:4，列表用 16:9。
+  final double coverAspect;
+
+  /// 标题最多几行；瀑布流按 3 行算高度差。
+  final int titleLines;
+
+  /// 是否显示副标题（分类）。瀑布流空间紧张时可以关掉。
+  final bool showSubtitle;
+
+  /// 封面圆角。
+  final double radius;
   final VoidCallback onTap;
   final bool showScore;
   final bool exploreBlur;
@@ -158,18 +191,26 @@ class DramaTile extends StatelessWidget {
     color: Theme.of(context).colorScheme.onSurfaceVariant,
   );
 
-  static double extentFor(BuildContext context, double width) {
+  /// 卡片总高度：封面按比例算，加上标题与副标题的行高。
+  static double extentFor(
+    BuildContext context,
+    double width, {
+    double coverAspect = defaultCoverAspect,
+    int titleLines = 2,
+  }) {
     final scaler = MediaQuery.textScalerOf(context);
-    final title = scaler.scale(titleStyle(context).fontSize!) * 1.3 * 2;
+    final title = scaler.scale(titleStyle(context).fontSize!) * 1.3 * titleLines;
     final subtitle = scaler.scale(subtitleStyle(context).fontSize!) * 1.3;
-    return (width * 1.5 + 9 + title + 4 + subtitle).ceilToDouble();
+    return (width / coverAspect + 9 + title + 4 + subtitle).ceilToDouble();
   }
 
   @override
   Widget build(BuildContext context) => _PosterButton(
+    coverAspect: coverAspect,
+    radius: radius,
     cover: DramaCover(
       drama: drama,
-      radius: _coverRadius,
+      radius: radius,
       rank: rank,
       showScore: showScore,
       exploreBlur: exploreBlur,
@@ -184,9 +225,16 @@ class DramaTile extends StatelessWidget {
     autofocus: autofocus,
     caption: [
       const SizedBox(height: 9),
-      _line(context, drama.title, titleStyle(context, watched: watched), 2),
-      const SizedBox(height: 4),
-      _line(context, subtitle ?? drama.category, subtitleStyle(context), 1),
+      _line(
+        context,
+        drama.title,
+        titleStyle(context, watched: watched),
+        titleLines,
+      ),
+      if (showSubtitle) ...[
+        const SizedBox(height: 4),
+        _line(context, subtitle ?? drama.category, subtitleStyle(context), 1),
+      ],
     ],
   );
 }

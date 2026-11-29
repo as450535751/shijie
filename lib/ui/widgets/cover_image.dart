@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../core_bridge.dart';
 import '../../cover_loader.dart';
+import 'cover_aspect_cache.dart';
 import '../../models.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
@@ -391,7 +392,29 @@ class _CoverImageState extends State<CoverImage> {
     },
   );
 
-  Widget _image(String path) => Image.file(
+  /// 记录封面真实宽高比，供瀑布流排版。首次解码后写一次即可。
+  void _reportAspect(String path) {
+    final id = widget.drama.id;
+    if (id.isEmpty || CoverAspectCache.of(id) != null) return;
+    if (!_reportedAspect.add(path)) return;
+    final stream = FileImage(File(path)).resolve(ImageConfiguration.empty);
+    late final ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (info, _) {
+        final height = info.image.height;
+        if (height > 0) {
+          CoverAspectCache.record(id, info.image.width / height);
+        }
+        stream.removeListener(listener);
+      },
+      onError: (_, _) => stream.removeListener(listener),
+    );
+    stream.addListener(listener);
+  }
+
+  Widget _image(String path) {
+    _reportAspect(path);
+    return Image.file(
     File(path),
     fit: BoxFit.cover,
     // 动图（GIF）不能带 cacheWidth：Skia 的缩放路径对动图会报
@@ -417,9 +440,12 @@ class _CoverImageState extends State<CoverImage> {
       }
       return _failure(path);
     },
-  );
+    );
+  }
 
   /// 已是完整尺寸解码失败过的路径，避免无限重试。
   static final _scaledRetry = <String>{};
 
+  /// 已经上报过比例的图片路径，避免重复解析。
+  final _reportedAspect = <String>{};
 }

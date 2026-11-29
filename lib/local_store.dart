@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'catalog_sort.dart';
 import 'diary_service.dart';
 import 'download_preferences.dart';
+import 'explore_layout.dart';
 import 'follow_state.dart';
 import 'local_files.dart';
 import 'local_profiles.dart';
@@ -429,6 +430,44 @@ class LocalStore extends ChangeNotifier {
   };
 
   /// 自定义模块仓库地址；空表示用内置索引。
+  /// 发现页陈列方式。
+  ExploreLayout get exploreLayout =>
+      ExploreLayout.byName(_settings['exploreLayout']);
+
+  /// 网格列数；0 表示按屏幕宽度自动。
+  int get exploreColumns => _columns('exploreColumns');
+
+  /// 瀑布流列数；0 表示按屏幕宽度自动。
+  int get waterfallColumns => _columns('waterfallColumns');
+
+  int _columns(String key) => switch (_settings[key]) {
+    final int value when value >= 2 && value <= 8 => value,
+    final num value when value >= 2 && value <= 8 => value.toInt(),
+    _ => 0,
+  };
+
+  Future<void> setExploreLayout(ExploreLayout layout) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      await _saveSettings({..._settings, 'exploreLayout': layout.name});
+    });
+  }
+
+  Future<void> setExploreColumns(String key, int value) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      final next = {..._settings};
+      if (value >= 2 && value <= 8) {
+        next[key] = value;
+      } else {
+        next.remove(key);
+      }
+      await _saveSettings(next);
+    });
+  }
+
   String get moduleMirror => switch (_settings['moduleMirror']) {
     final String value => value.trim(),
     _ => '',

@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../drama_feed.dart';
+import '../../explore_layout.dart';
 import '../../explore_feed.dart';
 import '../../local_store.dart';
 import '../../models.dart';
@@ -178,7 +179,7 @@ class ExplorePageState extends State<ExplorePage> {
         );
       }
       final inset = switch (form) {
-        FormFactor.phone => 16.0,
+        FormFactor.phone => 12.0,
         FormFactor.pad || FormFactor.window => 24.0,
         FormFactor.television => televisionInset,
       };
@@ -232,6 +233,11 @@ class ExplorePageState extends State<ExplorePage> {
                           ),
                     ],
                     actions: [
+                      BarButton(
+                        icon: _layoutIcon(widget.store.exploreLayout),
+                        tooltip: '布局：${widget.store.exploreLayout.label}',
+                        onPressed: () => _pickLayout(context),
+                      ),
                       if (desktop)
                         BarButton(
                           icon: Icons.refresh_rounded,
@@ -434,6 +440,120 @@ class ExplorePageState extends State<ExplorePage> {
     );
   }
 
+  static IconData _layoutIcon(ExploreLayout layout) => switch (layout) {
+    ExploreLayout.grid => Icons.grid_view_rounded,
+    ExploreLayout.list => Icons.view_agenda_rounded,
+    ExploreLayout.waterfall => Icons.view_quilt_rounded,
+  };
+
+  /// 选布局；选完可再调列数。
+  Future<void> _pickLayout(BuildContext context) async {
+    final store = widget.store;
+    final chosen = await showChoicePanel<ExploreLayout>(
+      context: context,
+      title: '发现页布局',
+      options: [
+        for (final layout in ExploreLayout.values)
+          ChoiceOption(layout, layout.label),
+      ],
+      selected: store.exploreLayout,
+      grid: ChoiceGrid.sources,
+    );
+    if (chosen == null || !mounted) return;
+    if (chosen != store.exploreLayout) {
+      await store.setExploreLayout(chosen);
+      if (mounted) setState(() {});
+    }
+    if (!chosen.adjustable || !mounted) return;
+    await _pickColumns(this.context, chosen);
+  }
+
+  /// 调列数。网格与瀑布流各自独立保存。
+  Future<void> _pickColumns(BuildContext context, ExploreLayout layout) async {
+    final store = widget.store;
+    final key = layout == ExploreLayout.grid
+        ? 'exploreColumns'
+        : 'waterfallColumns';
+    final current = layout == ExploreLayout.grid
+        ? store.exploreColumns
+        : store.waterfallColumns;
+    final picked = await showChoicePanel<int>(
+      context: context,
+      title: '${layout.label}列数',
+      options: [
+        ChoiceOption(0, '自动'),
+        for (var n = 2; n <= 6; n++) ChoiceOption(n, '$n 列'),
+      ],
+      selected: current,
+      grid: ChoiceGrid.categories,
+    );
+    if (picked == null || !mounted) return;
+    await store.setExploreColumns(key, picked);
+    if (mounted) setState(() {});
+  }
+
+  /// 按用户选择的布局渲染列表。
+  ///
+  /// 三种布局的取舍：
+  /// - 网格：封面 2:3，标题截断，密度最高
+  /// - 列表：封面 16:9 铺满，标题完整，适合宽图站点
+  /// - 瀑布流：封面 3:4，标题 1-3 行，兼顾密度与完整性
+  Widget _collectionSliver({
+    required ExploreFeed explore,
+    required CatalogCategory tab,
+    required List<Drama> items,
+    required double width,
+    required bool autofocus,
+  }) {
+    final store = widget.store;
+    int? rankOf(Drama drama) => explore.rankIn(tab, drama);
+    bool watchedOf(Drama drama) => store.watched(drama.id) != null;
+    String subtitleOf(Drama drama) => drama.category;
+    void onMore(Drama drama) => quickFollow(context, store, drama);
+    final showScore = tab.id != recommendTab.id;
+
+    return switch (store.exploreLayout) {
+      ExploreLayout.list => DramaSliverList(
+        width: width,
+        items: items,
+        rankOf: rankOf,
+        watchedOf: watchedOf,
+        autofocus: autofocus,
+        showScore: showScore,
+        exploreBlur: true,
+        subtitleOf: subtitleOf,
+        onOpen: _open,
+        onMore: onMore,
+      ),
+      ExploreLayout.waterfall => DramaSliverWaterfall(
+        width: width,
+        items: items,
+        rankOf: rankOf,
+        watchedOf: watchedOf,
+        autofocus: autofocus,
+        showScore: showScore,
+        exploreBlur: true,
+        subtitleOf: subtitleOf,
+        columns: store.waterfallColumns,
+        onOpen: _open,
+        onMore: onMore,
+      ),
+      ExploreLayout.grid => DramaSliverGrid(
+        width: width,
+        items: items,
+        rankOf: rankOf,
+        watchedOf: watchedOf,
+        autofocus: autofocus,
+        showScore: showScore,
+        exploreBlur: true,
+        subtitleOf: subtitleOf,
+        columns: store.exploreColumns,
+        onOpen: _open,
+        onMore: onMore,
+      ),
+    };
+  }
+
   Widget _grid(
     ExploreFeed explore,
     CatalogCategory tab,
@@ -482,18 +602,14 @@ class ExplorePageState extends State<ExplorePage> {
                     ),
             ),
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 16, inset, 0),
-              sliver: DramaSliverGrid(
-                width: constraints.maxWidth - inset * 2,
+              padding: EdgeInsets.fromLTRB(inset, desktop ? 16 : 12, inset, 0),
+              sliver: _collectionSliver(
+                explore: explore,
+                tab: tab,
                 items: items,
-                rankOf: (drama) => explore.rankIn(tab, drama),
-                watchedOf: (drama) => widget.store.watched(drama.id) != null,
+                width: constraints.maxWidth - inset * 2,
                 autofocus:
                     television && hero == null && ShellForeground.of(context),
-                showScore: tab.id != recommendTab.id,
-                exploreBlur: true,
-                onOpen: _open,
-                onMore: (drama) => quickFollow(context, widget.store, drama),
               ),
             ),
             SliverPadding(

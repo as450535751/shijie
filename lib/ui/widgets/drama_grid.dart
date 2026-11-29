@@ -7,34 +7,47 @@ import '../../drama_feed.dart';
 import '../../models.dart';
 import '../app_scope.dart';
 import '../theme/motion.dart';
+import 'cover_aspect_cache.dart';
+import 'cover_image.dart';
 import 'drama_tile.dart';
 import 'focus_ring.dart';
 import 'motion/motion_widgets.dart';
 
-(int, double, double) _gridLayout(BuildContext context, double width) =>
-    switch (AppScope.formFactorOf(context)) {
-      FormFactor.phone => (3, 10.0, 22.0),
-      FormFactor.television => (
-        ((width + 20) / 120).floor().clamp(3, 8),
-        20.0,
-        24.0,
-      ),
-      FormFactor.window => (
-        math.max(2, ((width + 18) / 178).floor()),
-        18.0,
-        24.0,
-      ),
-      FormFactor.pad => ((width / 180).floor().clamp(4, 9), 18.0, 22.0),
-    };
+(int, double, double) _gridLayout(
+  BuildContext context,
+  double width, [
+  int override = 0,
+]) => switch (AppScope.formFactorOf(context)) {
+  FormFactor.phone => (override > 0 ? override : 3, 8.0, 14.0),
+  FormFactor.television => (
+    override > 0 ? override : ((width + 20) / 120).floor().clamp(3, 8),
+    20.0,
+    24.0,
+  ),
+  FormFactor.window => (
+    override > 0 ? override : math.max(2, ((width + 18) / 178).floor()),
+    18.0,
+    24.0,
+  ),
+  FormFactor.pad => (
+    override > 0 ? override : (width / 180).floor().clamp(4, 9),
+    18.0,
+    22.0,
+  ),
+};
 
-double dramaTileWidth(BuildContext context, double width) {
-  final (columns, spacing, _) = _gridLayout(context, width);
+double dramaTileWidth(BuildContext context, double width, [int override = 0]) {
+  final (columns, spacing, _) = _gridLayout(context, width, override);
   return (width - (columns - 1) * spacing) / columns;
 }
 
-SliverGridDelegate dramaGridDelegate(BuildContext context, double width) {
-  final (columns, spacing, runSpacing) = _gridLayout(context, width);
-  final tile = dramaTileWidth(context, width);
+SliverGridDelegate dramaGridDelegate(
+  BuildContext context,
+  double width, [
+  int override = 0,
+]) {
+  final (columns, spacing, runSpacing) = _gridLayout(context, width, override);
+  final tile = dramaTileWidth(context, width, override);
   return SliverGridDelegateWithFixedCrossAxisCount(
     crossAxisCount: columns,
     crossAxisSpacing: spacing,
@@ -75,7 +88,11 @@ class DramaSliverGrid extends StatelessWidget {
     this.exploreBlur = false,
     this.heroScope,
     this.subtitleOf,
+    this.columns = 0,
   });
+
+  /// 自定义列数；0 表示按屏幕宽度自动。
+  final int columns;
   final bool exploreBlur;
   final String? heroScope;
   final String? Function(Drama drama)? subtitleOf;
@@ -91,9 +108,9 @@ class DramaSliverGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (columns, _, _) = _gridLayout(context, width);
+    final (columns, _, _) = _gridLayout(context, width, this.columns);
     return SliverGrid.builder(
-      gridDelegate: dramaGridDelegate(context, width),
+      gridDelegate: dramaGridDelegate(context, width, this.columns),
       itemCount: items.length,
       itemBuilder: (context, index) {
         final drama = items[index];
@@ -105,6 +122,7 @@ class DramaSliverGrid extends StatelessWidget {
               wrapGridRow(index, columns, items.length, event),
           child: DramaTile(
             drama: drama,
+            radius: 6,
             rank: rankOf?.call(drama),
             watched: watchedOf?.call(drama) ?? false,
             autofocus: autofocus && index == 0,
@@ -386,6 +404,355 @@ class _SkeletonTile extends StatelessWidget {
         const SizedBox(height: 4),
         bar(subtitle, .4),
       ],
+    );
+  }
+}
+
+
+/// 列表布局：单列，封面用宽图铺满，标题完整显示。
+///
+/// 适合封面本身是横向截图、标题较长的站源 —— 网格里图会被裁掉大半。
+class DramaSliverList extends StatelessWidget {
+  const DramaSliverList({
+    super.key,
+    required this.width,
+    required this.items,
+    required this.onOpen,
+    this.onMore,
+    this.rankOf,
+    this.watchedOf,
+    this.autofocus = false,
+    this.showScore = false,
+    this.exploreBlur = false,
+    this.subtitleOf,
+  });
+
+  final double width;
+  final List<Drama> items;
+  final ValueChanged<Drama> onOpen;
+  final ValueChanged<Drama>? onMore;
+  final int? Function(Drama drama)? rankOf;
+  final bool Function(Drama drama)? watchedOf;
+  final bool autofocus;
+  final bool showScore;
+  final bool exploreBlur;
+  final String? Function(Drama drama)? subtitleOf;
+
+  @override
+  Widget build(BuildContext context) {
+    return SliverList.builder(
+      itemCount: items.length,
+      itemBuilder: (context, index) {
+        final drama = items[index];
+        return Padding(
+          padding: EdgeInsets.only(bottom: index == items.length - 1 ? 0 : 18),
+          child: _ListCard(
+            key: ValueKey(drama.id),
+            drama: drama,
+            rank: rankOf?.call(drama),
+            watched: watchedOf?.call(drama) ?? false,
+            autofocus: autofocus && index == 0,
+            showScore: showScore,
+            exploreBlur: exploreBlur,
+            subtitle: subtitleOf?.call(drama),
+            onTap: () => onOpen(drama),
+            onMore: onMore == null ? null : () => onMore!(drama),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ListCard extends StatelessWidget {
+  const _ListCard({
+    super.key,
+    required this.drama,
+    required this.watched,
+    required this.autofocus,
+    required this.showScore,
+    required this.exploreBlur,
+    required this.onTap,
+    this.rank,
+    this.subtitle,
+    this.onMore,
+  });
+
+  final Drama drama;
+  final bool watched;
+  final bool autofocus;
+  final bool showScore;
+  final bool exploreBlur;
+  final VoidCallback onTap;
+  final int? rank;
+  final String? subtitle;
+  final VoidCallback? onMore;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      label:
+          '${drama.title}，${drama.episodes}集'
+          '${drama.vip ? '，VIP' : ''}${watched ? '，已看过' : ''}',
+      excludeSemantics: true,
+      child: InkWell(
+        autofocus: autofocus,
+        onTap: onTap,
+        onLongPress: onMore,
+        onSecondaryTap: onMore,
+        borderRadius: BorderRadius.circular(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: AspectRatio(
+                aspectRatio: listCoverAspect,
+                child: DramaCover(
+                  drama: drama,
+                  radius: 0,
+                  rank: rank,
+                  showScore: showScore,
+                  exploreBlur: exploreBlur,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 10, 2, 0),
+              child: Text(
+                drama.title,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: DramaTile.titleStyle(context, watched: watched),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 4, 2, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      subtitle ?? drama.category,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: DramaTile.subtitleStyle(context),
+                    ),
+                  ),
+                  if (drama.episodes > 0)
+                    Text(
+                      '${drama.episodes} 集',
+                      style: DramaTile.subtitleStyle(context).copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 瀑布流：多列，每列宽度相同，卡片高度随标题行数变化。
+///
+/// 与瀑布流不同的是封面用 3:4（比海报宽），宽图不会被裁太多；
+/// 标题按长度占 1-3 行，形成自然的高低错落。
+class DramaSliverWaterfall extends StatelessWidget {
+  const DramaSliverWaterfall({
+    super.key,
+    required this.width,
+    required this.items,
+    required this.onOpen,
+    this.onMore,
+    this.rankOf,
+    this.watchedOf,
+    this.autofocus = false,
+    this.showScore = false,
+    this.exploreBlur = false,
+    this.subtitleOf,
+    this.columns = 0,
+  });
+
+  final double width;
+  final List<Drama> items;
+  final ValueChanged<Drama> onOpen;
+  final ValueChanged<Drama>? onMore;
+  final int? Function(Drama drama)? rankOf;
+  final bool Function(Drama drama)? watchedOf;
+  final bool autofocus;
+  final bool showScore;
+  final bool exploreBlur;
+  final String? Function(Drama drama)? subtitleOf;
+
+  /// 自定义列数；0 表示自动。
+  final int columns;
+
+  static const _gap = 12.0;
+  static const _maxTitleLines = 3;
+
+  int _resolveColumns() {
+    if (columns >= 2 && columns <= 8) return columns;
+    // 窄屏两列，宽屏按 180 一列估
+    return width < 520 ? 2 : (width / 180).floor().clamp(2, 6);
+  }
+
+  /// 估算标题占几行：中文按「每行 width/fontSize 个字」粗算。
+  static int _titleLines(BuildContext context, String title, double colWidth) {
+    final fontSize = DramaTile.titleStyle(context).fontSize ?? 14;
+    final scaler = MediaQuery.textScalerOf(context).scale(fontSize);
+    final perLine = (colWidth / scaler).floor().clamp(2, 100);
+    final length = title.runes.length;
+    return (length / perLine).ceil().clamp(1, _maxTitleLines);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (items.isEmpty) return const SliverToBoxAdapter(child: SizedBox());
+    // 封面真实比例是解码后才知道的，监听缓存变化重排一次。
+    return ValueListenableBuilder<int>(
+      valueListenable: CoverAspectCache.revision,
+      builder: (context, _, _) => _buildColumns(context),
+    );
+  }
+
+  Widget _buildColumns(BuildContext context) {
+    final count = _resolveColumns();
+    final colWidth = (width - _gap * (count - 1)) / count;
+
+    // 贪心分配：每条放进当前最矮的列，尽量让各列底部齐平
+    final buckets = List.generate(count, (_) => <int>[]);
+    final heights = List.filled(count, 0.0);
+    for (var i = 0; i < items.length; i++) {
+      final lines = _titleLines(context, items[i].title, colWidth);
+      final aspect =
+          CoverAspectCache.of(items[i].id) ?? waterfallCoverAspect;
+      final estimate = colWidth / aspect + 8 + lines * 20 + 20 + _gap;
+      var target = 0;
+      for (var c = 1; c < count; c++) {
+        if (heights[c] < heights[target]) target = c;
+      }
+      buckets[target].add(i);
+      heights[target] += estimate;
+    }
+
+    return SliverToBoxAdapter(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var c = 0; c < count; c++) ...[
+            if (c > 0) const SizedBox(width: _gap),
+            Expanded(
+              child: Column(
+                children: [
+                  for (final index in buckets[c])
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: _gap),
+                      child: _WaterfallCard(
+                        key: ValueKey(items[index].id),
+                        drama: items[index],
+                        rank: rankOf?.call(items[index]),
+                        watched: watchedOf?.call(items[index]) ?? false,
+                        autofocus: autofocus && buckets[0].isNotEmpty &&
+                            buckets[0].first == index,
+                        showScore: showScore,
+                        exploreBlur: exploreBlur,
+                        subtitle: subtitleOf?.call(items[index]),
+                        onTap: () => onOpen(items[index]),
+                        onMore: onMore == null
+                            ? null
+                            : () => onMore!(items[index]),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _WaterfallCard extends StatelessWidget {
+  const _WaterfallCard({
+    super.key,
+    required this.drama,
+    required this.watched,
+    required this.autofocus,
+    required this.showScore,
+    required this.exploreBlur,
+    required this.onTap,
+    this.rank,
+    this.subtitle,
+    this.onMore,
+  });
+
+  final Drama drama;
+  final bool watched;
+  final bool autofocus;
+  final bool showScore;
+  final bool exploreBlur;
+  final VoidCallback onTap;
+  final int? rank;
+  final String? subtitle;
+  final VoidCallback? onMore;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label:
+          '${drama.title}，${drama.episodes}集'
+          '${drama.vip ? '，VIP' : ''}${watched ? '，已看过' : ''}',
+      excludeSemantics: true,
+      child: InkWell(
+        autofocus: autofocus,
+        onTap: onTap,
+        onLongPress: onMore,
+        onSecondaryTap: onMore,
+        borderRadius: BorderRadius.circular(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: AspectRatio(
+                aspectRatio:
+                    CoverAspectCache.of(drama.id) ?? waterfallCoverAspect,
+                child: DramaCover(
+                  drama: drama,
+                  radius: 0,
+                  rank: rank,
+                  showScore: showScore,
+                  exploreBlur: exploreBlur,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 8, 2, 0),
+              child: Text(
+                drama.title,
+                maxLines: DramaSliverWaterfall._maxTitleLines,
+                overflow: TextOverflow.ellipsis,
+                style: DramaTile.titleStyle(context, watched: watched),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 3, 2, 0),
+              child: Text(
+                subtitle ?? drama.category,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: DramaTile.subtitleStyle(context),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
