@@ -34,7 +34,7 @@ class PlayerInputController {
   final _wheelClock = Stopwatch()..start();
   Duration? _lastWheelEpisode;
 
-  bool _acceptEpisodeWheel() {
+  bool acceptEpisodeWheel() {
     final now = _wheelClock.elapsed;
     final previous = _lastWheelEpisode;
     _lastWheelEpisode = now;
@@ -57,6 +57,7 @@ class PlayerInputController {
       case PlayerInputAction.playPause:
         playback.togglePlayback();
       case PlayerInputAction.nextEpisode || PlayerInputAction.previousEpisode:
+        if (playback.loading) return;
         final direction = action == PlayerInputAction.nextEpisode ? 1 : -1;
         final index = playback.index + direction;
         if (index < 0 || index >= playback.detail.episodes.length) {
@@ -99,7 +100,7 @@ class PlayerInputController {
           session().locked) {
         return;
       }
-      if (action.episode && !_acceptEpisodeWheel()) return;
+      if (action.episode && !acceptEpisodeWheel()) return;
       invoke(action);
     });
     return true;

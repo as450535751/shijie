@@ -116,6 +116,10 @@ class _MiniWindowViewState extends State<MiniWindowView> {
 
   @override
   Widget build(BuildContext context) => KeyboardControls(
+    handles: (event) {
+      final action = _inputs.bindings.resolveKey(event, PlayerInputScope.mini);
+      return action != null && action != PlayerInputAction.fullscreen;
+    },
     child: Focus(
       focusNode: _focus,
       onKeyEvent: _key,

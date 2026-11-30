@@ -169,6 +169,7 @@ class _InputDialogState extends State<_InputDialog> {
   void _captureWheel(PointerSignalEvent event) {
     if (event is! PointerScrollEvent || event.scrollDelta.dy == 0) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
       _focus.requestFocus();
       _record(
         PlayerInputBinding.pointer(
@@ -257,6 +258,7 @@ class _InputDialogState extends State<_InputDialog> {
               ),
               const SizedBox(height: 12),
               KeyboardControls(
+                handles: (_) => _focus.hasPrimaryFocus,
                 child: Focus(
                   focusNode: _focus,
                   autofocus: true,

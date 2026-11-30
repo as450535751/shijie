@@ -242,9 +242,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       case PlayerInputAction.mute:
         if (down) _volume(_playback.toggleMute());
       case PlayerInputAction.nextEpisode:
-        if (down) _episode(1);
+        if (down && !_playback.loading) _episode(1);
       case PlayerInputAction.previousEpisode:
-        if (down) _episode(-1);
+        if (down && !_playback.loading) _episode(-1);
       default:
         return KeyEventResult.ignored;
     }
@@ -292,6 +292,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         if (!didPop) _back();
       },
       child: KeyboardControls(
+        handles: (event) =>
+            _focus.hasPrimaryFocus &&
+            ModalRoute.of(context)?.isCurrent != false &&
+            _inputs.bindings.resolveKey(event, PlayerInputScope.video) != null,
         child: Focus(
           focusNode: _focus,
           autofocus: true,
