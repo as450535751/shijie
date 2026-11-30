@@ -56,6 +56,40 @@ Map<String, Object?> _map(Object? value) =>
 Iterable<Map<String, dynamic>> _rows(Object? value) =>
     _list(value).whereType<Map>().map(Map<String, dynamic>.from);
 
+List<Object?> _mergeById(
+  List<Object?> base,
+  List<Object?> incoming,
+  Object? Function(Map<String, dynamic> row) idOf,
+) {
+  final merged = <String, Object?>{};
+  for (final row in base) {
+    if (row is Map) {
+      final id = idOf(Map<String, dynamic>.from(row));
+      if (id is String && id.isNotEmpty) merged[id] = row;
+    }
+  }
+  for (final row in incoming) {
+    if (row is Map) {
+      final id = idOf(Map<String, dynamic>.from(row));
+      if (id is String && id.isNotEmpty) merged[id] = row;
+    }
+  }
+  return merged.values.toList();
+}
+
+List<String> _mergeNames(List<String> base, List<String> incoming) {
+  final merged = <String>[...incoming];
+  for (final name in base) {
+    if (!merged.contains(name)) merged.add(name);
+  }
+  return merged;
+}
+
+Map<String, Object?> _mergeOverlay(
+  Map<String, Object?> base,
+  Map<String, Object?> incoming,
+) => {...base, ...incoming};
+
 class LocalStore extends ChangeNotifier {
   LocalStore._(this.preferences, this.files, this._pinHasher);
 
@@ -431,8 +465,10 @@ class LocalStore extends ChangeNotifier {
 
   /// 自定义模块仓库地址；空表示用内置索引。
   /// 发现页陈列方式。
-  ExploreLayout get exploreLayout =>
-      ExploreLayout.byName(_settings['exploreLayout']);
+  ExploreLayout exploreLayout(String source) {
+    final layouts = _map(_settings['sourceExploreLayouts']);
+    return ExploreLayout.byName(layouts[source] ?? _settings['exploreLayout']);
+  }
 
   /// 网格列数；0 表示按屏幕宽度自动。
   int get exploreColumns => _columns('exploreColumns');
@@ -446,11 +482,17 @@ class LocalStore extends ChangeNotifier {
     _ => 0,
   };
 
-  Future<void> setExploreLayout(ExploreLayout layout) {
+  Future<void> setExploreLayout(String source, ExploreLayout layout) {
     final epoch = _epoch;
     return _queue(() async {
       if (epoch != _epoch) throw StateError('当前用户已变更，请重试');
-      await _saveSettings({..._settings, 'exploreLayout': layout.name});
+      await _saveSettings({
+        ..._settings,
+        'sourceExploreLayouts': {
+          ..._map(_settings['sourceExploreLayouts']),
+          source: layout.name,
+        },
+      });
     });
   }
 
@@ -472,6 +514,26 @@ class LocalStore extends ChangeNotifier {
     final String value => value.trim(),
     _ => '',
   };
+
+  bool get introExpanded => _settings['introExpanded'] == true;
+
+  Future<void> setIntroExpanded(bool value) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      await _saveSettings({..._settings, 'introExpanded': value});
+    });
+  }
+
+  bool get commentsCollapsed => _settings['commentsCollapsed'] == true;
+
+  Future<void> setCommentsCollapsed(bool value) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      await _saveSettings({..._settings, 'commentsCollapsed': value});
+    });
+  }
 
   Future<void> setModuleMirror(String address) {
     final epoch = _epoch;
@@ -691,6 +753,22 @@ class LocalStore extends ChangeNotifier {
     return _queue(() async {
       if (locked || epoch != _epoch) throw StateError('当前用户已变更，请重试');
       final settings = {..._userSettings, key: value};
+      await _write(_userFile(_current, 'settings'), settings);
+      _userSettings = settings;
+      _notify();
+    });
+  }
+
+  Map<String, Object?> get liveLibrary =>
+      locked ? const {} : _map(_userSettings['liveLibrary']);
+
+  Future<void> updateLiveLibrary(
+    Map<String, Object?> Function(Map<String, Object?>) update,
+  ) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (locked || epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      final settings = {..._userSettings, 'liveLibrary': update(liveLibrary)};
       await _write(_userFile(_current, 'settings'), settings);
       _userSettings = settings;
       _notify();
@@ -1232,6 +1310,8 @@ class LocalStore extends ChangeNotifier {
       'televisionKeyboard': televisionKeyboard,
       'sourceSwitches': _map(_settings['sourceSwitches']),
       'sourceOrder': sourceOrder,
+      'sourceGroups': sourceGroups,
+      'sourceGroupOf': _map(_settings['sourceGroupOf']),
       'modules': modules.where(validSourceId).toSet().toList(),
       'libraries': libraries,
     });
@@ -1292,6 +1372,29 @@ class LocalStore extends ChangeNotifier {
         throw const FormatException('备份站源顺序无效');
       }
     }
+    for (final key in ['sourceGroups']) {
+      if (data[key] case final Object groups) {
+        if (groups is! List ||
+            groups.length > 100 ||
+            groups.any((name) => name is! String || name.trim().isEmpty)) {
+          throw const FormatException('备份分组列表无效');
+        }
+      }
+    }
+    for (final key in ['sourceGroupOf']) {
+      if (data[key] case final Object groups) {
+        if (groups is! Map ||
+            groups.length > 1000 ||
+            groups.entries.any(
+              (entry) =>
+                  entry.key is! String ||
+                  entry.value is! String ||
+                  entry.value.trim().isEmpty,
+            )) {
+          throw const FormatException('备份分组归属无效');
+        }
+      }
+    }
     if (data['modules'] case final Object modules) {
       if (modules is! List ||
           modules.length > 100 ||
@@ -1342,7 +1445,10 @@ class LocalStore extends ChangeNotifier {
     return data;
   }
 
-  Future<void> _installBackup(Map<String, dynamic> data) async {
+  Future<void> _installBackup(
+    Map<String, dynamic> data, {
+    bool merge = false,
+  }) async {
     final profiles = _readProfiles(data['profiles']);
     final libraries = data['libraries'] as Map;
     final contents = <String, Object?>{
@@ -1361,6 +1467,14 @@ class LocalStore extends ChangeNotifier {
         if (data['sourceSwitches'] case final Map switches)
           'sourceSwitches': switches,
         if (data['sourceOrder'] case final List order) 'sourceOrder': order,
+        if (data['sourceGroups'] case final List groups)
+          'sourceGroups': merge
+              ? _mergeNames(sourceGroups, groups.cast<String>())
+              : groups,
+        if (data['sourceGroupOf'] case final Map assigned)
+          'sourceGroupOf': merge
+              ? {..._map(_settings['sourceGroupOf']), ...assigned}
+              : assigned,
         if (data['blurCoversLaunch'] case final String mode)
           'blurCoversLaunch': mode
         else if (data['blurCoversOnLaunch'] case final bool launch)
@@ -1374,10 +1488,35 @@ class LocalStore extends ChangeNotifier {
     };
     for (final profile in profiles) {
       final library = libraries[profile.id] as Map;
+      var history = library['history'];
+      var favorites = library['favorites'];
+      var followStates = library['followStates'] ?? const {};
+      if (merge) {
+        final baseHistory = _list(
+          await _readFile(_userFile(profile.id, 'history')),
+        );
+        history = _mergeById(
+          baseHistory,
+          _list(history),
+          (row) => row['drama'] is Map ? (row['drama'] as Map)['id'] : null,
+        );
+        final baseFavorites = _list(
+          await _readFile(_userFile(profile.id, 'favorites')),
+        );
+        favorites = _mergeById(
+          baseFavorites,
+          _list(favorites),
+          (row) => row['id'],
+        );
+        followStates = _mergeOverlay(
+          _map(await _readFile(_userFile(profile.id, 'followStates'))),
+          _map(followStates),
+        );
+      }
       contents.addAll({
-        _userFile(profile.id, 'history'): library['history'],
-        _userFile(profile.id, 'favorites'): library['favorites'],
-        _userFile(profile.id, 'followStates'): library['followStates'] ?? {},
+        _userFile(profile.id, 'history'): history,
+        _userFile(profile.id, 'favorites'): favorites,
+        _userFile(profile.id, 'followStates'): followStates,
         _userFile(profile.id, 'followChecks'): const {},
         _userFile(profile.id, 'settings'): {
           'source': library['source'],
@@ -1401,10 +1540,11 @@ class LocalStore extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> importBackup(String content) => _queue(() async {
-    _requireAdmin();
-    await _installBackup(validateBackup(content));
-  });
+  Future<void> importBackup(String content, {bool merge = false}) =>
+      _queue(() async {
+        _requireAdmin();
+        await _installBackup(validateBackup(content), merge: merge);
+      });
 
   Future<LocalProfile?> _originalAdmin() async {
     Object? records;

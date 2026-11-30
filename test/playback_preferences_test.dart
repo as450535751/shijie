@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'package:duanju_app/danmaku_style.dart';
 import 'package:duanju_app/playback_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -12,6 +13,7 @@ void main() {
     expect(preferences.speed, 1.5);
     expect(preferences.quality, 720);
     expect(preferences.danmakuScale, 1);
+    expect(preferences.danmakuColor, defaultDanmakuColor);
     expect(preferences.danmakuOpacity, 1);
     expect(preferences.danmakuBold, isTrue);
     expect(preferences.danmakuStroke, 0);
@@ -61,7 +63,22 @@ void main() {
     expect(preferences.danmakuSpeed, danmakuSpeedMax);
     expect(preferences.danmakuCoverage, DanmakuCoverage.half);
     expect(preferences.danmakuMerge, DanmakuMerge.ten);
-    expect(preferences.danmakuColor, 0xFFFFFFFF);
+    expect(preferences.danmakuColor, defaultDanmakuColor);
+  });
+
+  test('source colors are only used in default color mode', () {
+    const source = 0x12AB34;
+    const defaults = PlaybackPreferences();
+    final automatic = DanmakuStyle.of(
+      PlaybackPreferences.fromJson(defaults.toJson()),
+    );
+    final white = DanmakuStyle.of(defaults.copyWith(danmakuColor: 0xFFFFFFFF));
+    final yellow = DanmakuStyle.of(defaults.copyWith(danmakuColor: 0xFFFFE066));
+    expect(automatic.colorFor(source), const Color(0xFF12AB34));
+    expect(automatic.colorFor(0), const Color(0xFFFFFFFF));
+    expect(white.colorFor(source), const Color(0xFFFFFFFF));
+    expect(yellow.colorFor(source), const Color(0xFFFFE066));
+    expect(automatic, isNot(white));
   });
 
   test('blocked words are trimmed, deduplicated and capped', () {

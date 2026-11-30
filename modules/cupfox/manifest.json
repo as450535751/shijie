@@ -10,9 +10,17 @@
     "www.cupfox7.com",
     "cupfox7.com"
   ],
-  "capabilities": ["search"],
-  "aliases": ["cupfox7.com", "www.cupfox7.com"],
-  "hostSuffixes": [".cupfox7.com", "cupfox7.com"],
+  "capabilities": [
+    "search"
+  ],
+  "aliases": [
+    "cupfox7.com",
+    "www.cupfox7.com"
+  ],
+  "hostSuffixes": [
+    ".cupfox7.com",
+    "cupfox7.com"
+  ],
   "baseUrl": "https://www.cupfox7.com",
   "allowEmptyCatalog": true
 }

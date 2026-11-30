@@ -1,0 +1,49 @@
+{
+  "id": "smyy",
+  "name": "神马影院",
+  "version": "1.0.0",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "神马影院 站源，支持分类浏览、搜索、多线路选集与换源。",
+  "capabilities": [
+    "search"
+  ],
+  "group": "video",
+  "groupName": "影视",
+  "entryName": "神马影院",
+  "customAction": {
+    "label": "换源",
+    "description": "从发布页抓最新线路并测速"
+  },
+  "baseUrl": "https://www.ismyy1.com",
+  "hosts": [
+    "*.daquanz.com",
+    "*.dytt-see.com",
+    "*.fengbao14.com",
+    "*.hdslb.com",
+    "*.ismyy1.com",
+    "*.qq.com",
+    "*.smyyok.cc",
+    "*.xgplay20.com",
+    "*.yzzy-play.vip",
+    "*.yzzy37-play.vip",
+    "fengbao14.com",
+    "ismyy1.com",
+    "smyyok.cc",
+    "xgplay20.com",
+    "yzzy37-play.vip"
+  ],
+  "hostSuffixes": [
+    "daquanz.com",
+    "dytt-see.com",
+    "fengbao14.com",
+    "hdslb.com",
+    "ismyy1.com",
+    "qq.com",
+    "smyyok.cc",
+    "xgplay20.com",
+    "yzzy-play.vip",
+    "yzzy37-play.vip"
+  ]
+}

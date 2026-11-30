@@ -345,6 +345,9 @@ class DanmakuController extends ChangeNotifier {
           text: previous.text,
           timeMs: previous.timeMs,
           count: count,
+          color: previous.color,
+          size: previous.size,
+          mode: previous.mode,
         );
         continue;
       }

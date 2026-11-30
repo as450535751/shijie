@@ -1,0 +1,52 @@
+{
+  "id": "ixcyy",
+  "name": "星辰影院",
+  "version": "1.0.0",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "星辰影院 站源，支持分类浏览、搜索、多线路选集与换源。",
+  "capabilities": [
+    "search"
+  ],
+  "group": "video",
+  "groupName": "影视",
+  "entryName": "星辰影院",
+  "customAction": {
+    "label": "换源",
+    "description": "从发布页抓最新线路并测速"
+  },
+  "baseUrl": "https://www.ixcyy1.com",
+  "hosts": [
+    "*.cycw.cn",
+    "*.daquanz.com",
+    "*.dytt-see.com",
+    "*.fengbao14.com",
+    "*.hdslb.com",
+    "*.ixcyy1.com",
+    "*.qq.com",
+    "*.xcyycn.tv",
+    "*.xgplay20.com",
+    "*.yzzy-play.vip",
+    "*.yzzy37-play.vip",
+    "cycw.cn",
+    "fengbao14.com",
+    "ixcyy1.com",
+    "xcyycn.tv",
+    "xgplay20.com",
+    "yzzy37-play.vip"
+  ],
+  "hostSuffixes": [
+    "cycw.cn",
+    "daquanz.com",
+    "dytt-see.com",
+    "fengbao14.com",
+    "hdslb.com",
+    "ixcyy1.com",
+    "qq.com",
+    "xcyycn.tv",
+    "xgplay20.com",
+    "yzzy-play.vip",
+    "yzzy37-play.vip"
+  ]
+}

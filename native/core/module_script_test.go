@@ -290,7 +290,7 @@ module.exports = {
     return task.chapter.videoUrl === "ok" ? { series: "s", video: "v" } : null;
   },
   danmaku(series, video, start, duration) {
-    return { episodeId: video, items: [{ id: "1", text: series, timeMs: start }], startMs: start, nextMs: duration, total: 1 };
+    return { episodeId: video, items: [{ id: "1", text: series, timeMs: start, color: 16707842, size: 25, mode: 5 }], startMs: start, nextMs: duration, total: 1 };
   },
   rankingPage(board, page) {
     return { items: [{ rank: page, drama: { id: host.dramaId(board), title: board } }], hasMore: false };
@@ -331,7 +331,9 @@ module.exports = {
 		t.Fatal("danmaku ids accepted a rejected task")
 	}
 	series, video, valid := danmaku.DanmakuIDs(Task{Chapter: Chapter{VideoURL: "ok"}})
-	if page, err := danmaku.Danmaku(ctx, series, video, 5, 9); !valid || err != nil || page.Items[0].Text != "s" || page.NextMS != 9 {
+	if page, err := danmaku.Danmaku(ctx, series, video, 5, 9); !valid || err != nil ||
+		page.Items[0].Text != "s" || page.NextMS != 9 ||
+		page.Items[0].Color != 16707842 || page.Items[0].Size != 25 || page.Items[0].Mode != 5 {
 		t.Fatalf("danmaku = %+v, %v", page, err)
 	}
 	boards := module.descriptor().Rankings
@@ -454,5 +456,37 @@ func TestLoadModulesRegistersAndReplaces(t *testing.T) {
 	second, ok := downloader.provider("jsexample")
 	if !ok || second == first {
 		t.Fatal("reload did not replace the provider")
+	}
+}
+
+func TestModuleLiveMediaPreservesPlaybackMetadata(t *testing.T) {
+	directory := writeTestModule(t, `{"id":"livetest","name":"Live","runtime":"js","api":1,"adult":false,"capabilities":["live"],"hosts":["example.invalid"]}`, `
+module.exports = {
+  liveMedia(room) {
+    return {
+      url: "https://example.invalid/" + room.id + "/main.m3u8",
+      referer: "https://example.invalid/",
+      userAgent: "test-agent",
+      chat: { url: "wss://example.invalid/chat", subscribe: "join" },
+      variants: [{ url: "https://example.invalid/backup.m3u8", quality: 720,
+        headers: { "X-Playback": "variant" } }],
+    };
+  },
+};`)
+	module, err := readModule(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, ok := providerAs[LiveProvider](module.provider(&moduleTestHost{}))
+	if !ok {
+		t.Fatal("missing live provider")
+	}
+	media, err := live.LiveMedia(context.Background(), "channel")
+	if err != nil || media.URL != "https://example.invalid/channel/main.m3u8" ||
+		media.Referer != "https://example.invalid/" || media.UserAgent != "test-agent" ||
+		media.Chat == nil || media.Chat.URL != "wss://example.invalid/chat" || media.Chat.Subscribe != "join" ||
+		len(media.Variants) != 1 || media.Variants[0].Quality != 720 ||
+		media.Variants[0].Headers["X-Playback"] != "variant" {
+		t.Fatalf("live media = %+v, %v", media, err)
 	}
 }

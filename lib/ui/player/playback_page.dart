@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
 import '../../app_device.dart';
+import '../../core_bridge.dart';
 import '../../local_store.dart';
+import '../../models.dart';
 import '../../picture_in_picture.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
@@ -42,6 +44,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
   bool _locked = false;
   Player? _bound;
   StreamSubscription<bool>? _playing;
+  NavigatorState? _navigator;
+  bool _tvFormFactor = false;
+  bool _downloadSettled = false;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -68,7 +73,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _navigator ??= Navigator.of(context);
+    _tvFormFactor = AppScope.formFactorOf(context) == FormFactor.television;
+  }
+
+  @override
   void dispose() {
+    _settleDownloadOnExit();
     _session.removeListener(_changed);
     _pip.removeListener(_pipChanged);
     if (_pip.onAction == _action) _pip.onAction = null;
@@ -81,6 +94,104 @@ class _PlaybackPageState extends State<PlaybackPage> {
     unawaited(AppDevice.resetBrightness());
     widget.handle.dispose();
     super.dispose();
+  }
+
+  void _settleDownloadOnExit() {
+    if (_downloadSettled) return;
+    _downloadSettled = true;
+    final session = _session;
+    final jobId = session.downloadJobId;
+    final duration = session.lastKnownDuration;
+    if (jobId == null || jobId.isEmpty) return;
+    unawaited(
+      _settleDownload(
+        jobId,
+        duration,
+        session.repository,
+        _tvFormFactor,
+      ),
+    );
+  }
+
+  Future<void> _settleDownload(
+    String jobId,
+    Duration duration,
+    AppRepository repository,
+    bool television,
+  ) async {
+    DownloadJob? job;
+    try {
+      final jobs = await repository.downloads();
+      for (final candidate in jobs) {
+        if (candidate.id == jobId) {
+          job = candidate;
+          break;
+        }
+      }
+    } catch (_) {
+      return;
+    }
+    if (job == null) return;
+    if (job.completed && duration > const Duration(minutes: 10)) {
+      _promptKeep(job, repository, television);
+      return;
+    }
+    try {
+      await repository.controlDownloads('remove', id: jobId);
+    } catch (_) {}
+  }
+
+  void _promptKeep(
+    DownloadJob job,
+    AppRepository repository,
+    bool television,
+  ) {
+    final navigator = _navigator;
+    if (navigator == null || !navigator.mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final overlay = navigator.overlay;
+      if (!navigator.mounted || overlay == null || !overlay.mounted) return;
+      if (television) {
+        final messenger = ScaffoldMessenger.maybeOf(overlay.context);
+        messenger?.showSnackBar(
+          SnackBar(
+            content: const Text('本集已完整缓存到下载，是否保留？'),
+            action: SnackBarAction(
+              label: '删除',
+              onPressed: () => unawaited(
+                repository
+                    .controlDownloads('remove', id: job.id)
+                    .catchError((Object _) {}),
+              ),
+            ),
+          ),
+        );
+        return;
+      }
+      showDialog<void>(
+        context: overlay.context,
+        builder: (context) => AlertDialog(
+          title: const Text('本集已完整缓存到下载，是否保留？'),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+                unawaited(
+                  repository
+                      .controlDownloads('remove', id: job.id)
+                      .catchError((Object _) {}),
+                );
+              },
+              child: const Text('删除'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('保留'),
+            ),
+          ],
+        ),
+      );
+    });
   }
 
   void _changed() {

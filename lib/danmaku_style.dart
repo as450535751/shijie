@@ -6,6 +6,7 @@ class DanmakuStyle {
   const DanmakuStyle({
     this.scale = 1,
     this.color = const Color(0xFFFFFFFF),
+    this.useSourceColor = true,
     this.opacity = 1,
     this.bold = true,
     this.stroke = 0,
@@ -16,7 +17,10 @@ class DanmakuStyle {
 
   factory DanmakuStyle.of(PlaybackPreferences preferences) => DanmakuStyle(
     scale: preferences.danmakuScale,
-    color: Color(preferences.danmakuColor),
+    color: preferences.danmakuColor == defaultDanmakuColor
+        ? const Color(0xFFFFFFFF)
+        : Color(preferences.danmakuColor),
+    useSourceColor: preferences.danmakuColor == defaultDanmakuColor,
     opacity: preferences.danmakuOpacity,
     bold: preferences.danmakuBold,
     stroke: preferences.danmakuStroke,
@@ -27,6 +31,11 @@ class DanmakuStyle {
 
   final double scale;
   final Color color;
+  final bool useSourceColor;
+
+  Color colorFor(int sourceColor) => useSourceColor && sourceColor != 0
+      ? Color(0xFF000000 | sourceColor)
+      : color;
   final double opacity;
   final bool bold;
   final double stroke;
@@ -42,6 +51,7 @@ class DanmakuStyle {
       other is DanmakuStyle &&
       other.scale == scale &&
       other.color == color &&
+      other.useSourceColor == useSourceColor &&
       other.opacity == opacity &&
       other.bold == bold &&
       other.stroke == stroke &&
@@ -50,6 +60,15 @@ class DanmakuStyle {
       other.speed == speed;
 
   @override
-  int get hashCode =>
-      Object.hash(scale, color, opacity, bold, stroke, shadow, coverage, speed);
+  int get hashCode => Object.hash(
+    scale,
+    color,
+    useSourceColor,
+    opacity,
+    bold,
+    stroke,
+    shadow,
+    coverage,
+    speed,
+  );
 }

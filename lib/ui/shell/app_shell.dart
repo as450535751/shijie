@@ -10,6 +10,7 @@ import '../../download_overview.dart';
 import '../../follow_updater.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../webview_bridge.dart';
 import '../app_scope.dart';
 import '../explore/explore_page.dart';
 import '../explore/source_actions.dart';
@@ -148,6 +149,11 @@ class _AppShellState extends State<AppShell> {
     FocusManager.instance.addListener(_followFocus);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      unawaited(
+        WebViewBridge.ensureSpiderBridge(
+          AppScope.of(context).repository,
+        ).catchError((Object _) {}),
+      );
       unawaited(offerRestoredModules(context, widget.store));
       runStartupChecks(context, widget.store);
     });

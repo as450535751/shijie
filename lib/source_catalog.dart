@@ -37,7 +37,11 @@ class SourceCatalog {
     final remote = [
       for (final category in _remote)
         if (category.id.isNotEmpty && names.add(categoryName(category.name)))
-          CatalogCategory(category.id, categoryName(category.name)),
+          CatalogCategory(
+            category.id,
+            categoryName(category.name),
+            group: category.group,
+          ),
     ];
     final topics = remote.any(
       (category) => category.id.startsWith(topicPrefix),
@@ -102,7 +106,6 @@ class SourceCatalog {
       force: force,
     );
     return _within(category, result);
-
   }
 
   /// 该分类的二级筛选项（只有 TVBox 订阅源会给）。

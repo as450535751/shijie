@@ -14,13 +14,17 @@ import '../../models.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
 import '../settings/settings_rows.dart';
+import '../shell/app_shell.dart';
 import 'lan_transfer_dialog.dart';
+import 'module_debug.dart';
+import 'module_editor.dart';
 import 'module_install.dart';
 import '../settings/sorani_account_view.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
+import '../widgets/search_field.dart';
 
 class ModulesPage extends StatefulWidget {
   const ModulesPage({super.key, required this.store});
@@ -63,6 +67,12 @@ List<SourceModule> _arranged(List<SourceModule> modules, List<String> order) {
 
 const _tabLabels = ['已安装', '在线仓库', '内置', '手动'];
 
+enum _ModuleFilter { all, enabled, disabled }
+
+enum _TileAction { update, toggle, group, debug, edit, uninstall }
+
+const _ungrouped = '未分组';
+
 class _ModulesPageState extends State<ModulesPage>
     with SingleTickerProviderStateMixin {
   late final _tabs = TabController(length: _tabLabels.length, vsync: this)
@@ -85,6 +95,12 @@ class _ModulesPageState extends State<ModulesPage>
   );
   final _groupFocus = [for (final _ in _tabLabels) FocusNode()];
   var _detailFocused = false;
+  final _searchController = TextEditingController();
+  final _searchFocus = FocusNode();
+  var _query = '';
+  var _filter = _ModuleFilter.all;
+  var _sortByName = false;
+  var _groupFilter = '';
 
   LocalStore get _store => widget.store;
 
@@ -107,6 +123,8 @@ class _ModulesPageState extends State<ModulesPage>
     _tabs.dispose();
     _groupsScope.dispose();
     _detailScope.dispose();
+    _searchController.dispose();
+    _searchFocus.dispose();
     for (final node in _groupFocus) {
       node.dispose();
     }
@@ -247,11 +265,11 @@ class _ModulesPageState extends State<ModulesPage>
 
   Future<void> _installIndexed(ModuleIndexEntry entry) => _run(
     () async => _install(
-      await _repository.prepareModule(
+      (await _repository.prepareModule(
         indexed: entry.id,
         bundled: entry.bundled,
         mirror: _customMirror,
-      ),
+      )).first,
     ),
   );
 
@@ -263,6 +281,46 @@ class _ModulesPageState extends State<ModulesPage>
     );
     if (accepted != true) return;
     _show(await _applyInstall(module) ?? '${module.name} 已安装');
+  }
+
+  Future<void> _installBatch(List<SourceModule> modules) async {
+    if (!mounted) return;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text('安装 ${modules.length} 个站源？'),
+        content: Text(
+          '${modules.map((module) => module.name).join('、')}\n\n将逐个安装并启用。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('安装'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true) return;
+    await _run(() async {
+      final failures = <String>[];
+      for (final module in modules) {
+        try {
+          final warning = await _applyInstall(module);
+          if (warning != null) failures.add('${module.name}：$warning');
+        } catch (failure) {
+          failures.add('${module.name}：$failure');
+        }
+      }
+      final ok = modules.length - failures.length;
+      _show([
+        '已安装 $ok 个站源',
+        if (failures.isNotEmpty) '${failures.length} 个失败：${failures.join('；')}',
+      ].join('\n'));
+    });
   }
 
   Future<String?> _applyInstall(SourceModule module) =>
@@ -310,7 +368,12 @@ class _ModulesPageState extends State<ModulesPage>
       );
       await File(location).writeAsBytes(await file.readAsBytes());
     }
-    await _install(await _repository.prepareModule(file: location));
+    final modules = await _repository.prepareModule(file: location);
+    if (modules.length == 1) {
+      await _install(modules.first);
+    } else {
+      await _installBatch(modules);
+    }
   });
 
   Future<void> _installAddress() async {
@@ -319,9 +382,14 @@ class _ModulesPageState extends State<ModulesPage>
       builder: (_) => const _AddressDialog(),
     );
     if (address == null || address.isEmpty) return;
-    await _run(
-      () async => _install(await _repository.prepareModule(url: address)),
-    );
+    await _run(() async {
+      final modules = await _repository.prepareModule(url: address);
+      if (modules.length == 1) {
+        await _install(modules.first);
+      } else {
+        await _installBatch(modules);
+      }
+    });
   }
 
   Future<void> _installLan() async {
@@ -330,10 +398,20 @@ class _ModulesPageState extends State<ModulesPage>
     await _run(() async {
       switch (payload) {
         case LanModuleUrl(:final url):
-          await _install(await _repository.prepareModule(url: url));
+          final byUrl = await _repository.prepareModule(url: url);
+          if (byUrl.length == 1) {
+            await _install(byUrl.first);
+          } else {
+            await _installBatch(byUrl);
+          }
         case LanModuleFile(:final path):
           try {
-            await _install(await _repository.prepareModule(file: path));
+            final byFile = await _repository.prepareModule(file: path);
+            if (byFile.length == 1) {
+              await _install(byFile.first);
+            } else {
+              await _installBatch(byFile);
+            }
           } finally {
             try {
               await File(path).delete();
@@ -405,6 +483,23 @@ class _ModulesPageState extends State<ModulesPage>
     builder: (_) => _ModuleDialog(module: module, install: false),
   );
 
+  void _openDebug(SourceModule module) {
+    openPage<void>(
+      context,
+      (_) => Scaffold(
+        appBar: AppBar(title: const Text('模块调试')),
+        body: ModuleDebugPage(moduleId: module.id),
+      ),
+    );
+  }
+
+  void _openEditor(SourceModule module) {
+    openPage<void>(
+      context,
+      (_) => ModuleEditorPage(moduleId: module.id),
+    );
+  }
+
   Future<void> _menu(SourceModule module, ModuleIndexEntry? update) =>
       showDialog<void>(
         context: context,
@@ -433,6 +528,20 @@ class _ModulesPageState extends State<ModulesPage>
                       await _remove(module);
                     }
                   : null,
+              onGroup: () {
+                Navigator.pop(menu);
+                _pickGroup(module);
+              },
+              onDebug: () {
+                Navigator.pop(menu);
+                _openDebug(module);
+              },
+              onEdit: _store.profile.admin
+                  ? () {
+                      Navigator.pop(menu);
+                      _openEditor(module);
+                    }
+                  : null,
             );
           },
         ),
@@ -447,16 +556,36 @@ class _ModulesPageState extends State<ModulesPage>
     separatorBuilder: (_, _) => const SizedBox(height: 12),
   );
 
-  Future<void> _reorder(List<SourceModule> modules, int from, int to) async {
-    final ids = [for (final module in modules) module.id];
-    ids.insert(to, ids.removeAt(from));
-    setState(() => _moving = ids);
+  Future<void> _reorder(
+    List<SourceModule> all,
+    List<SourceModule> visible,
+    int from,
+    int to,
+  ) async {
+    final visibleOrder = [for (final module in visible) module.id];
+    visibleOrder.insert(to, visibleOrder.removeAt(from));
+    final visibleSet = {for (final module in visible) module.id};
+    final next = visibleOrder.iterator..moveNext();
+    final ids = <String>[];
+    for (final module in all) {
+      if (visibleSet.contains(module.id)) {
+        ids.add(next.current);
+        next.moveNext();
+      } else {
+        ids.add(module.id);
+      }
+    }
+    setState(() {
+      _moving = ids;
+      _sortByName = false;
+    });
     await saveSetting(context, () => _store.setSourceOrder(ids));
     if (mounted) setState(() => _moving = null);
   }
 
   Widget _reorderable(
-    List<SourceModule> modules,
+    List<SourceModule> all,
+    List<SourceModule> visible,
     List<Widget> header,
     Widget Function(SourceModule) card,
   ) => ReorderableListView(
@@ -468,13 +597,13 @@ class _ModulesPageState extends State<ModulesPage>
             padding: const EdgeInsets.only(bottom: 12),
             child: Column(spacing: 12, children: header),
           ),
-    onReorderItem: (from, to) => _reorder(modules, from, to),
+    onReorderItem: (from, to) => _reorder(all, visible, from, to),
     proxyDecorator: (child, _, animation) => ScaleTransition(
       scale: Tween(begin: 1.0, end: 1.03).animate(animation),
       child: Material(type: MaterialType.transparency, child: child),
     ),
     children: [
-      for (final (index, module) in modules.indexed)
+      for (final (index, module) in visible.indexed)
         ReorderableDelayedDragStartListener(
           key: ValueKey(module.id),
           index: index,
@@ -486,8 +615,133 @@ class _ModulesPageState extends State<ModulesPage>
     ],
   );
 
+  bool _matchesFilter(SourceModule module) => switch (_filter) {
+    _ModuleFilter.enabled => _store.sourceEnabled(module.id),
+    _ModuleFilter.disabled => !_store.sourceEnabled(module.id),
+    _ModuleFilter.all => true,
+  };
+
+  bool _matchesGroup(SourceModule module) {
+    final group = _groupFilter;
+    if (group.isEmpty) return true;
+    if (group == _ungrouped) return _store.sourceGroupOf(module.id).isEmpty;
+    return _store.sourceGroupOf(module.id) == group;
+  }
+
+  bool _matchesQuery(SourceModule module, String query) {
+    if (query.isEmpty) return true;
+    return module.name.toLowerCase().contains(query) ||
+        module.id.toLowerCase().contains(query) ||
+        module.description.toLowerCase().contains(query);
+  }
+
+  String _nameSortKey(String name) => String.fromCharCodes([
+    for (final rune in name.runes)
+      if (rune >= 0x61 && rune <= 0x7A) rune - 0x20 else rune,
+  ]);
+
+  List<SourceModule> _filtered(List<SourceModule> modules) {
+    final query = _query.trim().toLowerCase();
+    final result = [
+      for (final module in modules)
+        if (_matchesFilter(module) &&
+            _matchesGroup(module) &&
+            _matchesQuery(module, query))
+          module,
+    ];
+    if (_sortByName) {
+      result.sort(
+        (a, b) => _nameSortKey(a.name).compareTo(_nameSortKey(b.name)),
+      );
+    }
+    return result;
+  }
+
+  Widget _filterChip(String label, _ModuleFilter value) => ChoiceChip(
+    label: Text(label),
+    selected: _filter == value,
+    showCheckmark: false,
+    visualDensity: VisualDensity.compact,
+    onSelected: (_) => setState(() => _filter = value),
+  );
+
+  List<Widget> _groupChips() {
+    final groups = _store.sourceGroups;
+    final chips = <Widget>[
+      for (final group in groups)
+        ChoiceChip(
+          label: Text(group),
+          selected: _groupFilter == group,
+          showCheckmark: false,
+          visualDensity: VisualDensity.compact,
+          onSelected: (_) => setState(
+            () => _groupFilter = _groupFilter == group ? '' : group,
+          ),
+        ),
+      ChoiceChip(
+        label: const Text(_ungrouped),
+        selected: _groupFilter == _ungrouped,
+        showCheckmark: false,
+        visualDensity: VisualDensity.compact,
+        onSelected: (_) => setState(
+          () => _groupFilter = _groupFilter == _ungrouped ? '' : _ungrouped,
+        ),
+      ),
+      ActionChip(
+        avatar: const Icon(Icons.folder_special_outlined, size: 18),
+        label: const Text('管理分组'),
+        visualDensity: VisualDensity.compact,
+        onPressed: _canInstall ? _manageGroups : null,
+      ),
+    ];
+    return chips;
+  }
+
+  Future<void> _manageGroups() async {
+    final store = _store;
+    final groups = [...store.sourceGroups];
+    var changed = false;
+    final result = await showDialog<List<String>>(
+      context: context,
+      builder: (context) => _GroupManagerDialog(groups: groups),
+    );
+    if (result == null || !mounted) return;
+    changed = result.length != store.sourceGroups.length;
+    if (!changed) {
+      for (var index = 0; index < result.length; index++) {
+        if (result[index] != store.sourceGroups[index]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return;
+    await saveSetting(context, () => store.setSourceGroups(result));
+    if (_groupFilter.isNotEmpty &&
+        !result.contains(_groupFilter) &&
+        _groupFilter != _ungrouped) {
+      setState(() => _groupFilter = '');
+    }
+  }
+
+  Future<void> _pickGroup(SourceModule module) async {
+    final store = _store;
+    final current = store.sourceGroupOf(module.id);
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => _GroupPickerDialog(
+        groups: store.sourceGroups,
+        current: current,
+      ),
+    );
+    if (result == null || !mounted) return;
+    await saveSetting(context, () => store.setSourceGroupOf(module.id, result));
+    if (mounted) setState(() {});
+  }
+
   Widget _installedTab() {
-    final modules = switch (_modules) {
+    final television = AppScope.of(context).television;
+    final all = switch (_modules) {
       final loaded? => _arranged(
         loaded,
         _moving ?? [for (final site in SourceSite.allValues) site.id],
@@ -503,35 +757,88 @@ class _ModulesPageState extends State<ModulesPage>
         latest[entry.id] = entry;
       }
     }
-    Widget card(SourceModule module) => _InstalledCard(
-      module: module,
-      update: _updateFor(module, latest[module.id]),
-      enabled: _store.sourceEnabled(module.id),
-      onToggle: _toggleFor(module),
-      admin: _store.profile.admin,
-      onDetails: AppScope.of(context).television
-          ? () => _menu(module, _updateFor(module, latest[module.id]))
-          : () => _details(module),
-      onUpdate: enabled ? () => _installIndexed(latest[module.id]!) : null,
-      onUninstall: enabled ? () => _uninstall(module) : null,
-    );
-    final header = [if (_error case final error?) _Note(error)];
-    if (modules != null &&
-        modules.length > 1 &&
+    Widget card(SourceModule module) {
+      final update = _updateFor(module, latest[module.id]);
+      final toggle = _toggleFor(module);
+      final admin = _store.profile.admin;
+      final itemEnabled = _store.sourceEnabled(module.id);
+      if (television) {
+        return _InstalledCard(
+          module: module,
+          update: update,
+          enabled: itemEnabled,
+          onToggle: toggle,
+          admin: admin,
+          onDetails: () => _menu(module, update),
+          onUpdate: enabled ? () => _installIndexed(latest[module.id]!) : null,
+          onUninstall: enabled ? () => _uninstall(module) : null,
+        );
+      }
+      return _InstalledTile(
+        module: module,
+        update: update,
+        enabled: itemEnabled,
+        onToggle: toggle,
+        admin: admin,
+        onDetails: () => _details(module),
+        onUpdate: enabled ? () => _installIndexed(latest[module.id]!) : null,
+        onUninstall: enabled ? () => _uninstall(module) : null,
+        onGroup: () => _pickGroup(module),
+        onDebug: () => _openDebug(module),
+        onEdit: admin ? () => _openEditor(module) : null,
+      );
+    }
+    final header = [
+      SearchField(
+        hint: '搜索名称、标识或描述',
+        controller: _searchController,
+        focusNode: _searchFocus,
+        height: 40,
+        onChanged: (value) => setState(() => _query = value),
+        onSubmitted: (_) {},
+      ),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          _filterChip('全部', _ModuleFilter.all),
+          _filterChip('启用', _ModuleFilter.enabled),
+          _filterChip('停用', _ModuleFilter.disabled),
+          ..._groupChips(),
+          ChoiceChip(
+            label: const Text('按名称排序'),
+            selected: _sortByName,
+            showCheckmark: false,
+            visualDensity: VisualDensity.compact,
+            onSelected: (_) => setState(() => _sortByName = !_sortByName),
+          ),
+        ],
+      ),
+      if (_error case final error?) _Note(error),
+    ];
+    if (all == null) {
+      return _list([
+        ...header,
+        if (_error == null) const _Loading(),
+      ]);
+    }
+    if (all.isEmpty) {
+      return _list([
+        ...header,
+        const _Note('还没有安装模块。站源以模块的形式提供，可以从在线仓库、内置或手动安装。'),
+      ]);
+    }
+    final visible = _filtered(all);
+    if (visible.isEmpty) {
+      return _list([...header, const _Note('没有匹配的模块。')]);
+    }
+    if (visible.length > 1 &&
         _store.profile.admin &&
         !_store.locked &&
-        !AppScope.of(context).television) {
-      return _reorderable(modules, header, card);
+        !television) {
+      return _reorderable(all, visible, header, card);
     }
-    return _list([
-      ...header,
-      if (modules == null && _error == null)
-        const _Loading()
-      else if (modules != null && modules.isEmpty)
-        const _Note('还没有安装模块。站源以模块的形式提供，可以从在线仓库、内置或手动安装。')
-      else if (modules != null)
-        for (final module in modules) card(module),
-    ]);
+    return _list([...header, for (final module in visible) card(module)]);
   }
 
   Widget _catalogTab({required bool bundled}) {
@@ -1074,6 +1381,208 @@ class _InstalledCard extends StatelessWidget {
   }
 }
 
+class _InstalledTile extends StatelessWidget {
+  const _InstalledTile({
+    required this.module,
+    required this.update,
+    required this.enabled,
+    required this.onToggle,
+    required this.admin,
+    required this.onDetails,
+    required this.onUpdate,
+    required this.onUninstall,
+    required this.onGroup,
+    required this.onDebug,
+    this.onEdit,
+  });
+  final SourceModule module;
+  final ModuleIndexEntry? update;
+  final bool enabled;
+  final ValueChanged<bool>? onToggle;
+  final bool admin;
+  final VoidCallback onDetails;
+  final VoidCallback? onUpdate;
+  final VoidCallback? onUninstall;
+  final VoidCallback onGroup;
+  final VoidCallback onDebug;
+  final VoidCallback? onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final meta = theme.textTheme.bodySmall?.copyWith(
+      color: colors.onSurfaceVariant,
+      height: 1.3,
+    );
+    final version = module.version.isEmpty ? '未标注' : module.version;
+    final description = module.error.isNotEmpty
+        ? module.error
+        : module.description;
+    final descriptionStyle = module.error.isNotEmpty
+        ? meta?.copyWith(color: colors.error)
+        : meta;
+    final metaLine = Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: '版本 $version · 标识 ${module.id}'),
+          if (update case final update?)
+            TextSpan(
+              text: ' · 可更新到 ${update.version}',
+              style: TextStyle(color: colors.primary),
+            ),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: meta,
+    );
+    final card = GroupCard(
+      children: [
+        InkWell(
+          onTap: onDetails,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 4, 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                if (module.id == 'sorani' && soraniAccountAvailable())
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: SoraniAccountButton(
+                      admin: admin,
+                      style: _cardButton(colors),
+                    ),
+                  ),
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      DefaultTextStyle.merge(
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        child: _ModuleTitle(module.name, adult: module.adult),
+                      ),
+                      const SizedBox(height: 2),
+                      metaLine,
+                      if (description.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          description,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: descriptionStyle,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                PopupMenuButton<_TileAction>(
+                  tooltip: '更多',
+                  icon: const Icon(Icons.more_vert_rounded),
+                  onSelected: (action) {
+                    switch (action) {
+                      case _TileAction.update:
+                        onUpdate?.call();
+                      case _TileAction.toggle:
+                        onToggle?.call(!enabled);
+                      case _TileAction.group:
+                        onGroup();
+                      case _TileAction.debug:
+                        onDebug();
+                      case _TileAction.edit:
+                        onEdit?.call();
+                      case _TileAction.uninstall:
+                        onUninstall?.call();
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    if (update != null)
+                      PopupMenuItem(
+                        value: _TileAction.update,
+                        enabled: onUpdate != null,
+                        child: const Row(
+                          children: [
+                            Icon(Icons.cloud_upload_outlined, size: 20),
+                            SizedBox(width: 12),
+                            Text('更新'),
+                          ],
+                        ),
+                      ),
+                    PopupMenuItem(
+                      value: _TileAction.toggle,
+                      enabled: onToggle != null,
+                      child: Row(
+                        children: [
+                          Icon(
+                            enabled
+                                ? Icons.block_rounded
+                                : Icons.check_circle_outline_rounded,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 12),
+                          Text(enabled ? '禁用' : '启用'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: _TileAction.group,
+                      child: const Row(
+                        children: [
+                          Icon(Icons.folder_outlined, size: 20),
+                          SizedBox(width: 12),
+                          Text('分组'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: _TileAction.debug,
+                      child: const Row(
+                        children: [
+                          Icon(Icons.bug_report_outlined, size: 20),
+                          SizedBox(width: 12),
+                          Text('调试'),
+                        ],
+                      ),
+                    ),
+                    if (onEdit != null)
+                      PopupMenuItem(
+                        value: _TileAction.edit,
+                        child: const Row(
+                          children: [
+                            Icon(Icons.edit_outlined, size: 20),
+                            SizedBox(width: 12),
+                            Text('编辑'),
+                          ],
+                        ),
+                      ),
+                    PopupMenuItem(
+                      value: _TileAction.uninstall,
+                      enabled: onUninstall != null,
+                      child: const Row(
+                        children: [
+                          Icon(Icons.delete_outline_rounded, size: 20),
+                          SizedBox(width: 12),
+                          Text('卸载'),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+    return enabled ? card : Opacity(opacity: 0.45, child: card);
+  }
+}
+
 class _IndexCard extends StatelessWidget {
   const _IndexCard({
     required this.entry,
@@ -1410,6 +1919,9 @@ class _ModuleMenu extends StatelessWidget {
     required this.admin,
     required this.onUpdate,
     required this.onUninstall,
+    required this.onGroup,
+    required this.onDebug,
+    this.onEdit,
   });
   final SourceModule module;
   final ModuleIndexEntry? update;
@@ -1418,6 +1930,9 @@ class _ModuleMenu extends StatelessWidget {
   final bool admin;
   final VoidCallback? onUpdate;
   final VoidCallback? onUninstall;
+  final VoidCallback onGroup;
+  final VoidCallback onDebug;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -1448,6 +1963,31 @@ class _ModuleMenu extends StatelessWidget {
               onPressed: onUpdate,
               icon: const Icon(Icons.cloud_upload_outlined),
               label: const Text('更新'),
+            ),
+          ),
+        FocusRing(
+          radius: 20,
+          child: FilledButton.tonalIcon(
+            onPressed: onGroup,
+            icon: const Icon(Icons.folder_outlined),
+            label: const Text('分组'),
+          ),
+        ),
+        FocusRing(
+          radius: 20,
+          child: FilledButton.tonalIcon(
+            onPressed: onDebug,
+            icon: const Icon(Icons.bug_report_outlined),
+            label: const Text('调试'),
+          ),
+        ),
+        if (onEdit != null)
+          FocusRing(
+            radius: 20,
+            child: FilledButton.tonalIcon(
+              onPressed: onEdit,
+              icon: const Icon(Icons.edit_outlined),
+              label: const Text('编辑'),
             ),
           ),
         FocusRing(
@@ -1528,6 +2068,184 @@ class _Loading extends StatelessWidget {
   Widget build(BuildContext context) => const Padding(
     padding: EdgeInsets.all(24),
     child: Center(child: CircularProgressIndicator()),
+  );
+}
+
+class _GroupPickerDialog extends StatelessWidget {
+  const _GroupPickerDialog({required this.groups, required this.current});
+  final List<String> groups;
+  final String current;
+
+  @override
+  Widget build(BuildContext context) => SimpleDialog(
+    title: const Text('归入分组'),
+    children: [
+      for (final group in groups)
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(context, group),
+          child: Row(
+            children: [
+              Icon(
+                current == group
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_off_rounded,
+                size: 20,
+              ),
+              const SizedBox(width: 12),
+              Expanded(child: Text(group)),
+            ],
+          ),
+        ),
+      SimpleDialogOption(
+        onPressed: () => Navigator.pop(context, ''),
+        child: Row(
+          children: [
+            Icon(
+              current.isEmpty
+                  ? Icons.radio_button_checked_rounded
+                  : Icons.radio_button_off_rounded,
+              size: 20,
+            ),
+            const SizedBox(width: 12),
+            const Expanded(child: Text(_ungrouped)),
+          ],
+        ),
+      ),
+    ],
+  );
+}
+
+class _GroupManagerDialog extends StatefulWidget {
+  const _GroupManagerDialog({required this.groups});
+  final List<String> groups;
+
+  @override
+  State<_GroupManagerDialog> createState() => _GroupManagerDialogState();
+}
+
+class _GroupManagerDialogState extends State<_GroupManagerDialog> {
+  late final List<String> _groups = [...widget.groups];
+  final _newGroup = TextEditingController();
+
+  @override
+  void dispose() {
+    _newGroup.dispose();
+    super.dispose();
+  }
+
+  void _add() {
+    final name = _newGroup.text.trim();
+    if (name.isEmpty || _groups.contains(name)) return;
+    setState(() {
+      _groups.add(name);
+      _newGroup.clear();
+    });
+  }
+
+  Future<void> _rename(int index) async {
+    final controller = TextEditingController(text: _groups[index]);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('重命名分组'),
+        content: FormTextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '分组名'),
+          onSubmitted: (value) => Navigator.pop(context, value),
+        ),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              onPressed: () => Navigator.pop(context, controller.text),
+              child: const Text('保存'),
+            ),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    final cleaned = name?.trim() ?? '';
+    if (cleaned.isEmpty || cleaned == _groups[index]) return;
+    if (_groups.contains(cleaned)) return;
+    setState(() => _groups[index] = cleaned);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('管理分组'),
+    content: SizedBox(
+      width: 360,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_groups.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: Text('还没有分组，新建一个后即可给模块归类。'),
+            )
+          else
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final (index, group) in _groups.indexed)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(group),
+                      onTap: () => _rename(index),
+                      trailing: IconButton(
+                        tooltip: '删除',
+                        icon: const Icon(Icons.close_rounded, size: 20),
+                        onPressed: () => setState(() => _groups.removeAt(index)),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: FormTextField(
+                  controller: _newGroup,
+                  decoration: const InputDecoration(hintText: '新分组名'),
+                  onSubmitted: (_) => _add(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonal(onPressed: _add, child: const Text('添加')),
+            ],
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      FocusRing(
+        radius: 20,
+        child: TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+      ),
+      FocusRing(
+        radius: 20,
+        child: FilledButton(
+          onPressed: () => Navigator.pop(context, _groups),
+          child: const Text('完成'),
+        ),
+      ),
+    ],
   );
 }
 

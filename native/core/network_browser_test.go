@@ -27,7 +27,7 @@ func TestBrowserFingerprintFollowsLoadedModules(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer Unregister("fingerprinttest")
-	transport := engine.downloader.client.Transport.(*huangguoBrowserTransport)
+	transport := engine.downloader.client.Transport.(*http3FallbackTransport).tcp.(*huangguoBrowserTransport)
 	for _, host := range []string{"fp.example.invalid", "www.fp.example.invalid", "fp.example.invalid:443"} {
 		if source := transport.source(&url.URL{Scheme: "https", Host: host}); source != "fingerprinttest" {
 			t.Fatalf("%s 未走浏览器指纹，得到 %q", host, source)

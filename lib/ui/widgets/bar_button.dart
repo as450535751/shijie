@@ -7,10 +7,14 @@ class BarButton extends StatelessWidget {
   const BarButton({
     super.key,
     required this.icon,
+    this.flipIcon = false,
+    this.customIcon,
     required this.tooltip,
     required this.onPressed,
   });
   final IconData icon;
+  final bool flipIcon;
+  final Widget? customIcon;
   final String tooltip;
   final VoidCallback? onPressed;
 
@@ -23,7 +27,12 @@ class BarButton extends StatelessWidget {
       child: IconButton(
         tooltip: tooltip,
         onPressed: onPressed,
-        icon: Icon(icon, size: television ? 20 : 22),
+        icon:
+            customIcon ??
+            Transform.flip(
+              flipX: flipIcon,
+              child: Icon(icon, size: television ? 20 : 22),
+            ),
         style: IconButton.styleFrom(
           fixedSize: television ? const Size.square(40) : null,
           minimumSize: television ? const Size.square(40) : null,

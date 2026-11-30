@@ -199,9 +199,10 @@ class DramaTile extends StatelessWidget {
     int titleLines = 2,
   }) {
     final scaler = MediaQuery.textScalerOf(context);
-    final title = scaler.scale(titleStyle(context).fontSize!) * 1.3 * titleLines;
+    final title =
+        scaler.scale(titleStyle(context).fontSize!) * 1.3 * titleLines;
     final subtitle = scaler.scale(subtitleStyle(context).fontSize!) * 1.3;
-    return (width / coverAspect + 9 + title + 4 + subtitle).ceilToDouble();
+    return (width / coverAspect + 4 + title + 2 + subtitle).ceilToDouble();
   }
 
   @override
@@ -224,7 +225,7 @@ class DramaTile extends StatelessWidget {
     focusNode: focusNode,
     autofocus: autofocus,
     caption: [
-      const SizedBox(height: 9),
+      const SizedBox(height: 4),
       _line(
         context,
         drama.title,
@@ -232,7 +233,7 @@ class DramaTile extends StatelessWidget {
         titleLines,
       ),
       if (showSubtitle) ...[
-        const SizedBox(height: 4),
+        const SizedBox(height: 2),
         _line(context, subtitle ?? drama.category, subtitleStyle(context), 1),
       ],
     ],

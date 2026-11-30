@@ -25,6 +25,7 @@ import 'episode_grid.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
+import 'equalizer_sheet.dart';
 import 'player_home_button.dart';
 import 'player_surface.dart';
 import 'portrait_player_page.dart';
@@ -132,21 +133,6 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     }
   }
 
-  void _seekBy(Duration offset) {
-    final state = _session.player.state;
-    if (!_session.ready || state.duration <= Duration.zero) return;
-    final target = state.position + offset;
-    unawaited(
-      _session.seekTo(
-        target < Duration.zero
-            ? Duration.zero
-            : target > state.duration
-            ? state.duration
-            : target,
-      ),
-    );
-  }
-
   Future<void> _openSettings({BuildContext? anchor}) {
     if (anchor != null) {
       return showAnchoredPanel<void>(
@@ -174,6 +160,23 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
         onFailure: _saveFailed,
         onMiniWindow: widget.onMiniWindow,
       ),
+    );
+  }
+
+  Future<void> _openEqualizer({BuildContext? anchor}) {
+    if (anchor != null) {
+      return showAnchoredPanel<void>(
+        context: anchor,
+        width: 420,
+        builder: (context) => ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 440),
+          child: EqualizerSheet(session: _session, onFailure: _saveFailed),
+        ),
+      );
+    }
+    return showPlayerSheet(
+      context,
+      (_) => EqualizerSheet(session: _session, onFailure: _saveFailed),
     );
   }
 
@@ -1112,6 +1115,15 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             color: idle,
             tooltip: '投屏',
           ),
+        Builder(
+          builder: (anchor) => IconButton(
+            onPressed: () =>
+                unawaited(_openEqualizer(anchor: wide ? anchor : null)),
+            icon: const Icon(Icons.equalizer_rounded),
+            color: idle,
+            tooltip: '均衡器',
+          ),
+        ),
         Builder(
           builder: (anchor) => IconButton(
             onPressed: () =>

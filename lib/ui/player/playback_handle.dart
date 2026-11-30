@@ -12,7 +12,7 @@ import '../../playback_session.dart';
 
 Player _player() => Player(
   configuration: PlayerConfiguration(
-    bufferSize: 32 * 1024 * 1024,
+    bufferSize: 1024 * 1024 * 1024,
     logLevel: Platform.isIOS && !kReleaseMode
         ? MPVLogLevel.v
         : MPVLogLevel.error,

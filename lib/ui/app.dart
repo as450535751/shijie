@@ -12,7 +12,6 @@ import '../local_store.dart';
 import '../theme_color.dart';
 import 'app_scope.dart';
 import 'cover_blur.dart';
-import 'device_registration.dart';
 import 'shell/app_shell.dart';
 import 'theme/app_theme.dart';
 import 'theme/motion.dart';
@@ -339,10 +338,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
           onRetry: widget.onRetry,
         ),
         LocalStore(locked: true) => UnlockPage(store: store),
-        _ => DeviceRegistrationGate(
-          store: store,
-          child: AppShell(key: ValueKey(store.profileEpoch), store: store),
-        ),
+        _ => AppShell(key: ValueKey(store.profileEpoch), store: store),
       },
     );
   }

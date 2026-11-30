@@ -6,7 +6,8 @@ import '../app_scope.dart';
 import 'focus_ring.dart';
 
 class ChoiceOption<T> {
-  const ChoiceOption(this.value, this.label);
+  const ChoiceOption(this.value, this.label, {this.group = ''});
+  final String group;
   final T value;
   final String label;
 }
@@ -131,7 +132,7 @@ Future<T?> showAnchoredPanel<T>({
   );
 }
 
-class _ChoicePanel<T> extends StatelessWidget {
+class _ChoicePanel<T> extends StatefulWidget {
   const _ChoicePanel({
     required this.form,
     required this.title,
@@ -148,11 +149,48 @@ class _ChoicePanel<T> extends StatelessWidget {
   final ChoiceAction? action;
 
   @override
+  State<_ChoicePanel<T>> createState() => _ChoicePanelState<T>();
+}
+
+class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
+  String? _activeGroup;
+
+  @override
   Widget build(BuildContext context) {
+    final _ChoicePanel(:form, :title, :options, :selected, :columns, :action) =
+        widget;
     final text = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
     final television = form == FormFactor.television;
     final spacing = television ? 12.0 : 8.0;
+    final grouped = options.any((option) => option.group.isNotEmpty);
+    final groups = <String, List<ChoiceOption<T>>>{};
+    for (final option in options) {
+      (groups[option.group] ??= []).add(option);
+    }
+    final activeGroup =
+        _activeGroup ??
+        options
+            .where((option) => option.value == selected)
+            .firstOrNull
+            ?.group ??
+        groups.keys.firstOrNull;
+    final visible = groups[activeGroup] ?? options;
+    final delegate = SliverGridDelegateWithFixedCrossAxisCount(
+      crossAxisCount: columns,
+      mainAxisSpacing: spacing,
+      crossAxisSpacing: spacing,
+      mainAxisExtent: switch (form) {
+        FormFactor.phone => 44,
+        FormFactor.pad || FormFactor.window => 36,
+        FormFactor.television => 48,
+      },
+    );
+    Widget cell(ChoiceOption<T> option) => _ChoiceCell<T>(
+      option: option,
+      selected: option.value == selected,
+      form: form,
+    );
     final header = Row(
       children: [
         Expanded(
@@ -198,30 +236,39 @@ class _ChoicePanel<T> extends StatelessWidget {
         children: [
           header,
           SizedBox(height: television ? 20 : 12),
+          if (grouped)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Row(
+                spacing: 8,
+                children: [
+                  for (final entry in groups.entries)
+                    ChoiceChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        '${entry.key.isEmpty ? '默认' : entry.key} ${entry.value.length}',
+                      ),
+                      selected: entry.key == activeGroup,
+                      selectedColor: colors.primary.withValues(alpha: 0.16),
+                      onSelected: (_) =>
+                          setState(() => _activeGroup = entry.key),
+                    ),
+                ],
+              ),
+            ),
           Flexible(
             child: Padding(
               padding: EdgeInsets.only(
                 right: form == FormFactor.phone ? 12 : 0,
               ),
               child: GridView.builder(
+                key: ValueKey(activeGroup),
                 shrinkWrap: true,
                 padding: EdgeInsets.all(television ? 12 : 6),
-                itemCount: options.length,
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  mainAxisSpacing: spacing,
-                  crossAxisSpacing: spacing,
-                  mainAxisExtent: switch (form) {
-                    FormFactor.phone => 44,
-                    FormFactor.pad || FormFactor.window => 36,
-                    FormFactor.television => 48,
-                  },
-                ),
-                itemBuilder: (context, index) => _ChoiceCell<T>(
-                  option: options[index],
-                  selected: options[index].value == selected,
-                  form: form,
-                ),
+                gridDelegate: delegate,
+                itemCount: visible.length,
+                itemBuilder: (context, index) => cell(visible[index]),
               ),
             ),
           ),

@@ -1,7 +1,7 @@
 {
   "id": "silidm",
   "name": "电影先生",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "description": "电影先生 · 电影剧集动漫综艺 · 多线路 · player_aaaa 取流",
   "runtime": "js",
   "api": 1,

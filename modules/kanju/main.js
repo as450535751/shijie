@@ -439,14 +439,11 @@ function lineAddresses(base, token) {
   direct.sort((left, right) => right.weight - left.weight);
   tickets.sort((left, right) => right.weight - left.weight);
 
+  // 返回 {url,label}，label 用于章节 title 的线路分组
   const out = [];
-  for (const item of direct) out.push(item.url);
+  for (const item of direct) out.push({ url: item.url, label: item.label });
+  for (const item of tickets) out.push({ ticket: item.line, label: item.label });
 
-  // 换票线路作为兜底：直链全挂时才用，最多试一条（换票要额外两次请求）
-  if (out.length === 0 && tickets.length > 0) {
-    const resolved = lineAddress(base, tickets[0].line);
-    if (resolved !== "") out.push(resolved);
-  }
   return out;
 }
 
@@ -554,22 +551,55 @@ module.exports = {
     if (episodes.length === 0) throw new Error(siteName + "该作品暂时没有可播放的分集");
 
     const chapters = [];
+    const base = currentSite();
+    // 每拉一集线路要一次请求（约 0.5s）。集数多时必须设上限，否则超 60s 超时。
+    const MAX_LINE_EXPAND = 6;
+    const MAX_LINES = 3;
+    let lineCalls = 0;
     for (let index = 0; index < episodes.length; index++) {
       const episode = episodes[index] || {};
       const token = clean(episode.token);
       if (token === "") continue;
       const order = index + 1;
       const name = clean(episode.title) || ("第" + order + "集");
-      chapters.push({
-        // key 里放 token，播放时直接用，省一次详情请求
-        id: host.chapterId(id, String(order)),
-        source: host.source,
-        title: name,
-        currentEpisode: order,
-        pageUrl: currentSite() + "/v1/playback/resolve/" + encodeURIComponent(token),
-        referer: currentSite() + "/",
-        videoUrl: token,
-      });
+
+      // 拉这集的线路列表，按「线路名 · 集名」分组。
+      // 站点是 9 条不同 CDN 的线路，不是清晰度，所以走章节分组而非 variants。
+      let lines = [];
+      if (lineCalls < MAX_LINE_EXPAND) {
+        lineCalls++;
+        try { lines = lineAddresses(base, token); } catch (error) { lines = []; }
+        if (lines.length > MAX_LINES) lines = lines.slice(0, MAX_LINES);
+      }
+
+      if (lines.length === 0) {
+        chapters.push({
+          id: host.chapterId(id, String(order)),
+          source: host.source,
+          title: name,
+          currentEpisode: order,
+          pageUrl: base + "/v1/playback/resolve/" + encodeURIComponent(token),
+          referer: base + "/",
+          videoUrl: token,
+        });
+        continue;
+      }
+
+      const multiLine = lines.length > 1;
+      for (let li = 0; li < lines.length; li++) {
+        const line = lines[li];
+        const lineName = clean(line.label) || ("线路" + (li + 1));
+        chapters.push({
+          id: host.chapterId(id, order + "-" + (li + 1)),
+          source: host.source,
+          title: multiLine ? (lineName + " \u00b7 " + name) : name,
+          currentEpisode: order,
+          pageUrl: base + "/v1/playback/resolve/" + encodeURIComponent(token),
+          referer: base + "/",
+          // 直链直接用；换票线路先存 token，resolveMedia 再换
+          videoUrl: line.url ? line.url : token,
+        });
+      }
     }
     if (chapters.length === 0) throw new Error(siteName + "该作品暂时没有可播放的分集");
 
@@ -602,6 +632,15 @@ module.exports = {
     const base = currentSite();
     let token = clean(chapter.videoUrl);
 
+    // detail 里已把线路展开进章节，videoUrl 可能直接就是该线路的直链
+    if (/^https?:\/\//i.test(token)) {
+      return {
+        url: token,
+        referer: base + "/",
+        credentials: { referer: base + "/", origin: base, userAgent: mobileUA },
+      };
+    }
+
     // 章节对象里没带 token 时，回详情里按集号找
     if (token === "") {
       const order = Number(chapter.currentEpisode) || 1;
@@ -615,20 +654,23 @@ module.exports = {
     const addresses = lineAddresses(base, token);
     if (addresses.length === 0) throw new Error(siteName + "该集暂无可用线路");
 
+    // 首选直链；换票线路再换一次
+    let picked = "";
+    for (const item of addresses) {
+      if (item.url) { picked = item.url; break; }
+    }
+    if (picked === "") {
+      for (const item of addresses) {
+        if (item.ticket) { picked = lineAddress(base, item.ticket); if (picked !== "") break; }
+      }
+    }
+    if (picked === "") throw new Error(siteName + "该集暂无可用线路");
+
+    // 线路已经在章节 title 里分好组，这里只返回单地址，不再用 variants 承载线路
     return {
-      url: addresses[0],
+      url: picked,
       referer: base + "/",
-      variants: addresses.slice(0, 6).map((address, index) => ({
-        url: address,
-        quality: 0,
-        label: "线路" + (index + 1),
-        referer: base + "/",
-      })),
-      credentials: {
-        referer: base + "/",
-        origin: base,
-        userAgent: mobileUA,
-      },
+      credentials: { referer: base + "/", origin: base, userAgent: mobileUA },
     };
   },
 };

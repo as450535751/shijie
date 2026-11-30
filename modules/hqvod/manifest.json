@@ -1,0 +1,33 @@
+{
+  "id": "hqvod",
+  "name": "高清点播",
+  "version": "1.0.0",
+  "description": "高清点播（hqvod）站源：详情页 11 条播放线路按「线路名 · 集名」分组，走私有解析站取直连 m3u8",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "hosts": [
+    "hqvod.com",
+    "www.hqvod.com",
+    "*.hqvod.com",
+    "xn--2p1a.bfapi.cyou"
+  ],
+  "capabilities": [
+    "search"
+  ],
+  "aliases": [
+    "hqvod.com",
+    "www.hqvod.com"
+  ],
+  "hostSuffixes": [
+    ".hqvod.com",
+    "hqvod.com"
+  ],
+  "baseUrl": "https://hqvod.com",
+  "allowEmptyCatalog": true,
+  "keepDetailEpisodes": true,
+  "customAction": {
+    "label": "解析站",
+    "description": "解析站换域时在这里探测或手填新地址"
+  }
+}

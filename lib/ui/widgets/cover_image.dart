@@ -36,6 +36,20 @@ class VipBadge extends StatelessWidget {
   );
 }
 
+class FollowCoverScope extends InheritedWidget {
+  const FollowCoverScope({
+    super.key,
+    required this.isFollowing,
+    required super.child,
+  });
+
+  final bool Function(Drama) isFollowing;
+
+  @override
+  bool updateShouldNotify(FollowCoverScope oldWidget) =>
+      isFollowing != oldWidget.isFollowing;
+}
+
 class DramaCover extends StatelessWidget {
   const DramaCover({
     super.key,
@@ -56,6 +70,11 @@ class DramaCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final following =
+        context
+            .dependOnInheritedWidgetOfExactType<FollowCoverScope>()
+            ?.isFollowing(drama) ??
+        false;
     final colors = Theme.of(context).colorScheme;
     final placeholder = ColoredBox(
       color: colors.surfaceContainerHighest,
@@ -142,8 +161,36 @@ class DramaCover extends StatelessWidget {
                 ],
               ),
             ),
-          if (details && drama.vip)
-            Positioned(right: 8, top: 8, child: const VipBadge()),
+          if (following || (details && drama.vip))
+            Positioned(
+              right: 6,
+              top: 6,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                spacing: 3,
+                children: [
+                  if (following)
+                    Semantics(
+                      label: '已追剧',
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colors.primaryContainer,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.bookmark_rounded,
+                            size: 13,
+                            color: colors.onPrimaryContainer,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (details && drama.vip) const VipBadge(),
+                ],
+              ),
+            ),
           // 左上：榜单排名紧贴角落，评分紧随其后。
           // 两者可能同时出现，用 Row 并排避免重叠。
           if ((rank != null) || (showScore && drama.score.isNotEmpty))
@@ -351,14 +398,15 @@ class _CoverImageState extends State<CoverImage> {
     if (!mounted) return;
     _request?.cancel();
     setState(() {
-      _request = null;
       _known = null;
       _failed = _retryOnFailure = false;
       _failedPath = null;
-      _file = widget.repository.cover(
+      final request = _request = CoverLoader.request(
+        widget.repository,
         widget.repository.catalogUpdates.current(widget.drama),
         force: true,
       );
+      _file = request.file;
     });
   }
 
@@ -399,47 +447,44 @@ class _CoverImageState extends State<CoverImage> {
     if (!_reportedAspect.add(path)) return;
     final stream = FileImage(File(path)).resolve(ImageConfiguration.empty);
     late final ImageStreamListener listener;
-    listener = ImageStreamListener(
-      (info, _) {
-        final height = info.image.height;
-        if (height > 0) {
-          CoverAspectCache.record(id, info.image.width / height);
-        }
-        stream.removeListener(listener);
-      },
-      onError: (_, _) => stream.removeListener(listener),
-    );
+    listener = ImageStreamListener((info, _) {
+      final height = info.image.height;
+      if (height > 0) {
+        CoverAspectCache.record(id, info.image.width / height);
+      }
+      stream.removeListener(listener);
+    }, onError: (_, _) => stream.removeListener(listener));
     stream.addListener(listener);
   }
 
   Widget _image(String path) {
     _reportAspect(path);
     return Image.file(
-    File(path),
-    fit: BoxFit.cover,
-    // 动图（GIF）不能带 cacheWidth：Skia 的缩放路径对动图会报
-    // "Failed to create image decoder with message 'unimplemented'"，
-    // 一旦报错 errorBuilder 就会把封面永久判为失败。
-    // 不传 cacheWidth：Impeller 下对解密出来的 JPEG/GIF 做缩放解码会报
-    // "Failed to create image decoder with message 'unimplemented'"，封面直接变空。
-    // 图片本身已按封面尺寸下载，交给引擎自己按显示尺寸解码即可。
-    cacheWidth: null,
-    excludeFromSemantics: true,
-    frameBuilder: fadeInFrameBuilder,
-    errorBuilder: (_, _, _) {
-      // 带 cacheWidth 解码失败时，退回不缩放再给一次机会
-      if (!_scaledRetry.contains(path)) {
-        _scaledRetry.add(path);
-        return Image.file(
-          File(path),
-          fit: BoxFit.cover,
-          excludeFromSemantics: true,
-          frameBuilder: fadeInFrameBuilder,
-          errorBuilder: (_, _, _) => _failure(path),
-        );
-      }
-      return _failure(path);
-    },
+      File(path),
+      fit: BoxFit.cover,
+      // 动图（GIF）不能带 cacheWidth：Skia 的缩放路径对动图会报
+      // "Failed to create image decoder with message 'unimplemented'"，
+      // 一旦报错 errorBuilder 就会把封面永久判为失败。
+      // 不传 cacheWidth：Impeller 下对解密出来的 JPEG/GIF 做缩放解码会报
+      // "Failed to create image decoder with message 'unimplemented'"，封面直接变空。
+      // 图片本身已按封面尺寸下载，交给引擎自己按显示尺寸解码即可。
+      cacheWidth: null,
+      excludeFromSemantics: true,
+      frameBuilder: fadeInFrameBuilder,
+      errorBuilder: (_, _, _) {
+        // 带 cacheWidth 解码失败时，退回不缩放再给一次机会
+        if (!_scaledRetry.contains(path)) {
+          _scaledRetry.add(path);
+          return Image.file(
+            File(path),
+            fit: BoxFit.cover,
+            excludeFromSemantics: true,
+            frameBuilder: fadeInFrameBuilder,
+            errorBuilder: (_, _, _) => _failure(path),
+          );
+        }
+        return _failure(path);
+      },
     );
   }
 

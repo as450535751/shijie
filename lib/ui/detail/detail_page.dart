@@ -18,10 +18,12 @@ import '../widgets/cover_backdrop.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/follow_button.dart';
+import '../widgets/group_card.dart';
 import '../theme/motion.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/pull_refresh.dart';
 import '../widgets/status_view.dart';
+import 'comment_panel.dart';
 import 'season_strip.dart';
 import 'television_detail.dart';
 
@@ -179,7 +181,8 @@ class _DetailPageState extends State<DetailPage> {
   bool _watching = false;
   var _currentEpisode = GlobalKey();
   String _keyedDrama = '';
-  bool _expanded = false;
+  late bool _expanded = widget.store.introExpanded;
+  late bool _commentsCollapsed = widget.store.commentsCollapsed;
   final _played = <Object>{};
   final _groupKeys = <GlobalKey>[];
   PageController? _groupPager;
@@ -597,6 +600,23 @@ class _DetailPageState extends State<DetailPage> {
                 ),
               ),
             ),
+            if (SourceSite.byId(drama.source).comments)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(20 + left, 16, 20 + right, 0),
+                  child: _commentsCollapsed
+                      ? _expandCommentsCard(m)
+                      : CommentPanel(
+                          key: ValueKey('comments-${drama.id}'),
+                          drama: drama,
+                          repository: AppScope.of(context).repository,
+                          sectionSize: m.section,
+                          bodySize: m.body,
+                          summarySize: m.summary,
+                          onCollapse: _collapseComments,
+                        ),
+                ),
+              ),
             if (details.seasons.isNotEmpty)
               SliverToBoxAdapter(
                 child: Padding(
@@ -617,9 +637,7 @@ class _DetailPageState extends State<DetailPage> {
                 ),
               ),
               if (details.routes.length > 1)
-                SliverToBoxAdapter(
-                  child: _routeRow(details, m),
-                ),
+                SliverToBoxAdapter(child: _routeRow(details, m)),
               if (details.groupCount > 1)
                 SliverToBoxAdapter(
                   child: SizedBox(
@@ -685,7 +703,7 @@ class _DetailPageState extends State<DetailPage> {
     final gap = desktop ? 40.0 : 32.0;
     final side = desktop ? 420.0 : 380.0;
     final drama = details.drama;
-    final info = Column(
+    final detailInfo = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
@@ -732,6 +750,12 @@ class _DetailPageState extends State<DetailPage> {
             child: _warning(details.warning, m),
           ),
       ],
+    );
+    final info = _wideInfo(
+      comments: SourceSite.byId(drama.source).comments,
+      detail: detailInfo,
+      drama: drama,
+      m: m,
     );
     final episodeList = details.episodes.isEmpty
         ? SizedBox(
@@ -1056,7 +1080,13 @@ class _DetailPageState extends State<DetailPage> {
           constraints.maxWidth,
         );
         final label = Text(_expanded ? '收起简介' : '展开简介');
-        void toggle() => setState(() => _expanded = !_expanded);
+        void toggle() {
+          setState(() => _expanded = !_expanded);
+          unawaited(
+            widget.store.setIntroExpanded(_expanded).catchError((Object _) {}),
+          );
+        }
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1098,6 +1128,40 @@ class _DetailPageState extends State<DetailPage> {
     final exceeds = painter.didExceedMaxLines;
     painter.dispose();
     return exceeds;
+  }
+
+  void _collapseComments() {
+    setState(() => _commentsCollapsed = true);
+    unawaited(
+      widget.store.setCommentsCollapsed(true).catchError((Object _) {}),
+    );
+  }
+
+  void _expandComments() {
+    setState(() => _commentsCollapsed = false);
+    unawaited(
+      widget.store.setCommentsCollapsed(false).catchError((Object _) {}),
+    );
+  }
+
+  Widget _expandCommentsCard(_Metrics m) {
+    final colors = Theme.of(context).colorScheme;
+    return GroupCard(
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: TextButton.icon(
+            onPressed: _expandComments,
+            icon: const Icon(Icons.chat_bubble_outline_rounded, size: 18),
+            label: Text('展开评论', style: TextStyle(fontSize: m.section)),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              foregroundColor: colors.primary,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _warning(String text, _Metrics m) {
@@ -1276,6 +1340,35 @@ class _DetailPageState extends State<DetailPage> {
     collapsed: AppScope.formFactorOf(context) == FormFactor.window,
     onSelected: (season) => unawaited(_selectSeason(season)),
   );
+
+  Widget _wideInfo({
+    required bool comments,
+    required Widget detail,
+    required Drama drama,
+    required _Metrics m,
+  }) {
+    if (!comments) return detail;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        detail,
+        Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: _commentsCollapsed
+              ? _expandCommentsCard(m)
+              : CommentPanel(
+                  key: ValueKey('comments-${drama.id}'),
+                  drama: drama,
+                  repository: AppScope.of(context).repository,
+                  sectionSize: m.section,
+                  bodySize: m.body,
+                  summarySize: m.summary,
+                  onCollapse: _collapseComments,
+                ),
+        ),
+      ],
+    );
+  }
 
   Future<void> _selectSeason(DramaSeason season) async {
     final details = _details!;

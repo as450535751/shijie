@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../app_scope.dart';
+import '../widgets/qr_code_view.dart';
 
 /// 站源「定制功能」面板。
 ///
@@ -18,20 +19,24 @@ class CustomActionSheet extends StatefulWidget {
     super.key,
     required this.source,
     required this.title,
+    this.account = false,
   });
 
   final String source;
   final String title;
+  final bool account;
 
   static Future<void> show(
     BuildContext context, {
     required String source,
     required String title,
+    bool account = false,
   }) => showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (_) => CustomActionSheet(source: source, title: title),
+    builder: (_) =>
+        CustomActionSheet(source: source, title: title, account: account),
   );
 
   @override
@@ -40,6 +45,7 @@ class CustomActionSheet extends StatefulWidget {
 
 class _CustomActionSheetState extends State<CustomActionSheet> {
   var _loading = true;
+  bool _initialized = false;
   String _error = '';
   String _notice = '';
   List<Map<String, dynamic>> _rows = const [];
@@ -48,8 +54,10 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
   final _controllers = <String, TextEditingController>{};
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
     _load();
   }
 
@@ -65,9 +73,11 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
     setState(() => _loading = true);
     try {
       final repo = AppScope.of(context).repository;
-      final res = await repo.customActionUi(widget.source, state: _state);
+      final res = widget.account
+          ? await repo.sourceAccount(widget.source, 'status')
+          : await repo.customActionUi(widget.source, state: _state);
       if (!mounted) return;
-      _apply(res['ui']);
+      _apply(res['ui'] ?? (widget.account ? _basicAccountRows(res) : null));
       setState(() {
         _loading = false;
         _error = '';
@@ -81,6 +91,22 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
     }
   }
 
+  Map<String, Object> _basicAccountRows(Map<String, dynamic> status) => {
+    'rows': [
+      if (status['loggedIn'] == true) ...[
+        {
+          'type': 'label',
+          'name': '已登录 ${status['name'] ?? status['account'] ?? ''}',
+        },
+        {'type': 'button', 'name': '退出登录', 'action': 'logout'},
+      ] else ...[
+        {'type': 'text', 'key': 'account', 'name': '账号'},
+        {'type': 'password', 'key': 'password', 'name': '密码'},
+        {'type': 'button', 'name': '登录', 'action': 'login'},
+      ],
+    ],
+  };
+
   void _apply(Object? raw) {
     final map = raw is String
         ? (jsonDecode(raw) as Map?)
@@ -90,6 +116,7 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
       for (final row in map['rows'] as List? ?? const [])
         Map<String, dynamic>.from(row as Map),
     ];
+    _values.clear();
     for (final row in rows) {
       final key = row['key'] as String?;
       if (key == null || key.isEmpty) continue;
@@ -111,14 +138,16 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
     });
     try {
       final repo = AppScope.of(context).repository;
-      final res = await repo.customActionRun(
-        widget.source,
-        action,
-        state: _state,
-        form: _values,
-      );
+      final res = widget.account
+          ? await repo.sourceAccount(widget.source, action, payload: _values)
+          : await repo.customActionRun(
+              widget.source,
+              action,
+              state: _state,
+              form: _values,
+            );
       if (!mounted) return;
-      final raw = res['result'];
+      final raw = widget.account ? res : res['result'];
       final map = raw is String
           ? (jsonDecode(raw) as Map?)
           : (raw is Map ? raw : null);
@@ -131,7 +160,9 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
         return;
       }
       if (map['error'] case final error?) {
-        final message = error is Map ? '${error['message'] ?? error}' : '$error';
+        final message = error is Map
+            ? '${error['message'] ?? error}'
+            : '$error';
         setState(() {
           _loading = false;
           _notice = message;
@@ -220,9 +251,7 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: Text(
                 _notice,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colors.error,
-                ),
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
               ),
             ),
           Flexible(
@@ -239,9 +268,7 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
                 : ListView(
                     shrinkWrap: true,
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-                    children: [
-                      for (final row in _rows) _row(context, row),
-                    ],
+                    children: [for (final row in _rows) _row(context, row)],
                   ),
           ),
         ],
@@ -255,6 +282,11 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
     final key = row['key'] as String? ?? '';
     final hint = row['hint'] as String? ?? '';
     switch (type) {
+      case 'qr':
+        final value = row['value'];
+        return value is String && value.isNotEmpty
+            ? Center(child: QrCodeView(data: value, size: 176))
+            : const SizedBox.shrink();
       case 'label':
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -264,7 +296,9 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 5),
           child: FilledButton.tonal(
-            onPressed: _loading ? null : () => _run(row['action'] as String? ?? ''),
+            onPressed: _loading
+                ? null
+                : () => _run(row['action'] as String? ?? ''),
             child: Text(name),
           ),
         );

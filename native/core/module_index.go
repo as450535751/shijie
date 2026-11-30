@@ -65,19 +65,19 @@ var (
 )
 
 type moduleIndexEntry struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Version     string            `json:"version"`
-	Description string            `json:"description"`
-	API         int               `json:"api"`
-	Adult       bool              `json:"adult"`
-	Repo        string            `json:"repo"`
-	Tag         string            `json:"tag"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Description string `json:"description"`
+	API         int    `json:"api"`
+	Adult       bool   `json:"adult"`
+	Repo        string `json:"repo"`
+	Tag         string `json:"tag"`
 	// Path 是模块在仓库里的子目录（如 modules/xxx）。官方索引把文件放根目录，
 	// 第三方索引常用子目录，留空时按根目录处理。
-	Path        string            `json:"path,omitempty"`
-	SHA256      map[string]string `json:"sha256"`
-	Bundled     bool              `json:"bundled,omitempty"`
+	Path    string            `json:"path,omitempty"`
+	SHA256  map[string]string `json:"sha256"`
+	Bundled bool              `json:"bundled,omitempty"`
 }
 
 func (entry moduleIndexEntry) usable() bool {
@@ -324,11 +324,12 @@ func (engine *nativeEngine) fetchIndexedFile(ctx context.Context, entry moduleIn
 	if sub := strings.Trim(entry.Path, "/"); sub != "" {
 		file = sub + "/" + name
 	}
-	// mirror 是索引命中的镜像下标，两张表长度不同，不能直接挪用为偏移量；
-	// 这里始终从第一条开始逐条回落。
-	_ = mirror
-	for offset := range moduleFileAddresses {
-		pattern := moduleFileAddresses[offset]
+	start := 0
+	if mirror > 0 && mirror < len(moduleFileAddresses) {
+		start = mirror
+	}
+	for step := 0; step < len(moduleFileAddresses); step++ {
+		pattern := moduleFileAddresses[(start+step)%len(moduleFileAddresses)]
 		data, err := engine.fetchModuleResource(ctx, fmt.Sprintf(pattern, entry.Repo, entry.Tag, file), limit)
 		if err == nil {
 			sum := sha256.Sum256(data)

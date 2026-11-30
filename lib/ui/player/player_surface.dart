@@ -581,7 +581,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [Color(0x00000000), Color(0xC7000000)],
+                    colors: [Color(0x00000000), Color(0x4006090D), Color(0xDB080B10)],
+                    stops: [0, 0.48, 1],
                   ),
                 ),
               ),
@@ -603,12 +604,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
           height: 28,
           child: SliderTheme(
             data: SliderTheme.of(context).copyWith(
-              trackHeight: 4,
+              trackHeight: 3,
               activeTrackColor: colors.primary,
               thumbColor: colors.primary,
               inactiveTrackColor: Colors.white.withValues(alpha: .25),
               secondaryActiveTrackColor: Colors.white.withValues(alpha: .4),
-              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
             ),
             child: ContainedSlider(
@@ -741,7 +742,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     }
 
     final showSpeed = fits(_textSlot(speed, bold: true));
-    final showQuality = fits(_textSlot(_session.qualityLabel));
+    final showQuality =
+        _session.qualities.isNotEmpty && fits(_textSlot(_session.qualityLabel));
     final showWide = !widget.touch && !widget.fullscreen && fits(_iconSlot);
     final showDanmaku = _session.danmakuSupported && fits(_iconSlot + 4);
     final showVolume = !widget.touch && fits(_iconSlot);
@@ -768,10 +770,17 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
           '下一集',
           _session.hasNext ? () => unawaited(_session.next()) : null,
         ),
-        const SizedBox(width: 8),
+        _icon(
+          _session.muted
+              ? Icons.volume_off_rounded
+              : Icons.volume_up_rounded,
+          _session.muted ? '取消静音' : '静音',
+          _session.toggleMute,
+        ),
+        const Spacer(),
         Text(clock, maxLines: 1, style: clockStyle),
-        if (showDanmaku) ...[
-          const SizedBox(width: 4),
+        const Spacer(),
+        if (showDanmaku)
           _icon(
             _session.danmakuEnabled
                 ? Icons.subtitles_rounded
@@ -780,8 +789,6 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
             () => _change(_session.toggleDanmaku),
             color: _session.danmakuEnabled ? colors.primary : null,
           ),
-        ],
-        const Spacer(),
         if (showQuality)
           _popupTarget(
             _Popup.quality,
@@ -936,7 +943,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
       ),
       _Popup.quality => _options<int>(
         values: [..._session.qualities, 0],
-        selected: _session.quality,
+        selected: _session.effectiveQuality,
         label: (value) => value == 0 ? '自动' : '${value}P',
         onSelected: (value) => _change(() => _session.setQuality(value)),
       ),

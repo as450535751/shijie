@@ -240,7 +240,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       case PlayerInputAction.volumeDown:
         if (repeat) _volume(_playback.changeVolume(-5));
       case PlayerInputAction.mute:
-        if (down) _volume(_playback.toggleMute());
+        if (down) {
+          _playback.toggleMute();
+          _say('已切换静音');
+        }
       case PlayerInputAction.nextEpisode:
         if (down && !_playback.loading) _episode(1);
       case PlayerInputAction.previousEpisode:

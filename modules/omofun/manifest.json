@@ -1,12 +1,14 @@
 {
   "id": "omofun",
   "name": "OmoFun动漫",
-  "version": "1.0.2",
-  "description": "OmoFun动漫 · 四线路 · 日漫国漫剧场 · AES解密取流 · 自带弹幕 · 搜索需验证",
+  "version": "1.0.0",
+  "description": "OmoFun动漫 · 四线路换源 · 多线路分组选集 · AES解密取流 · 自带弹幕",
   "runtime": "js",
   "api": 1,
   "adult": false,
   "hosts": [
+    "fb.omoo.com",
+    "fb.omoo.tv",
     "cn.agekkkk.com",
     "cn.211dm.com",
     "www.omofuns.com",
@@ -26,5 +28,9 @@
     "danmaku"
   ],
   "baseUrl": "https://cn.agekkkk.com",
-  "allowEmptyCatalog": true
+  "allowEmptyCatalog": true,
+  "customAction": {
+    "label": "换源",
+    "description": "站点换域名时从发布页抓新线路并测速"
+  }
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -338,26 +339,27 @@ func (manager *nativeDownloads) control(id, action string) error {
 	if manager.moving {
 		return errors.New("下载目录正在迁移或队列已关闭，请稍后重试")
 	}
+	action, id = manager.normalizeControl(id, action)
 	previous := map[string]nativeDownloadRecord{}
 	cancelIDs := []string{}
 	remember := func(job *nativeDownloadRecord) { previous[job.ID] = *job }
 	switch action {
-	case "pauseAll", "resumeAll", "pauseSource":
+	case "pauseAll", "resumeAll", "retryAll", "pauseSource":
 		for _, job := range manager.jobs {
 			if !nativeDownloadAvailable(job.nativeDownloadJob) || action == "pauseSource" && job.Drama.Source != id {
 				continue
 			}
-			if action != "resumeAll" && (job.State == "queued" || job.State == "downloading") {
+			if action != "resumeAll" && action != "retryAll" && (job.State == "queued" || job.State == "downloading") {
 				remember(job)
 				job.State = "paused"
 				cancelIDs = append(cancelIDs, job.ID)
 			}
-			if action == "resumeAll" && (job.State == "paused" || job.State == "failed") {
+			if (action == "resumeAll" || action == "retryAll") && (job.State == "paused" || job.State == "failed") {
 				remember(job)
 				job.State, job.Error, job.Archived = manager.resumeState(*job), "", false
 			}
 		}
-	case "pause", "resume", "remove", "archive", "restore":
+	case "pause", "resume", "retry", "remove", "archive", "restore":
 		job := manager.jobs[id]
 		if job == nil {
 			return errors.New("下载任务不存在，请刷新列表")
@@ -380,7 +382,7 @@ func (manager *nativeDownloads) control(id, action string) error {
 				job.State = "paused"
 				cancelIDs = append(cancelIDs, id)
 			}
-		case "resume":
+		case "resume", "retry":
 			if job.State == "paused" || job.State == "failed" {
 				job.State, job.Error, job.Archived = manager.resumeState(*job), "", false
 			}
@@ -418,6 +420,28 @@ func (manager *nativeDownloads) control(id, action string) error {
 	}
 	manager.scheduleLocked()
 	return nil
+}
+
+func (manager *nativeDownloads) normalizeControl(id, action string) (string, string) {
+	if id == "" && strings.HasPrefix(action, "retry") {
+		switch action {
+		case "retry", "retryAll", "retry failed", "retryFailed":
+			if action == "retry failed" || action == "retryFailed" || action == "retryAll" {
+				return "retryAll", ""
+			}
+			return action, ""
+		}
+		if fields := strings.Fields(action); len(fields) == 2 && strings.HasPrefix(fields[1], "episode=") {
+			if episode, err := strconv.Atoi(strings.TrimPrefix(fields[1], "episode=")); err == nil {
+				for _, job := range manager.jobs {
+					if job.Index == episode {
+						return "retry", job.ID
+					}
+				}
+			}
+		}
+	}
+	return action, id
 }
 
 func (manager *nativeDownloads) scheduleLocked() {

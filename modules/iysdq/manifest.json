@@ -1,0 +1,49 @@
+{
+  "id": "iysdq",
+  "name": "影视大全",
+  "version": "1.0.0",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "影视大全 站源，支持分类浏览、搜索、多线路选集与换源。",
+  "capabilities": [
+    "search"
+  ],
+  "group": "video",
+  "groupName": "影视",
+  "entryName": "影视大全",
+  "customAction": {
+    "label": "换源",
+    "description": "从发布页抓最新线路并测速"
+  },
+  "baseUrl": "https://www.iysdq1.com",
+  "hosts": [
+    "*.daquanz.com",
+    "*.dytt-see.com",
+    "*.fengbao14.com",
+    "*.hdslb.com",
+    "*.iysdq1.com",
+    "*.qq.com",
+    "*.xgplay20.com",
+    "*.ysdqcn.com",
+    "*.yzzy-play.vip",
+    "*.yzzy37-play.vip",
+    "fengbao14.com",
+    "iysdq1.com",
+    "xgplay20.com",
+    "ysdqcn.com",
+    "yzzy37-play.vip"
+  ],
+  "hostSuffixes": [
+    "daquanz.com",
+    "dytt-see.com",
+    "fengbao14.com",
+    "hdslb.com",
+    "iysdq1.com",
+    "qq.com",
+    "xgplay20.com",
+    "ysdqcn.com",
+    "yzzy-play.vip",
+    "yzzy37-play.vip"
+  ]
+}

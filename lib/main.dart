@@ -12,6 +12,7 @@ import 'package:window_manager/window_manager.dart';
 import 'app_device.dart';
 import 'boss_key.dart';
 import 'core_bridge.dart';
+import 'crash_reporter.dart';
 import 'diary_service.dart';
 import 'local_files.dart';
 import 'local_store.dart';
@@ -26,6 +27,9 @@ import 'windows_data_migration.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await CrashReporter.install();
+  PaintingBinding.instance.imageCache.maximumSize = 1200;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 256 << 20;
   if (Platform.isAndroid) {
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setSystemUIOverlayStyle(AppTheme.systemBars(Brightness.dark));
@@ -68,7 +72,10 @@ Future<void> main() async {
     '[App] 应用启动，版本: ${device.version}, '
     '平台: ${Platform.operatingSystem}$rendering',
   );
-  runApp(AppBootstrap(device: device));
+  runZonedGuarded(
+    () => runApp(AppBootstrap(device: device)),
+    CrashReporter.zoneError,
+  );
 }
 
 String? _bundledLinuxLibmpv() {

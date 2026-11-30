@@ -39,8 +39,12 @@ abstract final class CoverLoader {
   static Future<String>? cached(AppRepository repository, Drama drama) =>
       repository.coverCached(drama) ? repository.cover(drama) : null;
 
-  static CoverRequest request(AppRepository repository, Drama drama) {
-    final request = CoverRequest._(() => repository.cover(drama));
+  static CoverRequest request(
+    AppRepository repository,
+    Drama drama, {
+    bool force = false,
+  }) {
+    final request = CoverRequest._(() => repository.cover(drama, force: force));
     request._delay = Timer(_delay, () {
       if (request._cancelled) return;
       _waiting.add(request);

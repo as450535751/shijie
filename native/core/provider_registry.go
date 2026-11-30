@@ -13,15 +13,15 @@ import (
 )
 
 type SourceDescriptor struct {
-	ID                 string
-	Name               string
-	Description        string
-	Group              string
-	GroupName          string
-	EntryName          string
-	Adult              bool
-	SkipVIPPrompt      bool
-	Aliases            []string
+	ID            string
+	Name          string
+	Description   string
+	Group         string
+	GroupName     string
+	EntryName     string
+	Adult         bool
+	SkipVIPPrompt bool
+	Aliases       []string
 
 	Hosts              []string
 	HostSuffixes       []string
@@ -81,7 +81,6 @@ type WarningSearcher interface {
 type CatalogStateful interface {
 	CatalogState() json.RawMessage
 	RestoreCatalogState(raw json.RawMessage)
-
 }
 
 // CategoryFilter 是 TVBox 订阅源带的二级筛选（排序 / 地区 / 年份…）。
@@ -125,6 +124,9 @@ type DanmakuItem struct {
 	ID     string `json:"id"`
 	Text   string `json:"text"`
 	TimeMS int64  `json:"timeMs"`
+	Color  int32  `json:"color,omitempty"`
+	Size   int32  `json:"size,omitempty"`
+	Mode   int32  `json:"mode,omitempty"`
 }
 
 type DanmakuPage struct {
@@ -138,6 +140,62 @@ type DanmakuPage struct {
 type DanmakuProvider interface {
 	DanmakuIDs(task Task) (series, video string, ok bool)
 	Danmaku(ctx context.Context, series, video string, startMS, durationMS int64) (DanmakuPage, error)
+}
+
+type Comment struct {
+	ID     string `json:"id"`
+	User   string `json:"user"`
+	TimeMS int64  `json:"timeMs"`
+	Text   string `json:"text"`
+}
+
+type CommentPage struct {
+	Items      []Comment `json:"items"`
+	HasMore    bool      `json:"hasMore"`
+	NextCursor string    `json:"nextCursor,omitempty"`
+	Total      int64     `json:"total"`
+}
+
+type CommentProvider interface {
+	Comments(ctx context.Context, drama LibraryDrama, cursor string) (CommentPage, error)
+}
+
+type LiveCategory struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type LiveRoom struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Logo string `json:"logo,omitempty"`
+}
+
+type LiveStream struct {
+	URL       string            `json:"url"`
+	Referer   string            `json:"referer,omitempty"`
+	UserAgent string            `json:"userAgent,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Quality   int               `json:"quality,omitempty"`
+}
+
+type LiveMedia struct {
+	LiveStream
+	Variants []LiveStream `json:"variants,omitempty"`
+	Chat     *LiveChat    `json:"chat,omitempty"`
+}
+
+// LiveChat describes a WSS endpoint that emits JSON objects with text and user fields.
+type LiveChat struct {
+	Protocol  string `json:"protocol,omitempty"`
+	URL       string `json:"url"`
+	Subscribe string `json:"subscribe,omitempty"`
+}
+
+type LiveProvider interface {
+	LiveCategories(ctx context.Context) ([]LiveCategory, error)
+	LiveRooms(ctx context.Context, category string) ([]LiveRoom, error)
+	LiveMedia(ctx context.Context, room string) (LiveMedia, error)
 }
 
 type DeviceProvider interface {

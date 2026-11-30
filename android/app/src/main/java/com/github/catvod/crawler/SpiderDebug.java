@@ -3,7 +3,7 @@ package com.github.catvod.crawler;
 import android.util.Log;
 
 public class SpiderDebug {
-    private static final String TAG = "GuoAppSpider";
+    private static final String TAG = "ShijieSpider";
 
     public static void log(Throwable e) {
         if (e != null) {

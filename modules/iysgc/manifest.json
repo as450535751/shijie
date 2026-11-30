@@ -1,0 +1,49 @@
+{
+  "id": "iysgc",
+  "name": "影视工厂",
+  "version": "1.0.0",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "影视工厂 站源，支持分类浏览、搜索、多线路选集与换源。",
+  "capabilities": [
+    "search"
+  ],
+  "group": "video",
+  "groupName": "影视",
+  "entryName": "影视工厂",
+  "customAction": {
+    "label": "换源",
+    "description": "从发布页抓最新线路并测速"
+  },
+  "baseUrl": "https://www.iysgc1.com",
+  "hosts": [
+    "*.daquanz.com",
+    "*.dytt-see.com",
+    "*.fengbao14.com",
+    "*.hdslb.com",
+    "*.iysgc.tv",
+    "*.iysgc1.com",
+    "*.qq.com",
+    "*.xgplay20.com",
+    "*.yzzy-play.vip",
+    "*.yzzy37-play.vip",
+    "fengbao14.com",
+    "iysgc.tv",
+    "iysgc1.com",
+    "xgplay20.com",
+    "yzzy37-play.vip"
+  ],
+  "hostSuffixes": [
+    "daquanz.com",
+    "dytt-see.com",
+    "fengbao14.com",
+    "hdslb.com",
+    "iysgc.tv",
+    "iysgc1.com",
+    "qq.com",
+    "xgplay20.com",
+    "yzzy-play.vip",
+    "yzzy37-play.vip"
+  ]
+}

@@ -1,7 +1,7 @@
 {
   "id": "fantuan",
   "name": "饭团动漫",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "description": "饭团动漫 · 最新更新 · 榜单 · 季度归档 · 新番时间表 · 多线路选集",
   "runtime": "js",
   "api": 1,

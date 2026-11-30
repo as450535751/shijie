@@ -13,10 +13,13 @@ import '../cover_blur.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../detail/detail_page.dart';
+import '../live/live_page.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/category_tabs.dart';
 import '../widgets/choice_panel.dart';
+import '../widgets/cover_image.dart';
 import '../widgets/drama_grid.dart';
+import '../widgets/focus_ring.dart';
 import '../widgets/follow_button.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/page_header.dart';
@@ -112,12 +115,25 @@ class ExplorePageState extends State<ExplorePage> {
     (_) => DetailPage(store: widget.store, drama: drama, autoplay: autoplay),
   );
 
+  void _openLive() =>
+      openPage<void>(context, (_) => LivePage(store: widget.store));
+
+  static bool _liveAvailable(LocalStore store) => SourceSite.allValues.any(
+    (site) =>
+        site.live &&
+        SourceSite.isAvailable(site.id) &&
+        store.sourceEnabled(site.id),
+  );
+
   Future<void> _pickCategory(BuildContext anchor) async {
     final explore = _explore!;
     final value = await showChoicePanel<String>(
       context: anchor,
       title: '全部分类',
-      options: [for (final tab in explore.tabs) ChoiceOption(tab.id, tab.name)],
+      options: [
+        for (final tab in explore.tabs)
+          ChoiceOption(tab.id, tab.name, group: tab.group),
+      ],
       selected: explore.tab.id,
       grid: ChoiceGrid.categories,
     );
@@ -167,10 +183,16 @@ class ExplorePageState extends State<ExplorePage> {
                               : '请联系管理员安装站源模块。',
                           icon: Icons.extension_off_rounded,
                         )
-                      : const StatusView(
+                      : StatusView(
                           title: '暂无可用站源',
-                          message: '请在 我的 › 模块 中开启站源，或联系管理员开放权限。',
+                          message: widget.store.profile.admin
+                              ? null
+                              : '请联系管理员开放站源权限。',
                           icon: Icons.public_off_rounded,
+                          action: widget.store.profile.admin ? '管理站源' : null,
+                          onAction: widget.store.profile.admin
+                              ? () => pickSource(context, widget.store)
+                              : null,
                         ),
                 ),
               ],
@@ -234,8 +256,14 @@ class ExplorePageState extends State<ExplorePage> {
                     ],
                     actions: [
                       BarButton(
-                        icon: _layoutIcon(widget.store.exploreLayout),
-                        tooltip: '布局：${widget.store.exploreLayout.label}',
+                        icon: _layoutIcon(
+                          widget.store.exploreLayout(source.id),
+                        ),
+                        flipIcon:
+                            widget.store.exploreLayout(source.id) ==
+                            ExploreLayout.listRight,
+                        tooltip:
+                            '布局：${widget.store.exploreLayout(source.id).label}',
                         onPressed: () => _pickLayout(context),
                       ),
                       if (desktop)
@@ -243,6 +271,16 @@ class ExplorePageState extends State<ExplorePage> {
                           icon: Icons.refresh_rounded,
                           tooltip: '刷新',
                           onPressed: explore.refresh,
+                        ),
+                      if (_liveAvailable(widget.store))
+                        FocusRing(
+                          radius: 999,
+                          child: ActionChip(
+                            avatar: const Icon(Icons.live_tv_rounded, size: 18),
+                            label: const Text('直播'),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: _openLive,
+                          ),
                         ),
                     ],
                   ),
@@ -417,7 +455,7 @@ class ExplorePageState extends State<ExplorePage> {
       final desktop = AppScope.formFactorOf(context) == FormFactor.window;
       return DramaGridSkeleton(
         key: const ValueKey('loading'),
-        padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 16, inset, 0),
+        padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 12, inset, 0),
       );
     }
     if (feed.error.isNotEmpty) {
@@ -443,12 +481,17 @@ class ExplorePageState extends State<ExplorePage> {
   static IconData _layoutIcon(ExploreLayout layout) => switch (layout) {
     ExploreLayout.grid => Icons.grid_view_rounded,
     ExploreLayout.list => Icons.view_agenda_rounded,
+    ExploreLayout.listLeft => Icons.article_outlined,
+    ExploreLayout.listRight => Icons.view_list_outlined,
+    ExploreLayout.textOnly => Icons.subject_rounded,
     ExploreLayout.waterfall => Icons.view_quilt_rounded,
   };
 
   /// 选布局；选完可再调列数。
   Future<void> _pickLayout(BuildContext context) async {
     final store = widget.store;
+    final source = _explore?.source?.id;
+    if (source == null) return;
     final chosen = await showChoicePanel<ExploreLayout>(
       context: context,
       title: '发现页布局',
@@ -456,12 +499,12 @@ class ExplorePageState extends State<ExplorePage> {
         for (final layout in ExploreLayout.values)
           ChoiceOption(layout, layout.label),
       ],
-      selected: store.exploreLayout,
+      selected: store.exploreLayout(source),
       grid: ChoiceGrid.sources,
     );
     if (chosen == null || !mounted) return;
-    if (chosen != store.exploreLayout) {
-      await store.setExploreLayout(chosen);
+    if (chosen != store.exploreLayout(source)) {
+      await store.setExploreLayout(source, chosen);
       if (mounted) setState(() {});
     }
     if (!chosen.adjustable || !mounted) return;
@@ -512,46 +555,85 @@ class ExplorePageState extends State<ExplorePage> {
     void onMore(Drama drama) => quickFollow(context, store, drama);
     final showScore = tab.id != recommendTab.id;
 
-    return switch (store.exploreLayout) {
-      ExploreLayout.list => DramaSliverList(
-        width: width,
-        items: items,
-        rankOf: rankOf,
-        watchedOf: watchedOf,
-        autofocus: autofocus,
-        showScore: showScore,
-        exploreBlur: true,
-        subtitleOf: subtitleOf,
-        onOpen: _open,
-        onMore: onMore,
-      ),
-      ExploreLayout.waterfall => DramaSliverWaterfall(
-        width: width,
-        items: items,
-        rankOf: rankOf,
-        watchedOf: watchedOf,
-        autofocus: autofocus,
-        showScore: showScore,
-        exploreBlur: true,
-        subtitleOf: subtitleOf,
-        columns: store.waterfallColumns,
-        onOpen: _open,
-        onMore: onMore,
-      ),
-      ExploreLayout.grid => DramaSliverGrid(
-        width: width,
-        items: items,
-        rankOf: rankOf,
-        watchedOf: watchedOf,
-        autofocus: autofocus,
-        showScore: showScore,
-        exploreBlur: true,
-        subtitleOf: subtitleOf,
-        columns: store.exploreColumns,
-        onOpen: _open,
-        onMore: onMore,
-      ),
-    };
+    return FollowCoverScope(
+      isFollowing: (drama) => store.isFavorite(drama.id),
+      child: switch (store.exploreLayout(explore.source?.id ?? '')) {
+        ExploreLayout.list => DramaSliverList(
+          width: width,
+          items: items,
+          rankOf: rankOf,
+          watchedOf: watchedOf,
+          autofocus: autofocus,
+          showScore: showScore,
+          exploreBlur: true,
+          subtitleOf: subtitleOf,
+          onOpen: _open,
+          onMore: onMore,
+        ),
+        ExploreLayout.listLeft => DramaSliverListLeft(
+          width: width,
+          items: items,
+          rankOf: rankOf,
+          watchedOf: watchedOf,
+          autofocus: autofocus,
+          showScore: showScore,
+          exploreBlur: true,
+          subtitleOf: subtitleOf,
+          onOpen: _open,
+          onMore: onMore,
+        ),
+        ExploreLayout.listRight => DramaSliverListRight(
+          width: width,
+          items: items,
+          rankOf: rankOf,
+          watchedOf: watchedOf,
+          autofocus: autofocus,
+          showScore: showScore,
+          exploreBlur: true,
+          subtitleOf: subtitleOf,
+          onOpen: _open,
+          onMore: onMore,
+        ),
+        ExploreLayout.textOnly => DramaSliverTextOnly(
+          width: width,
+          items: items,
+          rankOf: rankOf,
+          watchedOf: watchedOf,
+          autofocus: autofocus,
+          showScore: showScore,
+          exploreBlur: true,
+          subtitleOf: subtitleOf,
+          onOpen: _open,
+          onMore: onMore,
+        ),
+        ExploreLayout.waterfall => DramaSliverWaterfall(
+          width: width,
+          items: items,
+          rankOf: rankOf,
+          watchedOf: watchedOf,
+          autofocus: autofocus,
+          showScore: showScore,
+          exploreBlur: true,
+          subtitleOf: subtitleOf,
+          columns: store.waterfallColumns,
+          onOpen: _open,
+          onMore: onMore,
+        ),
+        ExploreLayout.grid => DramaSliverGrid(
+          width: width,
+          items: items,
+          rankOf: rankOf,
+          watchedOf: watchedOf,
+          autofocus: autofocus,
+          showScore: showScore,
+          exploreBlur: true,
+          subtitleOf: subtitleOf,
+          columns: store.exploreColumns,
+          onOpen: _open,
+          onMore: onMore,
+        ),
+      },
+    );
   }
 
   Widget _grid(
@@ -572,7 +654,7 @@ class ExplorePageState extends State<ExplorePage> {
         ? const SizedBox(key: ValueKey('none'), width: double.infinity)
         : Padding(
             key: hero.key,
-            padding: EdgeInsets.fromLTRB(inset, phone ? 12 : 16, inset, 0),
+            padding: EdgeInsets.fromLTRB(inset, phone ? 8 : 16, inset, 0),
             child: hero,
           );
     return LayoutBuilder(
@@ -602,7 +684,7 @@ class ExplorePageState extends State<ExplorePage> {
                     ),
             ),
             SliverPadding(
-              padding: EdgeInsets.fromLTRB(inset, desktop ? 16 : 12, inset, 0),
+              padding: EdgeInsets.fromLTRB(inset, desktop ? 16 : 8, inset, 0),
               sliver: _collectionSliver(
                 explore: explore,
                 tab: tab,
@@ -667,31 +749,37 @@ class ExplorePageState extends State<ExplorePage> {
       final next = entry.finished && entry.episode < total
           ? entry.episode + 1
           : entry.episode;
-      return ExploreHero(
-        key: ValueKey(('resume', drama.id)),
-        drama: drama,
-        kicker: '继续观看',
-        meta: total > 0
-            ? '看到第 ${entry.episode} 集 · 共 $total 集'
-            : '看到第 ${entry.episode} 集',
-        progress: total > 0 ? entry.episode / total : null,
-        action: '继续第 $next 集',
-        onPlay: () => _open(drama, autoplay: true),
-        onDetail: () => _open(drama),
+      return FollowCoverScope(
+        isFollowing: (drama) => widget.store.isFavorite(drama.id),
+        child: ExploreHero(
+          key: ValueKey(('resume', drama.id)),
+          drama: drama,
+          kicker: '继续观看',
+          meta: total > 0
+              ? '看到第 ${entry.episode} 集 · 共 $total 集'
+              : '看到第 ${entry.episode} 集',
+          progress: total > 0 ? entry.episode / total : null,
+          action: '继续第 $next 集',
+          onPlay: () => _open(drama, autoplay: true),
+          onDetail: () => _open(drama),
+        ),
       );
     }
     if (explore.featuredIn(tab) case final drama?) {
-      return ExploreHero(
-        key: ValueKey(('featured', drama.id)),
-        drama: drama,
-        kicker: '今日推荐',
-        meta: [
-          if (drama.category.isNotEmpty) drama.category,
-          if (drama.episodes > 0) '共 ${drama.episodes} 集',
-        ].join(' · '),
-        action: '立即观看',
-        onPlay: () => _open(drama, autoplay: true),
-        onDetail: () => _open(drama),
+      return FollowCoverScope(
+        isFollowing: (drama) => widget.store.isFavorite(drama.id),
+        child: ExploreHero(
+          key: ValueKey(('featured', drama.id)),
+          drama: drama,
+          kicker: '今日推荐',
+          meta: [
+            if (drama.category.isNotEmpty) drama.category,
+            if (drama.episodes > 0) '共 ${drama.episodes} 集',
+          ].join(' · '),
+          action: '立即观看',
+          onPlay: () => _open(drama, autoplay: true),
+          onDetail: () => _open(drama),
+        ),
       );
     }
     return null;

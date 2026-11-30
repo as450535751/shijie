@@ -10,6 +10,20 @@ import (
 	"testing"
 )
 
+
+func prepareOne(t *testing.T, engine *nativeEngine, file string) (nativeModuleInfo, error) {
+	t.Helper()
+	result, err := engine.prepareModule(context.Background(), file, "", "", false)
+	if err != nil {
+		return nativeModuleInfo{}, err
+	}
+	return firstModule(result), nil
+}
+
+func firstModule(result map[string]any) nativeModuleInfo {
+	return result["modules"].([]nativeModuleInfo)[0]
+}
+
 func testModulePackage(t *testing.T, folder string, files map[string]string) string {
 	t.Helper()
 	var buffer bytes.Buffer
@@ -44,21 +58,20 @@ func TestModuleInstallUpdateAndUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := &nativeEngine{downloader: &Downloader{cfg: Config{dataDir: t.TempDir()}}, cacheDirectory: t.TempDir()}
-	ctx := context.Background()
 	t.Cleanup(func() {
 		if _, err := engine.uninstallModule("jsexample"); err != nil {
 			t.Fatal(err)
 		}
 	})
 
-	if _, err := engine.prepareModule(ctx, testModulePackage(t, "", map[string]string{moduleManifest: string(manifest)}), "", "", false); err == nil || !strings.Contains(err.Error(), moduleEntry) {
+	if _, err := prepareOne(t, engine, testModulePackage(t, "", map[string]string{moduleManifest: string(manifest)})); err == nil || !strings.Contains(err.Error(), moduleEntry) {
 		t.Fatalf("package without entry error = %v", err)
 	}
-	if _, err := engine.prepareModule(ctx, testModulePackage(t, "a/b/", map[string]string{moduleManifest: string(manifest), moduleEntry: string(code)}), "", "", false); err == nil {
+	if _, err := prepareOne(t, engine, testModulePackage(t, "a/b/", map[string]string{moduleManifest: string(manifest), moduleEntry: string(code)})); err == nil {
 		t.Fatal("deeply nested package was accepted")
 	}
 
-	first, err := engine.prepareModule(ctx, testModulePackage(t, "jsexample/", map[string]string{moduleManifest: string(manifest), moduleEntry: string(code), "README.md": "x"}), "", "", false)
+	first, err := prepareOne(t, engine, testModulePackage(t, "jsexample/", map[string]string{moduleManifest: string(manifest), moduleEntry: string(code), "README.md": "x"}))
 	if err != nil || first.ID != "jsexample" || first.Installed || first.Token == "" {
 		t.Fatalf("prepare = %+v, %v", first, err)
 	}
@@ -78,7 +91,7 @@ func TestModuleInstallUpdateAndUninstall(t *testing.T) {
 	before, _ := engine.downloader.provider("jsexample")
 
 	updated := strings.Replace(string(manifest), `"id"`, `"aliases": ["jsexample-old"], "id"`, 1)
-	second, err := engine.prepareModule(ctx, testModulePackage(t, "", map[string]string{moduleManifest: updated, moduleEntry: string(code)}), "", "", false)
+	second, err := prepareOne(t, engine, testModulePackage(t, "", map[string]string{moduleManifest: updated, moduleEntry: string(code)}))
 	if err != nil || !second.Installed {
 		t.Fatalf("update prepare = %+v, %v", second, err)
 	}
@@ -93,7 +106,7 @@ func TestModuleInstallUpdateAndUninstall(t *testing.T) {
 	if clash == string(manifest) {
 		t.Fatal("example manifest format changed")
 	}
-	if _, err := engine.prepareModule(ctx, testModulePackage(t, "", map[string]string{moduleManifest: clash, moduleEntry: string(code)}), "", "", false); err == nil || !strings.Contains(err.Error(), "重复") {
+	if _, err := prepareOne(t, engine, testModulePackage(t, "", map[string]string{moduleManifest: clash, moduleEntry: string(code)})); err == nil || !strings.Contains(err.Error(), "重复") {
 		t.Fatalf("alias conflict error = %v", err)
 	}
 

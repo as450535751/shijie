@@ -1,0 +1,21 @@
+{
+  "id": "douyinlive",
+  "name": "抖音直播",
+  "version": "1.0.0",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "公开推荐直播与备用线路。",
+  "capabilities": [
+    "live"
+  ],
+  "group": "live",
+  "groupName": "直播",
+  "entryName": "抖音直播",
+  "baseUrl": "https://live.douyin.com",
+  "allowEmptyCatalog": true,
+  "hosts": [
+    "live.douyin.com",
+    "webcast.amemv.com"
+  ]
+}

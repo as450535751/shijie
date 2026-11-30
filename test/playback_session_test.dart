@@ -235,7 +235,8 @@ void main() {
     await pumpEventQueue();
     expect(player.state.playing, isFalse);
 
-    expect(session.toggleMute(), 0);
+    await session.toggleMute();
+    await pumpEventQueue();
     session.togglePlayback();
     await pumpEventQueue();
     expect(player.seeks, [_seconds(12)]);

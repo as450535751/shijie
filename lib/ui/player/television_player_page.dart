@@ -13,6 +13,7 @@ import '../widgets/motion/motion_widgets.dart';
 import 'danmaku_overlay.dart';
 import 'fade_presence.dart';
 import 'playback_handle.dart';
+import 'playback_sheets.dart';
 import 'player_status.dart';
 import 'player_surface.dart';
 import 'player_video.dart';
@@ -52,6 +53,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   final _speed = FocusNode();
   final _quality = FocusNode();
   final _fit = FocusNode();
+  final _more = FocusNode();
   final _retry = FocusNode();
   final _options = <FocusNode>[];
   final _links = {for (final menu in _Menu.values) menu: LayerLink()};
@@ -234,6 +236,115 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
   }
 
+  Future<void> _openMore() async {
+    _hideTimer?.cancel();
+    final session = _session;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (context) => Theme(
+        data: playerTheme(context),
+        child: SimpleDialog(
+          title: const Text('更多功能'),
+          children: [
+            if (!session.audio && session.tracks.subtitle.isNotEmpty)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, 'subtitle'),
+                child: Text('字幕 · ${currentTrackLabel(session, subtitle: true)}'),
+              ),
+            if (session.tracks.audio.isNotEmpty)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, 'audio'),
+                child: Text('音轨 · ${currentTrackLabel(session, subtitle: false)}'),
+              ),
+            if (!session.audio) ...[
+              SimpleDialogOption(
+                onPressed: session.ready ? () => Navigator.pop(context, 'shot') : null,
+                child: const Text('截图'),
+              ),
+              SimpleDialogOption(
+                onPressed: session.ready ? () => Navigator.pop(context, 'long') : null,
+                child: const Text('长截图'),
+              ),
+            ],
+            SimpleDialogOption(
+              onPressed: session.ready ? session.setAbA : null,
+              child: Text('设为 A 点 · ${_abLabel(session.abA)}'),
+            ),
+            SimpleDialogOption(
+              onPressed: session.ready ? session.setAbB : null,
+              child: Text('设为 B 点 · ${_abLabel(session.abB)}'),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, 'ab'),
+              child: Text(session.abLoop ? '关闭 A-B 循环' : '开启 A-B 循环'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case 'subtitle':
+        await _openTrackDialog(subtitle: true);
+        break;
+      case 'audio':
+        await _openTrackDialog(subtitle: false);
+        break;
+      case 'shot':
+        await _saveShot(long: false);
+        break;
+      case 'long':
+        await _saveShot(long: true);
+        break;
+      case 'ab':
+        await _change(() => session.setAbLoop(!session.abLoop));
+        break;
+    }
+    _scheduleHide();
+  }
+
+  Future<void> _openTrackDialog({required bool subtitle}) {
+    return showDialog<void>(
+      context: context,
+      builder: (context) => Theme(
+        data: playerTheme(context),
+        child: Dialog(
+          child: SizedBox(
+            width: 420,
+            height: 380,
+            child: TrackPickerSheet(session: _session, subtitle: subtitle),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _saveShot({required bool long}) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      if (long) {
+        final paths = await _session.saveLongScreenshot();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(paths.isEmpty ? '长截图失败，请稍后重试' : '长截图已保存 ${paths.length} 张'),
+          ),
+        );
+      } else {
+        final path = await _session.saveScreenshot();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(path == null ? '截图失败，请稍后重试' : '截图已保存：$path'),
+          ),
+        );
+      }
+    } catch (_) {
+      messenger.showSnackBar(const SnackBar(content: Text('截图失败，请稍后重试')));
+    }
+  }
+
+  String _abLabel(Duration? point) =>
+      point == null ? '未设置' : formatClock(point);
+
   List<FocusNode> get _row => [
     _previous,
     _play,
@@ -242,6 +353,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _speed,
     _quality,
     if (!_session.audio) _fit,
+    _more,
   ];
 
   bool _enabled(FocusNode node) =>
@@ -251,7 +363,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       node == _quality && _session.ready && !_session.local ||
       node == _play ||
       node == _fit ||
-      node == _danmaku;
+      node == _danmaku ||
+      node == _more;
 
   void _moveInRow(FocusNode from, int direction) {
     final row = _row;
@@ -272,7 +385,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
 
   Object _selected(_Menu menu) => switch (menu) {
     _Menu.speed => _session.speed,
-    _Menu.quality => _session.quality,
+    _Menu.quality => _session.effectiveQuality,
     _Menu.fit => _session.videoFit,
   };
 
@@ -583,15 +696,16 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                   () => _openMenu(_Menu.speed),
                 ),
               ),
-              CompositedTransformTarget(
-                link: _links[_Menu.quality]!,
-                child: _pill(
-                  _quality,
-                  _session.qualityLabel,
-                  '清晰度',
-                  () => _openMenu(_Menu.quality),
+              if (_session.qualities.isNotEmpty)
+                CompositedTransformTarget(
+                  link: _links[_Menu.quality]!,
+                  child: _pill(
+                    _quality,
+                    _session.qualityLabel,
+                    '清晰度',
+                    () => _openMenu(_Menu.quality),
+                  ),
                 ),
-              ),
               if (!_session.audio)
                 CompositedTransformTarget(
                   link: _links[_Menu.fit]!,
@@ -602,6 +716,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                     () => _openMenu(_Menu.fit),
                   ),
                 ),
+              _pill(_more, '更多', '更多功能', () => unawaited(_openMore())),
             ],
           ),
         ),

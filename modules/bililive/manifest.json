@@ -1,0 +1,16 @@
+{
+  "id": "bililive",
+  "name": "哔哩哔哩直播",
+  "version": "1.0.1",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "独立直播模块，提供推荐房间和备用线路。",
+  "capabilities": ["live"],
+  "group": "live",
+  "groupName": "直播",
+  "entryName": "哔哩哔哩直播",
+  "baseUrl": "https://live.bilibili.com",
+  "allowEmptyCatalog": true,
+  "hosts": ["api.live.bilibili.com", "live.bilibili.com"]
+}

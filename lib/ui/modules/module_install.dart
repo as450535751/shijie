@@ -43,10 +43,10 @@ Future<String> installIndexedModules(
       final warning = await applyModuleInstall(
         repository,
         store,
-        await repository.prepareModule(
+        (await repository.prepareModule(
           indexed: entry.id,
           bundled: entry.bundled,
-        ),
+        )).first,
         enable: enable,
       );
       if (warning != null) notices.add(warning);

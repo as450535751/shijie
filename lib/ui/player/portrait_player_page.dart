@@ -75,6 +75,9 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   double? _seekValue;
   double? _seekTarget;
   Timer? _seekTimer;
+  Uint8List? _seekPreview;
+  Timer? _previewTimer;
+  bool _previewBusy = false;
   Timer? _idleTimer;
   bool _idle = false;
   bool _quietSwitch = false;
@@ -108,6 +111,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     }
     _hintTimer?.cancel();
     _seekTimer?.cancel();
+    _previewTimer?.cancel();
     _idleTimer?.cancel();
     if (_immersive) {
       unawaited(
@@ -952,30 +956,83 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     );
   }
 
-  Widget _seekBubble(double value) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-    decoration: BoxDecoration(
-      color: Colors.black.withValues(alpha: .5),
-      borderRadius: BorderRadius.circular(12),
-    ),
-    child: Text.rich(
-      TextSpan(
-        text: formatClock(Duration(milliseconds: value.round())),
+  Widget _seekBubble(double value) {
+    final preview = _seekPreview;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: .55),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          TextSpan(
-            text: ' / ${formatClock(_session.player.state.duration)}',
-            style: TextStyle(color: Colors.white.withValues(alpha: .6)),
+          if (preview != null)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.memory(
+                preview,
+                width: 168,
+                height: 94,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+              ),
+            ),
+          if (preview != null) const SizedBox(height: 6),
+          Text.rich(
+            TextSpan(
+              text: formatClock(Duration(milliseconds: value.round())),
+              children: [
+                TextSpan(
+                  text:
+                      ' / ${formatClock(_session.player.state.duration)}',
+                  style: TextStyle(color: Colors.white.withValues(alpha: .6)),
+                ),
+              ],
+            ),
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
           ),
         ],
       ),
-      style: const TextStyle(
-        color: Colors.white,
-        fontSize: 22,
-        fontWeight: FontWeight.w700,
-        fontFeatures: [FontFeature.tabularFigures()],
-      ),
-    ),
-  );
+    );
+  }
+
+  void _startPreview() {
+    _stopPreview();
+    if (!_session.preferences.thumbnailPreview) return;
+    _schedulePreview();
+  }
+
+  void _schedulePreview() {
+    _previewTimer?.cancel();
+    _previewTimer = Timer(const Duration(milliseconds: 300), _capturePreview);
+  }
+
+  Future<void> _capturePreview() async {
+    if (!mounted || _previewBusy || !_dragging) return;
+    _previewBusy = true;
+    try {
+      final bytes = await _session.captureFrame();
+      if (mounted && _dragging && bytes != null) {
+        setState(() => _seekPreview = bytes);
+      }
+    } catch (_) {
+    } finally {
+      _previewBusy = false;
+    }
+  }
+
+  void _stopPreview() {
+    _previewTimer?.cancel();
+    _previewTimer = null;
+    _previewBusy = false;
+    if (mounted && _seekPreview != null) setState(() => _seekPreview = null);
+  }
 
   Widget _progress(BuildContext context) => PlaybackProgressBuilder(
     player: _session.player,
@@ -1027,13 +1084,18 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                     _dragging = true;
                     _seekValue = value;
                   });
+                  _startPreview();
                 }
               : null,
           onChanged: seekable
-              ? (value) => setState(() => _seekValue = value)
+              ? (value) {
+                  setState(() => _seekValue = value);
+                  _schedulePreview();
+                }
               : null,
           onChangeEnd: (value) {
             _dragging = false;
+            _stopPreview();
             _wake();
             if (seekable) {
               _seekTarget = value;

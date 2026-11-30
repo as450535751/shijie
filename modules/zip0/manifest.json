@@ -1,0 +1,34 @@
+{
+  "id": "zip0",
+  "name": "zip0影视",
+  "version": "1.0.0",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "zip0 聚合站：分类浏览、搜索、多集选集、直链播放。",
+  "capabilities": [
+    "search"
+  ],
+  "group": "video",
+  "groupName": "影视",
+  "entryName": "zip0影视",
+  "baseUrl": "https://zip0.com",
+  "hosts": [
+    "zip0.com",
+    "*.zip0.com",
+    "img.dytt-tupian.com",
+    "*.dytt-tupian.com",
+    "vip.dytt-network.com",
+    "*.dytt-network.com",
+    "v.fengbao14.com",
+    "*.fengbao14.com",
+    "*.yzzyimages.com"
+  ],
+  "hostSuffixes": [
+    "zip0.com",
+    "dytt-tupian.com",
+    "dytt-network.com",
+    "fengbao14.com",
+    "yzzyimages.com"
+  ]
+}

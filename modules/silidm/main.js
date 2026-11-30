@@ -355,6 +355,14 @@ function detailOf(sourceId) {
   const playLinks = collect(tree, (node) => node.tag === "a" &&
     /\/play\/\d+-\d+-\d+\.html/.test(attr(node, "href")));
 
+  // 先统计有几种线路号，决定是否需要在 title 里加线路分组前缀
+  const lineSet = {};
+  for (const lk of playLinks) {
+    const mm = /\/play\/\d+-(\d+)-\d+\.html/.exec(attr(lk, "href"));
+    if (mm) lineSet[mm[1]] = true;
+  }
+  const multiLine = Object.keys(lineSet).length > 1;
+
   const chapters = [];
   const seen = {};
   for (const link of playLinks) {
@@ -373,7 +381,7 @@ function detailOf(sourceId) {
     chapters.push({
       id: host.chapterId(sourceId, key),
       source: host.source,
-      title: "线路" + lineNo + " " + name,
+      title: multiLine ? ("线路" + lineNo + " \u00b7 " + name) : name,
       currentEpisode: episode,
       pageUrl: absolute(attr(link, "href")),
       referer: currentSite() + "/",

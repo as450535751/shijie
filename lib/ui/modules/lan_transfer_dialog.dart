@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:qr/qr.dart';
+import '../widgets/qr_code_view.dart';
 
 import '../../lan_module_server.dart';
 import '../app_scope.dart';
@@ -92,7 +92,7 @@ class _LanTransferDialogState extends State<_LanTransferDialog> {
           color: Colors.white,
           borderRadius: BorderRadius.circular(12),
         ),
-        child: _QrCodeView(data: currentUrl, size: television ? 200 : 180),
+        child: QrCodeView(data: currentUrl, size: television ? 200 : 180),
       );
       final guide = Column(
         mainAxisSize: MainAxisSize.min,
@@ -121,7 +121,10 @@ class _LanTransferDialogState extends State<_LanTransferDialog> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 spacing: 24,
-                children: [qr, Expanded(child: guide)],
+                children: [
+                  qr,
+                  Expanded(child: guide),
+                ],
               ),
             )
           : SingleChildScrollView(
@@ -156,50 +159,4 @@ class _LanTransferDialogState extends State<_LanTransferDialog> {
       ],
     );
   }
-}
-
-class _QrCodeView extends StatelessWidget {
-  const _QrCodeView({required this.data, required this.size});
-  final String data;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final code = QrCode(
-      payload: QrPayload.fromString(data),
-      errorCorrectLevel: QrErrorCorrectLevel.medium,
-    );
-    final image = QrImage(code);
-    return SizedBox.square(
-      dimension: size,
-      child: CustomPaint(painter: _QrCodePainter(image)),
-    );
-  }
-}
-
-class _QrCodePainter extends CustomPainter {
-  const _QrCodePainter(this.image);
-  final QrImage image;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final count = image.moduleCount;
-    final cell = size.width / count;
-    final paint = Paint()
-      ..color = Colors.black
-      ..style = PaintingStyle.fill;
-    for (var y = 0; y < count; y++) {
-      for (var x = 0; x < count; x++) {
-        if (image.isDark(y, x)) {
-          canvas.drawRect(
-            Rect.fromLTWH(x * cell, y * cell, cell + 0.3, cell + 0.3),
-            paint,
-          );
-        }
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(_QrCodePainter oldDelegate) => oldDelegate.image != image;
 }

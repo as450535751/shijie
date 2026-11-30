@@ -79,8 +79,8 @@ class PlayerInputController {
         );
         onHint?.call(volume == 0 ? '已静音' : '音量 ${volume.round()}%');
       case PlayerInputAction.mute:
-        final volume = playback.toggleMute();
-        onHint?.call(volume == 0 ? '已静音' : '音量 ${volume.round()}%');
+        playback.toggleMute();
+        onHint?.call('已切换静音');
       case PlayerInputAction.fullscreen:
         onFullscreen?.call();
     }

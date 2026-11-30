@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,6 +86,8 @@ type nativeInput struct {
 	Page            int                     `json:"page"`
 	Query           string                  `json:"query"`
 	Category        string                  `json:"category"`
+	Cursor          string                  `json:"cursor"`
+	Room            string                  `json:"room"`
 
 	Extend          map[string]string       `json:"extend"`
 	Drama           LibraryDrama            `json:"drama"`
@@ -102,6 +105,8 @@ type nativeInput struct {
 	File            string                  `json:"file"`
 	URL             string                  `json:"url"`
 	Token           string                  `json:"token"`
+	Code            string                  `json:"code"`
+	Manifest        string                  `json:"manifest"`
 }
 
 type nativeCatalogResult struct {
@@ -269,7 +274,10 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	transport.ResponseHeaderTimeout = 20 * time.Second
 	transport.Proxy = router.proxy
 	cdn := newCDNTransport(transport, newDNSResolver(transport))
-	d.client = &http.Client{Transport: newHuangguoBrowserTransport(cdn, d), Timeout: 45 * time.Second,
+	browser := newHuangguoBrowserTransport(cdn, d)
+	// HTTP/3（QUIC）优先，失败自动回退 TCP；不支持 QUIC 的主机只探测一次。
+	httpTransport := newHTTP3Fallback(browser)
+	d.client = &http.Client{Transport: httpTransport, Timeout: 45 * time.Second,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("站源重定向次数过多")
@@ -466,6 +474,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.installModule(input.Token)
 	case "uninstallModule":
 		return engine.uninstallModule(input.Source)
+	case "moduleRead":
+		return engine.moduleRead(input.Source)
+	case "moduleWrite":
+		return engine.moduleWrite(input.Source, input.Code, input.Manifest)
 	case "updateBundledModules":
 		return engine.updateBundledModules(ctx)
 	case "sourceDevices":
@@ -539,6 +551,14 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.prepareCover(ctx, input.Drama)
 	case "detail":
 		return engine.nativeDetail(ctx, input.Drama)
+	case "comments":
+		return engine.nativeComments(ctx, input.Drama, input.Cursor)
+	case "liveCategories":
+		return engine.nativeLiveCategories(ctx, input.Source)
+	case "liveRooms":
+		return engine.nativeLiveRooms(ctx, input.Source, input.Category)
+	case "liveMedia":
+		return engine.nativeLiveMedia(ctx, input.Source, input.Room)
 	case "seasons":
 		return engine.nativeSeasons(ctx, input.Drama)
 	case "metadata":
@@ -744,6 +764,73 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama LibraryDrama
 		warning = err.Error()
 	}
 	return map[string]any{"drama": drama, "chapters": chapters, "warning": warning}, nil
+}
+
+func (engine *nativeEngine) nativeComments(ctx context.Context, drama LibraryDrama, cursor string) (any, error) {
+	source, _, valid := SplitProviderDramaID(drama.ID)
+	if !valid {
+		return nil, errors.New("剧集信息无效，请刷新剧库")
+	}
+	p, ok := engine.downloader.provider(source)
+	if !ok {
+		return nil, errors.New("请选择有效站源")
+	}
+	comments, ok := providerAs[CommentProvider](p)
+	if !ok {
+		return nil, errors.New("当前站源不支持评论")
+	}
+	page, err := comments.Comments(ctx, drama, cursor)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(page.Items, func(i, j int) bool {
+		return page.Items[i].TimeMS > page.Items[j].TimeMS
+	})
+	return page, nil
+}
+
+func (engine *nativeEngine) nativeLiveCategories(ctx context.Context, source string) (any, error) {
+	p, ok := engine.downloader.provider(source)
+	if !ok {
+		return nil, errors.New("请选择有效站源")
+	}
+	live, ok := providerAs[LiveProvider](p)
+	if !ok {
+		return nil, errors.New("当前站源不支持直播")
+	}
+	items, err := live.LiveCategories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"items": items}, nil
+}
+
+func (engine *nativeEngine) nativeLiveRooms(ctx context.Context, source, category string) (any, error) {
+	p, ok := engine.downloader.provider(source)
+	if !ok {
+		return nil, errors.New("请选择有效站源")
+	}
+	live, ok := providerAs[LiveProvider](p)
+	if !ok {
+		return nil, errors.New("当前站源不支持直播")
+	}
+	items, err := live.LiveRooms(ctx, category)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"items": items}, nil
+}
+
+func (engine *nativeEngine) nativeLiveMedia(ctx context.Context, source, room string) (any, error) {
+	p, ok := engine.downloader.provider(source)
+	if !ok {
+		return nil, errors.New("请选择有效站源")
+	}
+	live, ok := providerAs[LiveProvider](p)
+	if !ok {
+		return nil, errors.New("当前站源不支持直播")
+	}
+	return live.LiveMedia(ctx, room)
 }
 
 // nativeSearchElsewhere 用片名去其它站源找一部能播的剧，给聚合型订阅源兜底。

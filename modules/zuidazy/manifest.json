@@ -1,0 +1,30 @@
+{
+  "id": "zuidazy",
+  "name": "最大资源网",
+  "version": "1.0.0",
+  "runtime": "js",
+  "api": 1,
+  "adult": true,
+  "description": "zuida 系资源站：分类、详情、多集播放、搜索。播放地址自动改写为可连通的协议与线路。",
+  "capabilities": [
+    "search"
+  ],
+  "group": "video",
+  "groupName": "影视",
+  "entryName": "最大资源网",
+  "hosts": [
+    "zuidazy.co",
+    "*.zuidazy.co",
+    "zuida.xyz",
+    "*.zuida.xyz",
+    "zuidazy.me",
+    "*.zuidazy.me",
+    "zuidazy.com",
+    "*.zuidazy.com",
+    "zuidazym3u8.com",
+    "*.zuidazym3u8.com",
+    "*.tscjzy.com",
+    "*.qwe132456.cc"
+  ],
+  "baseUrl": "https://zuidazy.co"
+}

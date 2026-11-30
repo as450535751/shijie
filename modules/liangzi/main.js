@@ -1,6 +1,9 @@
 // 量子资源网 站源模块
 // 形态：苹果CMS V10 标准 JSON 接口（/api.php/provide/vod/），无 HTML 解析
-// 要点：vod_play_url 用 $$$ 分线路、# 分集；第一条线路常是网盘分享页，必须按 m3u8 特征挑线路
+// 要点：
+//   1. vod_play_url 用 $$$ 分线路、# 分集，线路名在 vod_play_from 里
+//   2. 第一条线路是 /share/ 网页播放页（不是媒体直链），第二条才是 m3u8；两条同序号同文件
+//   3. 简介字段被 CMS 反复转义，解码后要清掉残留的实体碎片
 const siteSeeds = ["http://23.224.101.30"];
 const siteName = "量子资源";
 const stateName = "site";
@@ -48,6 +51,14 @@ const categories = [
   { id: "t38", name: "篮球", typeId: 38 },
 ];
 
+// 线路代号 → 展示名（代号来自 vod_play_from）
+const lineNames = {
+  lzm3u8: "量子M3U8",
+  liangzi: "量子分享",
+  lzvod: "量子点播",
+  lzshare: "量子分享",
+};
+
 // ---------- 工具 ----------
 function clean(text) {
   return String(text === undefined || text === null ? "" : text)
@@ -85,6 +96,116 @@ function absolute(address) {
   if (value.indexOf("//") === 0) return "https:" + value;
   if (/^https?:\/\//i.test(value)) return value;
   return host.resolveUrl(currentSite() + "/", value);
+}
+
+// ---------- 文本净化 ----------
+// 站点会把 nbsp 转义成 &amp; + 空格 + ; 这种残渣，逐轮解码后统一清掉
+const entityMap = {
+  nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", shy: "", zwj: "", zwnj: "",
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'",
+  ldquo: "\u201c", rdquo: "\u201d", lsquo: "\u2018", rsquo: "\u2019",
+  laquo: "\u00ab", raquo: "\u00bb", hellip: "\u2026", mdash: "\u2014",
+  ndash: "\u2013", middot: "\u00b7", bull: "\u2022", permil: "\u2030",
+  prime: "\u2032", times: "\u00d7", divide: "\u00f7", plusmn: "\u00b1",
+  frac12: "\u00bd", frac14: "\u00bc", frac34: "\u00be", deg: "\u00b0",
+  copy: "\u00a9", reg: "\u00ae", yen: "\u00a5", sect: "\u00a7", para: "\u00b6",
+  dagger: "\u2020", brvbar: "\u00a6", iexcl: "\u00a1", iquest: "\u00bf",
+  larr: "\u2190", rarr: "\u2192", uarr: "\u2191", darr: "\u2193", harr: "\u2194",
+  hearts: "\u2665", star: "\u2606", starf: "\u2605", check: "\u2713",
+  szlig: "\u00df", eacute: "\u00e9", uuml: "\u00fc", ouml: "\u00f6",
+  auml: "\u00e4", ntilde: "\u00f1", ccedil: "\u00e7",
+};
+
+function fromCode(code) {
+  if (!(code > 0) || code > 0x10ffff) return "";
+  if (code === 0x0a || code === 0x0d) return "\n";
+  if (code === 0x09) return " ";
+  if (code > 0xffff) {
+    const value = code - 0x10000;
+    return String.fromCharCode(0xd800 + (value >> 10), 0xdc00 + (value & 0x3ff));
+  }
+  return String.fromCharCode(code);
+}
+
+function decodeOnce(text) {
+  return text.replace(/&(#[xX][0-9a-fA-F]{1,6}|#\d{1,7}|[a-zA-Z][a-zA-Z0-9]{1,9});/g,
+    function (whole, body) {
+      if (body.charAt(0) === "#") {
+        const hex = body.charAt(1) === "x" || body.charAt(1) === "X";
+        const code = parseInt(hex ? body.slice(2) : body.slice(1), hex ? 16 : 10);
+        const resolved = fromCode(code);
+        return resolved === "" ? whole : resolved;
+      }
+      const hit = entityMap[body.toLowerCase()];
+      return hit === undefined ? whole : hit;
+    });
+}
+
+function decodeEntities(text) {
+  let out = text;
+  for (let round = 0; round < 4; round++) {
+    const next = decodeOnce(out);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function stripTags(text) {
+  let out = text.replace(/<script[\s\S]*?<\/script>/gi, " ");
+  out = out.replace(/<style[\s\S]*?<\/style>/gi, " ");
+  out = out.replace(/<br\s*\/?>/gi, "\n");
+  out = out.replace(/<\/(p|div|li|tr|dd|dt|h[1-6]|section|article|blockquote)>/gi, "\n");
+  out = out.replace(/<[^>]*>/g, "");
+  return out;
+}
+
+function scrubJunk(text) {
+  let out = text;
+  out = out.replace(/&nbsp;?/gi, " ");
+  out = out.replace(/&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,9})?;/g, "");
+  out = out.replace(/&[ \t\u3000]{0,12};/g, "");
+  return out;
+}
+
+function normalizeText(text) {
+  let out = text.replace(/\r\n?/g, "\n");
+  out = out.replace(/[\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]/g, " ");
+  out = out.replace(/[ \t\f\v]+/g, " ");
+  out = out.replace(/ *\n */g, "\n");
+  out = out.replace(/\n{3,}/g, "\n\n");
+  return out.trim();
+}
+
+// 富文本：去标签 → 解码实体 → 清残渣，跑两轮吃掉「先解码再出现标签」的情况
+function richText(value) {
+  let text = String(value === undefined || value === null ? "" : value);
+  if (text === "") return "";
+  for (let round = 0; round < 2; round++) {
+    text = scrubJunk(decodeEntities(stripTags(text)));
+  }
+  return normalizeText(text);
+}
+
+function plainText(value) {
+  return richText(value).replace(/\s*\n+\s*/g, " ");
+}
+
+// 标题 / 标签 / 集名：净化后压成一行
+function label(value) {
+  return clean(plainText(value));
+}
+
+function introFull(vod) {
+  const content = richText(vod && vod.vod_content);
+  if (content.replace(/\s/g, "").length >= 8) return content;
+  return richText(vod && vod.vod_blurb);
+}
+
+function introShort(vod) {
+  const blurb = plainText(vod && vod.vod_blurb);
+  if (blurb.replace(/\s/g, "").length >= 8) return blurb;
+  return plainText(vod && vod.vod_content);
 }
 
 // ---------- 域名 ----------
@@ -215,6 +336,15 @@ function apiGet(query) {
 }
 
 // ---------- 列表 ----------
+function classTags(vod) {
+  const tags = [];
+  for (const name of String((vod && vod.vod_class) || "").split(/[,，]/)) {
+    const value = label(name);
+    if (value !== "" && tags.indexOf(value) < 0) tags.push(value);
+  }
+  return tags;
+}
+
 function itemsOf(data) {
   const list = Array.isArray(data && data.list) ? data.list : [];
   const items = [];
@@ -225,18 +355,10 @@ function itemsOf(data) {
     if (sourceId === "" || seen[sourceId]) continue;
     seen[sourceId] = true;
 
-    const title = clean(row.vod_name) || siteName + " " + sourceId;
+    const title = label(row.vod_name) || siteName + " " + sourceId;
     const cover = absolute(row.vod_pic);
-
-    // 备注做角标：HD / 更新至第02集 / 全40集
-    const badge = clean(row.vod_remarks);
-
-    // 分类做标签
-    const tags = [];
-    for (const name of String(row.vod_class || "").split(/[,，]/)) {
-      const value = clean(name);
-      if (value !== "" && tags.indexOf(value) < 0) tags.push(value);
-    }
+    const badge = label(row.vod_remarks);
+    const tags = classTags(row);
 
     items.push({
       id: host.dramaId(sourceId),
@@ -245,7 +367,7 @@ function itemsOf(data) {
       title: title,
       name: title,
       cover: cover,
-      intro: clean(row.vod_blurb) || undefined,
+      intro: introShort(row) || undefined,
       tags: tags.length > 0 ? tags.slice(0, 6) : undefined,
       badge: badge !== "" ? badge : undefined,
       totalEpisode: parseTotal(badge),
@@ -265,70 +387,120 @@ function parseTotal(badge) {
   return undefined;
 }
 
-// ---------- 播放地址解析 ----------
-// vod_play_url 形如：
-//   第01集$https://cdn/share/xxx#第02集$https://cdn/share/yyy$$$第01集$https://cdn/2024/xx/index.m3u8#...
-// $$$ 分线路、# 分集、$ 分「集名 / 地址」。
-// 注意：第一条线路经常是网盘分享页（HTML，不能直接播），必须按扩展名挑出真正的 m3u8/mp4 线路。
+// ---------- 播放线路 ----------
+// vod_play_url 形如：第01集$https://.../share/xxx#第02集$https://.../share/yyy$$$第01集$https://.../index.m3u8#...
+// $$$ 分线路、# 分集、$ 分「集名 / 地址」，线路名在与之一一对应的 vod_play_from 里。
+const mediaRe = /\.(m3u8|mp4|flv|webm|mkv|mov|ts)(\?|#|$)/i;
+const shareRe = /\/share\/[0-9a-zA-Z]{12,}/;
+
 function parsePlayLines(vod) {
   const raw = String((vod && vod.vod_play_url) || "");
   if (raw === "") return [];
-
-  const lines = [];
+  const froms = String((vod && vod.vod_play_from) || "").split("$$$");
   const groups = raw.split("$$$");
-  for (const group of groups) {
+  const lines = [];
+
+  for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
     const episodes = [];
-    for (const piece of group.split("#")) {
+    for (const piece of String(groups[groupIndex] || "").split("#")) {
       const text = String(piece || "");
       if (text === "") continue;
       const cut = text.indexOf("$");
-      if (cut < 0) {
-        // 没有集名，整段当地址
-        const address = clean(text);
-        if (/^https?:\/\//i.test(address)) {
-          episodes.push({ name: "第" + (episodes.length + 1) + "集", url: address });
-        }
-        continue;
-      }
-      const name = clean(text.slice(0, cut));
-      const address = clean(text.slice(cut + 1));
+      const name = cut < 0 ? "" : label(text.slice(0, cut));
+      const address = cut < 0 ? text.trim() : text.slice(cut + 1).trim();
       if (!/^https?:\/\//i.test(address)) continue;
-      episodes.push({ name: name || ("第" + (episodes.length + 1) + "集"), url: address });
+      episodes.push({ name: name || "第" + (episodes.length + 1) + "集", url: address });
     }
     if (episodes.length === 0) continue;
-    lines.push(episodes);
+    lines.push({
+      index: groupIndex,
+      token: label(froms[groupIndex] || ""),
+      episodes: episodes,
+      kind: "other",
+    });
   }
   return lines;
 }
 
-// 判断一条线路是不是可直接播放的媒体地址
-function playableLine(episodes) {
-  if (!episodes || episodes.length === 0) return false;
-  let hit = 0;
+// 线路类型：直接可播 / 分享页（需二次解析）/ 其它
+function lineKind(episodes) {
+  let media = 0;
+  let share = 0;
   for (const episode of episodes) {
-    if (/\.(m3u8|mp4|flv|webm)(\?|$)/i.test(episode.url)) hit++;
+    if (mediaRe.test(episode.url)) media++;
+    else if (shareRe.test(episode.url)) share++;
   }
-  // 过半集数是媒体直链才算可用线路
-  return hit * 2 >= episodes.length;
+  if (media * 2 >= episodes.length) return "direct";
+  if (share * 2 >= episodes.length) return "share";
+  return "other";
 }
 
-// 按「可直接播放优先、集数多优先」给线路排序
-function rankLines(lines) {
-  const ranked = [];
-  for (let index = 0; index < lines.length; index++) {
-    const episodes = lines[index];
-    ranked.push({
-      index: index,
-      episodes: episodes,
-      playable: playableLine(episodes),
-      count: episodes.length,
-    });
+function lineLabel(line) {
+  const key = String(line.token || "").toLowerCase();
+  if (lineNames[key]) return lineNames[key];
+  const base = line.kind === "direct" ? "M3U8" : line.kind === "share" ? "分享" : "线路" + (line.index + 1);
+  if (key === "" || key === "no" || key === "http" || key === "m3u8") return base;
+  return base + " " + key.toUpperCase();
+}
+
+// 组装可播线路表：分享线路按序号对到直链线路（站点两条线路同序号同文件）
+function playableLines(vod) {
+  const lines = parsePlayLines(vod);
+  for (const line of lines) line.kind = lineKind(line.episodes);
+
+  const direct = [];
+  for (const line of lines) if (line.kind === "direct") direct.push(line);
+
+  const live = [];
+  for (const line of lines) {
+    if (line.kind === "direct") {
+      live.push(line);
+      continue;
+    }
+    if (line.kind !== "share") continue;
+    let twin = null;
+    for (const candidate of direct) {
+      if (candidate.episodes.length === line.episodes.length) {
+        twin = candidate;
+        break;
+      }
+    }
+    if (!twin) continue;
+    line.twin = twin;
+    live.push(line);
   }
-  ranked.sort((left, right) => {
-    if (left.playable !== right.playable) return left.playable ? -1 : 1;
-    return right.count - left.count;
+
+  // 一个都认不出来时退回原顺序，至少保证有分集可播
+  if (live.length === 0) {
+    for (const line of lines) {
+      line.kind = "direct";
+      live.push(line);
+    }
+  }
+
+  live.sort((left, right) => {
+    const rankLeft = left.kind === "direct" ? 0 : 1;
+    const rankRight = right.kind === "direct" ? 0 : 1;
+    if (rankLeft !== rankRight) return rankLeft - rankRight;
+    return left.index - right.index;
   });
-  return ranked;
+
+  const used = {};
+  for (const line of live) {
+    let name = lineLabel(line);
+    if (used[name]) name = name + " " + (line.index + 1);
+    used[name] = true;
+    line.name = name;
+  }
+
+  if (live.length > 0) return { lines: live, primary: live[0], grouped: live.length >= 2 };
+  return { lines: [], primary: null, grouped: false };
+}
+
+function poolOf(line) {
+  if (!line) return [];
+  if (line.kind === "direct") return line.episodes;
+  return line.twin && line.twin.episodes.length > 0 ? line.twin.episodes : line.episodes;
 }
 
 // ---------- 导出 ----------
@@ -378,7 +550,10 @@ module.exports = {
     const items = itemsOf(data);
 
     const pageCount = Number(data.pagecount) || 0;
-    return { items: items, hasMore: items.length > 0 && (pageCount > 0 ? current < pageCount : items.length >= pageSize) };
+    return {
+      items: items,
+      hasMore: items.length > 0 && (pageCount > 0 ? current < pageCount : items.length >= pageSize),
+    };
   },
 
   detail(sourceId) {
@@ -390,13 +565,10 @@ module.exports = {
     if (list.length === 0) throw new Error(siteName + "找不到该作品");
     const vod = list[0];
 
-    const title = clean(vod.vod_name) || siteName + " " + id;
-
-    const tags = [];
-    for (const name of String(vod.vod_class || "").split(/[,，]/)) {
-      const value = clean(name);
-      if (value !== "" && tags.indexOf(value) < 0) tags.push(value);
-    }
+    const title = label(vod.vod_name) || siteName + " " + id;
+    const tags = classTags(vod);
+    const intro = introFull(vod);
+    const site = currentSite();
 
     const drama = {
       id: host.dramaId(id),
@@ -404,34 +576,33 @@ module.exports = {
       sourceId: id,
       title: title,
       name: title,
-      intro: clean(vod.vod_blurb) || undefined,
-      desc: clean(vod.vod_blurb) || undefined,
+      intro: intro || undefined,
+      desc: intro || undefined,
       cover: absolute(vod.vod_pic),
       tags: tags.length > 0 ? tags.slice(0, 8) : undefined,
-      badge: clean(vod.vod_remarks) || undefined,
+      badge: label(vod.vod_remarks) || undefined,
       totalEpisode: parseTotal(vod.vod_remarks),
     };
 
-    // 分集：把所有线路摊平，chapter key 记录「线路下标 + 集下标」
-    const lines = parsePlayLines(vod);
-    if (lines.length === 0) throw new Error(siteName + "该作品暂时没有可播放的分集");
+    const built = playableLines(vod);
+    if (built.lines.length === 0) throw new Error(siteName + "该作品暂时没有可播放的分集");
 
-    const ranked = rankLines(lines);
+    // 分集线路：线路名放进 title 开头，用「 · 」分隔（宿主按这个分隔符分组选集面板）
     const chapters = [];
-    for (const line of ranked) {
-      const lineNo = line.index + 1;
-      for (let index = 0; index < line.episodes.length; index++) {
-        const episode = line.episodes[index];
+    for (const line of built.lines) {
+      const pool = poolOf(line);
+      for (let episodeIndex = 0; episodeIndex < line.episodes.length; episodeIndex++) {
+        const episode = line.episodes[episodeIndex];
+        const twin = pool[episodeIndex];
+        const address = twin && /^https?:\/\//i.test(twin.url) ? twin.url : episode.url;
         chapters.push({
-          id: host.chapterId(id, line.index + "-" + index),
+          id: host.chapterId(id, line.index + "-" + episodeIndex),
           source: host.source,
-          title: line.playable && ranked.length === 1
-            ? episode.name
-            : "线路" + lineNo + " " + episode.name,
-          currentEpisode: index + 1,
-          pageUrl: episode.url,
-          referer: currentSite() + "/",
-          videoUrl: episode.url,
+          title: built.grouped ? line.name + " · " + episode.name : episode.name,
+          currentEpisode: episodeIndex + 1,
+          pageUrl: address,
+          referer: site + "/",
+          videoUrl: address,
         });
       }
     }
@@ -445,48 +616,66 @@ module.exports = {
     const sourceId = parts.length >= 2 ? clean(parts[1]) : "";
     if (sourceId === "") throw new Error(siteName + "播放信息无效，请刷新详情");
 
-    // 详情里已经把直链放在 chapter.videoUrl，直接用
+    const site = currentSite();
     let address = clean(chapter.videoUrl);
 
-    if (!/^https?:\/\//i.test(address)) {
+    // 分享页地址：抓播放页里的 var main 拿到直链
+    if (shareRe.test(address)) {
+      try {
+        const page = host.fetch({
+          url: address,
+          headers: { "User-Agent": mobileUA },
+          timeoutMs: 12000,
+          limit: 256 * 1024,
+          followRedirects: true,
+          anyStatus: true,
+        });
+        const hit = /var\s+main\s*=\s*["']([^"']+)["']/.exec(String(page.body || ""));
+        if (hit) {
+          const target = /^https?:\/\//i.test(hit[1]) ? hit[1] : host.resolveUrl(address, hit[1]);
+          if (/^https?:\/\//i.test(target)) address = target;
+        }
+      } catch (error) {
+        host.log(siteName + "分享页解析失败：" + message(error));
+      }
+    }
+
+    if (!/^https?:\/\//i.test(address) || shareRe.test(address)) {
       const data = apiGet("ac=detail&ids=" + encodeURIComponent(sourceId));
       const list = Array.isArray(data.list) ? data.list : [];
       if (list.length === 0) throw new Error(siteName + "找不到该作品");
 
-      const lines = parsePlayLines(list[0]);
-      const ranked = rankLines(lines);
-      if (ranked.length === 0) throw new Error(siteName + "该作品暂时没有可播放的分集");
+      const built = playableLines(list[0]);
+      if (built.lines.length === 0) throw new Error(siteName + "该作品暂时没有可播放的分集");
 
       const key = parts.length >= 3 ? clean(parts.slice(2).join(":")) : "";
       const matched = /^(\d+)-(\d+)$/.exec(key);
-      let episodes = ranked[0].episodes;
+      let target = built.primary;
       let index = Number(chapter.currentEpisode) - 1;
 
       if (matched) {
-        const lineIndex = Number(matched[1]);
-        const epIndex = Number(matched[2]);
-        for (const line of ranked) {
-          if (line.index === lineIndex) {
-            episodes = line.episodes;
+        for (const line of built.lines) {
+          if (line.index === Number(matched[1])) {
+            target = line;
             break;
           }
         }
-        index = epIndex;
+        index = Number(matched[2]);
       }
 
-      if (!(index >= 0) || index >= episodes.length) index = 0;
-      address = episodes[index].url;
+      const pool = poolOf(target);
+      if (!(index >= 0) || index >= pool.length) index = 0;
+      address = pool.length > 0 ? pool[index].url : "";
     }
 
     if (!/^https?:\/\//i.test(address)) throw new Error(siteName + "该集暂无可播放地址");
 
-    // 该站 CDN 不校验 Referer，但带上更稳
     return {
       url: address,
-      referer: currentSite() + "/",
+      referer: site + "/",
       credentials: {
-        referer: currentSite() + "/",
-        origin: currentSite(),
+        referer: site + "/",
+        origin: site,
         userAgent: mobileUA,
       },
     };

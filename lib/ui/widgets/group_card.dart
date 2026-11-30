@@ -3,15 +3,16 @@ import 'package:flutter/material.dart';
 import 'focus_ring.dart';
 
 class GroupCard extends StatelessWidget {
-  const GroupCard({super.key, required this.children});
+  const GroupCard({super.key, required this.children, this.spacing = 0});
   final List<Widget> children;
+  final double spacing;
 
   @override
   Widget build(BuildContext context) => Material(
     color: Theme.of(context).colorScheme.surfaceContainer,
     borderRadius: BorderRadius.circular(20),
     clipBehavior: Clip.antiAlias,
-    child: Column(children: children),
+    child: Column(spacing: spacing, children: children),
   );
 }
 
@@ -40,8 +41,8 @@ class SettingsTile extends StatelessWidget {
     return TileFocus(
       builder: (focusNode) => ListTile(
         focusNode: focusNode,
-        minTileHeight: subtitle == null ? 60 : 72,
-        contentPadding: const EdgeInsets.fromLTRB(16, 4, 12, 4),
+        minTileHeight: subtitle == null ? 54 : 62,
+        contentPadding: const EdgeInsets.fromLTRB(16, 0, 12, 0),
         horizontalTitleGap: 14,
         leading: icon == null
             ? null

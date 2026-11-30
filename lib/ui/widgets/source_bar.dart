@@ -49,14 +49,12 @@ class SourceBar extends StatelessWidget {
     return switch (form) {
       FormFactor.phone || FormFactor.pad => PageHeader(
         title: source,
-        actions: [...leading, switcher, search, ...actions],
+        actions: [...leading, search, switcher, ...actions],
       ),
       FormFactor.window => PageHeader(
         title: source,
         actions: [
           ...leading,
-          switcher,
-          const SizedBox(width: 4),
           _RecentSearchField(
             width: MediaQuery.sizeOf(context).width >= 900 ? 320 : 240,
             hint: hint,
@@ -66,6 +64,7 @@ class SourceBar extends StatelessWidget {
             onForget: onForgetSearch,
           ),
           const SizedBox(width: 4),
+          switcher,
           ...actions,
         ],
       ),
@@ -80,8 +79,8 @@ class SourceBar extends StatelessWidget {
               source,
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
-            switcher,
             search,
+            switcher,
             ...actions,
           ],
         ),

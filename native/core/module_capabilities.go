@@ -73,6 +73,28 @@ func (p *jsProvider) Danmaku(ctx context.Context, series, video string, startMS,
 	return page, p.call(ctx, "danmaku", &page, series, video, startMS, durationMS)
 }
 
+func (p *jsProvider) Comments(ctx context.Context, drama LibraryDrama, cursor string) (CommentPage, error) {
+	var page CommentPage
+	return page, p.call(ctx, "comments", &page, drama, cursor)
+}
+
+func (p *jsProvider) LiveCategories(ctx context.Context) ([]LiveCategory, error) {
+	var items []LiveCategory
+	return items, p.call(ctx, "liveCategories", &items)
+}
+
+func (p *jsProvider) LiveRooms(ctx context.Context, category string) ([]LiveRoom, error) {
+	var items []LiveRoom
+	return items, p.call(ctx, "liveRooms", &items, category)
+}
+
+func (p *jsProvider) LiveMedia(ctx context.Context, room string) (LiveMedia, error) {
+	var media LiveMedia
+	// 模块侧的 liveMedia 接收频道对象，至少带 id 字段。
+	roomObject := map[string]string{"id": room}
+	return media, p.call(ctx, "liveMedia", &media, roomObject)
+}
+
 func (p *jsProvider) Devices(ctx context.Context, register bool) (bool, error) {
 	var ready bool
 	return ready, p.call(ctx, "devices", &ready, register)

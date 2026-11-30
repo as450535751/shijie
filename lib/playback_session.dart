@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'core_bridge.dart';
+import 'app_device.dart';
 import 'danmaku_controller.dart';
 import 'danmaku_style.dart';
 import 'diary_service.dart';
@@ -24,22 +25,6 @@ final _mpvHardwareLog = RegExp(
   r'hwdec|videotoolbox|hardware decod|software decoding|CVOpenGLESTexture',
   caseSensitive: false,
 );
-
-const _swapChromaSource = '''
-//!HOOK NATIVE
-//!BIND HOOKED
-//!DESC swap chroma
-vec4 hook() {
-    return HOOKED_tex(HOOKED_pos).xzyw;
-}
-''';
-
-Future<String> _swapChromaShader() async {
-  final directory = await getApplicationSupportDirectory();
-  final file = File('${directory.path}/swap_chroma.glsl');
-  await file.writeAsString(_swapChromaSource);
-  return file.path;
-}
 
 /// 视频本身的显示宽高比（display aspect ratio）。
 ///
@@ -94,6 +79,21 @@ bool audioOnly(Tracks tracks) {
       );
 }
 
+Tracks realTracks(Tracks tracks) => Tracks(
+  video: [
+    for (final track in tracks.video)
+      if (track.id != 'auto' && track.id != 'no') track,
+  ],
+  audio: [
+    for (final track in tracks.audio)
+      if (track.id != 'auto' && track.id != 'no') track,
+  ],
+  subtitle: [
+    for (final track in tracks.subtitle)
+      if (track.id != 'auto' && track.id != 'no') track,
+  ],
+);
+
 final _diagnosticAddress = RegExp(r'[a-z]+://\S+', caseSensitive: false);
 
 String _diagnostic(Object error) {
@@ -136,6 +136,9 @@ class PlaybackSession extends ChangeNotifier {
     _quality = preferences.quality;
     _danmakuEnabled = preferences.danmaku;
     _videoFit = preferences.videoFit;
+    _abLoop = preferences.abLoop;
+    _equalizerPreset = preferences.equalizerPreset;
+    _equalizerGains = List.of(preferences.equalizerGains);
     _unmutedVolume = store.playerVolume.clamp(1.0, 100.0);
     unawaited(_player.setVolume(_unmutedVolume));
     _loader = PlaybackLoader(repository);
@@ -186,6 +189,8 @@ class PlaybackSession extends ChangeNotifier {
     if (size != null) _videoSize = size;
     final natural = videoAspectRatio(player.state.videoParams);
     if (natural != null) _naturalRatio = natural;
+    _tracks = realTracks(player.state.tracks);
+    _track = player.state.track;
     if (audioOnly(player.state.tracks)) _audioDetected = true;
     _buffering(player.state.buffering);
     final stream = player.stream;
@@ -197,6 +202,11 @@ class PlaybackSession extends ChangeNotifier {
           _resumePosition = position.inMilliseconds / 1000;
           if (position >= const Duration(seconds: 2)) {
             unawaited(_logVideoOutput(player.state.videoParams));
+          }
+          final a = _abA;
+          final b = _abB;
+          if (_abLoop && a != null && b != null && b > a && position >= b) {
+            unawaited(player.seek(a));
           }
         }
         _sync();
@@ -215,8 +225,16 @@ class PlaybackSession extends ChangeNotifier {
       for (final changes in [stream.duration, stream.buffer, stream.rate])
         changes.listen((_) => _sync()),
       stream.tracks.listen((tracks) {
-        if (_audioDetected || !audioOnly(tracks)) return;
+        _tracks = realTracks(tracks);
+        if (_audioDetected || !audioOnly(tracks)) {
+          _notify();
+          return;
+        }
         _audioDetected = true;
+        _notify();
+      }),
+      stream.track.listen((track) {
+        _track = track;
         _notify();
       }),
       stream.videoParams.listen((parameters) {
@@ -307,6 +325,7 @@ class PlaybackSession extends ChangeNotifier {
   late final PlaybackLoader _loader;
   late final PlaybackPreloader _preloader;
   bool _preloading = false;
+
   /// 视频本身的宽高比（与窗口无关），用于判断横竖屏。
   double? _naturalRatio;
   final _recovery = PlaybackRecovery();
@@ -328,6 +347,7 @@ class PlaybackSession extends ChangeNotifier {
   Timer? _sleepTimer;
   Timer? _standbyIdleTimer;
   Timer? _resumeTimer;
+  Timer? _equalizerSaveTimer;
   Timer? _seekWatchdog;
   DateTime? _pausedSince;
   DateTime? _sleepAt;
@@ -375,6 +395,16 @@ class PlaybackSession extends ChangeNotifier {
   VideoFit _videoFit = VideoFit.auto;
   double _resumePosition = 0;
   double _unmutedVolume = 100;
+  Tracks _tracks = const Tracks(video: [], audio: [], subtitle: []);
+  Track _track = const Track();
+  bool _abLoop = false;
+  Duration? _abA;
+  Duration? _abB;
+  EqualizerPreset _equalizerPreset = EqualizerPreset.flat;
+  List<double> _equalizerGains = const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  final Set<String> _downloadQueued = {};
+  final Map<String, String> _downloadJobs = {};
+  Duration _lastKnownDuration = Duration.zero;
 
   Player get player => _player;
 
@@ -412,13 +442,32 @@ class PlaybackSession extends ChangeNotifier {
 
   bool get naturalKnown => _naturalRatio != null;
   bool get audio => episode.audio || _audioDetected;
+  Tracks get tracks => _tracks;
+  Track get track => _track;
+  bool get abLoop => _abLoop;
+  Duration? get abA => _abA;
+  Duration? get abB => _abB;
+  EqualizerPreset get equalizerPreset => _equalizerPreset;
+  List<double> get equalizerGains => List.unmodifiable(_equalizerGains);
   VideoFit get videoFit => _videoFit;
   double get speed => _speed;
   DateTime? get sleepAt => _sleepAt;
   int get sleepMinutes => _sleepMinutes;
   bool get sleepAtEpisodeEnd => _sleepAtEpisodeEnd;
   int get quality => _quality;
+  int get effectiveQuality {
+    final value = _quality;
+    if (value <= 0) return 0;
+    return qualities.contains(value) ? value : 0;
+  }
+
   bool get local => _plan?.local == true;
+  String? get downloadJobId {
+    if (_index < 0 || _index >= detail.episodes.length) return null;
+    return _downloadJobs[_episodeKey(detail.episodes[_index])];
+  }
+
+  Duration get lastKnownDuration => _lastKnownDuration;
   List<int> get qualities => _plan?.qualities ?? const [];
   bool get danmakuSupported => SourceSite.byId(detail.drama.source).danmaku;
   bool get danmakuEnabled => _danmakuEnabled;
@@ -431,7 +480,8 @@ class PlaybackSession extends ChangeNotifier {
     if (plan != null && plan.local) {
       return plan.quality > 0 ? '本地 ${plan.quality}P' : '本地';
     }
-    if (_quality > 0) return '${_quality}P';
+    final effective = effectiveQuality;
+    if (effective > 0) return '${effective}P';
     return plan != null && plan.quality > 0 ? '自动（${plan.quality}P）' : '自动';
   }
 
@@ -450,6 +500,9 @@ class PlaybackSession extends ChangeNotifier {
     quality: _quality,
     danmaku: _danmakuEnabled,
     videoFit: _videoFit,
+    abLoop: _abLoop,
+    equalizerPreset: _equalizerPreset,
+    equalizerGains: _equalizerGains,
   );
 
   double get _rate => _boosting ? store.playbackPreferences.boostSpeed : _speed;
@@ -499,12 +552,21 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _sync() {
+    final duration = player.state.duration;
+    if (duration > Duration.zero) _lastKnownDuration = duration;
     _syncDanmaku();
     _syncPreload();
     _syncMedia();
   }
 
   bool get _backgroundPlayback => store.playbackPreferences.backgroundPlayback;
+  bool get backgroundPlayback => _backgroundPlayback;
+
+  Future<void> setBackgroundPlayback(bool enabled) async {
+    if (enabled == _backgroundPlayback) return;
+    await _savePreferences(_preferences.copyWith(backgroundPlayback: enabled));
+    _notify();
+  }
 
   bool get _videoHidden => Platform.isIOS && !_visible && _backgroundPlayback;
 
@@ -851,7 +913,11 @@ class PlaybackSession extends ChangeNotifier {
       _currentRouteName = route.name;
       final position = currentPosition;
       // 走 play 会重算地址；这里传入目标集的全局下标
-      await play(entry.index, position: position);
+      await play(
+        entry.index,
+        position: position,
+        recovery: PlaybackRecoveryAction.alternative,
+      );
       return true;
     }
     return false;
@@ -914,8 +980,12 @@ class PlaybackSession extends ChangeNotifier {
       'open_exception' => '视频打开失败',
       _ => '播放器报错',
     };
+    final routes = extractDetailRoutes(detail.episodes);
+    final allTried = routes.length > 1 && _triedRoutes.length >= routes.length;
     _error = current.local
         ? '$symptom，本地视频没能播放。可重试或重新下载，也可以改为在线播放。'
+        : allTried
+        ? '$symptom，所有线路都试过了，暂时都无法播放。请稍后再试。'
         : '$symptom，自动恢复未成功。可重试、换一集或选择其他清晰度。';
     _notify();
   }
@@ -938,9 +1008,7 @@ class PlaybackSession extends ChangeNotifier {
     final hwdec = switch (decoder) {
       TelevisionDecoder.software => 'no',
       TelevisionDecoder.hardwareDirect when Platform.isAndroid => 'mediacodec',
-      TelevisionDecoder.hardware || TelevisionDecoder.hardwareSwapUv
-          when Platform.isAndroid =>
-        'mediacodec-copy',
+      TelevisionDecoder.hardware when Platform.isAndroid => 'mediacodec-copy',
       TelevisionDecoder.hardware when Platform.isIOS || Platform.isMacOS =>
         'videotoolbox-copy',
       TelevisionDecoder.hardware when Platform.isLinux => 'auto-copy',
@@ -981,12 +1049,6 @@ class PlaybackSession extends ChangeNotifier {
       await platform.setProperty('vd-lavc-fast', 'yes');
       await platform.setProperty('video-sync', 'audio');
       await platform.setProperty('framedrop', 'vo');
-      await platform.setProperty(
-        'glsl-shaders',
-        decoder == TelevisionDecoder.hardwareSwapUv
-            ? await _swapChromaShader()
-            : '',
-      );
     }
     await platform.setProperty(
       'demuxer-lavf-o',
@@ -1002,6 +1064,13 @@ class PlaybackSession extends ChangeNotifier {
       ].join(','),
     );
     await platform.setProperty('network-timeout', '20');
+    if (!plan.local) {
+      await platform.setProperty('cache', 'yes');
+      await platform.setProperty(
+        'cache-secs',
+        '${store.playbackPreferences.cacheSeconds}',
+      );
+    }
     if (Platform.isIOS) {
       await platform.setProperty('vid', _videoHidden ? 'no' : 'auto');
     }
@@ -1053,6 +1122,7 @@ class PlaybackSession extends ChangeNotifier {
     _resumePosition = position;
     _openedAt = position;
     _index = index;
+    _lastKnownDuration = Duration.zero;
     _loading = true;
     _error = null;
     _localFailure = false;
@@ -1120,11 +1190,14 @@ class PlaybackSession extends ChangeNotifier {
         _openedIndex = index;
         _health.reset();
         await _setRate(_rate);
+        await _applyEqualizer();
         if (!_current(ticket)) return;
         _loading = false;
         _notify();
         danmaku.setPlan(plan);
         _syncDanmaku();
+        unawaited(_maybeEnqueueDownload());
+        unawaited(syncMuteState());
       });
     } catch (error) {
       if (_current(ticket)) {
@@ -1174,6 +1247,7 @@ class PlaybackSession extends ChangeNotifier {
     _resumePosition = 0;
     _openedAt = 0;
     _index = index;
+    _lastKnownDuration = Duration.zero;
     _error = null;
     _localFailure = false;
     _loginRequired = false;
@@ -1192,16 +1266,53 @@ class PlaybackSession extends ChangeNotifier {
     danmaku.setPlan(plan);
     _notify();
     _syncDanmaku();
+    unawaited(_maybeEnqueueDownload());
+    unawaited(syncMuteState());
     try {
       await _limitCache(next, false);
       await next.setVolume(volume);
       await _setRate(_rate);
+      await _applyEqualizer(target: next);
       await stopping;
       await _selectAudio(next, true);
       if (_current(ticket) && _foreground && _playIntent) await next.play();
     } catch (_) {
       if (_current(ticket)) _queueRecovery('open_exception');
     }
+  }
+
+  String _episodeKey(Episode episode) => episode.id.isNotEmpty
+      ? '${detail.drama.id}:${episode.id}'
+      : '${detail.drama.id}:${episode.number}';
+
+  Future<void> _maybeEnqueueDownload() async {
+    if (_closed) return;
+    if (!store.playbackPreferences.downloadWhilePlaying) return;
+    if (local) return;
+    if (_index < 0 || _index >= detail.episodes.length) return;
+    final episode = detail.episodes[_index];
+    final key = _episodeKey(episode);
+    if (!_downloadQueued.add(key)) return;
+    try {
+      final added = await repository.enqueueDownloads(detail, [
+        episode,
+      ], quality: effectiveQuality);
+      if (added <= 0 || _closed) return;
+      final jobs = await repository.downloads();
+      DownloadJob? match;
+      for (final job in jobs) {
+        if (job.drama.id != detail.drama.id) continue;
+        if (episode.id.isNotEmpty) {
+          if (job.episode.id != episode.id) continue;
+        } else if (job.episode.number != episode.number) {
+          continue;
+        }
+        if (match == null || job.created > match.created) match = job;
+      }
+      if (match != null && match.id.isNotEmpty) {
+        _downloadJobs[key] = match.id;
+      }
+    } catch (_) {}
   }
 
   void _prime() {
@@ -1264,7 +1375,7 @@ class PlaybackSession extends ChangeNotifier {
     if (platform is! NativePlayer) return;
     await platform.setProperty(
       'demuxer-max-bytes',
-      '${(limited ? 4 : 32) * 1024 * 1024}',
+      '${(limited ? 128 : 1024) * 1024 * 1024}',
     );
   }
 
@@ -1302,6 +1413,141 @@ class PlaybackSession extends ChangeNotifier {
     final platform = target.platform;
     if (platform is! NativePlayer || !Platform.isIOS) return;
     await platform.setProperty('aid', enabled ? 'auto' : 'no');
+  }
+
+  Future<void> selectSubtitleTrack(SubtitleTrack track) =>
+      player.setSubtitleTrack(track);
+
+  Future<void> selectAudioTrack(AudioTrack track) =>
+      player.setAudioTrack(track);
+
+  Future<Uint8List?> captureFrame() =>
+      player.screenshot(format: 'image/png', includeLibassSubtitles: true);
+
+  Future<Directory> _screenshotDirectory() async {
+    final custom = store.playbackPreferences.screenshotDirectory;
+    if (custom != null && custom.isNotEmpty) return Directory(custom);
+    if (Platform.isAndroid || Platform.isIOS) {
+      final base = await getApplicationSupportDirectory();
+      return Directory('${base.path}${Platform.pathSeparator}screenshots');
+    }
+    final downloads = await getDownloadsDirectory();
+    return downloads ??
+        Directory((await getApplicationSupportDirectory()).path);
+  }
+
+  Future<String?> saveScreenshot() async {
+    final bytes = await player.screenshot(
+      format: 'image/png',
+      includeLibassSubtitles: true,
+    );
+    if (bytes == null) return null;
+    final directory = await _screenshotDirectory();
+    await directory.create(recursive: true);
+    final file = File(
+      '${directory.path}${Platform.pathSeparator}shot_${DateTime.now().millisecondsSinceEpoch}.png',
+    );
+    await file.writeAsBytes(bytes);
+    DiaryService.add('[Play] 截图已保存 ${file.path}');
+    return file.path;
+  }
+
+  Future<List<String>> saveLongScreenshot({int count = 9}) async {
+    final directory = await _screenshotDirectory();
+    await directory.create(recursive: true);
+    final batch = DateTime.now().millisecondsSinceEpoch;
+    final saved = <String>[];
+    for (var index = 0; index < count; index++) {
+      final bytes = await player.screenshot(
+        format: 'image/png',
+        includeLibassSubtitles: true,
+      );
+      if (bytes != null) {
+        final file = File(
+          '${directory.path}${Platform.pathSeparator}long_${batch}_${index + 1}.png',
+        );
+        await file.writeAsBytes(bytes);
+        saved.add(file.path);
+      }
+      if (index < count - 1) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+    }
+    DiaryService.add('[Play] 长截图已保存 ${saved.length} 张到 ${directory.path}');
+    return saved;
+  }
+
+  void setAbA() {
+    if (!ready) return;
+    _abA = player.state.position;
+    _abB = null;
+    _notify();
+  }
+
+  void setAbB() {
+    if (!ready) return;
+    final b = player.state.position;
+    _abB = b;
+    final a = _abA;
+    if (a != null && b > a) {
+      unawaited(
+        setAbLoop(true).catchError((Object error) {
+          DiaryService.add('[Play] A-B 循环保存失败：${_diagnostic(error)}');
+        }),
+      );
+    } else {
+      _notify();
+    }
+  }
+
+  Future<void> setAbLoop(bool enabled) async {
+    _abLoop = enabled;
+    if (!enabled) {
+      _abA = null;
+      _abB = null;
+    }
+    await _savePreferences(_preferences);
+    _notify();
+  }
+
+  Future<void> setEqualizerPreset(EqualizerPreset preset) async {
+    _equalizerPreset = preset;
+    _equalizerGains = List<double>.of(preset.gains);
+    await _applyEqualizer();
+    await _savePreferences(_preferences);
+    _notify();
+  }
+
+  Future<void> setEqualizerGain(int band, double gain) async {
+    if (band < 0 || band >= _equalizerGains.length) return;
+    final gains = List<double>.of(_equalizerGains);
+    gains[band] = gain.clamp(equalizerGainMin, equalizerGainMax).toDouble();
+    _equalizerGains = gains;
+    _equalizerPreset = EqualizerPreset.custom;
+    await _applyEqualizer();
+    _notify();
+    _equalizerSaveTimer?.cancel();
+    _equalizerSaveTimer = Timer(const Duration(milliseconds: 500), () {
+      unawaited(_savePreferences(_preferences).catchError((Object _) {}));
+    });
+  }
+
+  String _equalizerFilter() {
+    final gains = _equalizerGains;
+    if (gains.every((gain) => gain == 0)) return '';
+    final parts = <String>[
+      for (var index = 0; index < equalizerBands.length; index++)
+        'f${index + 1}=${equalizerBands[index]}',
+      for (var index = 0; index < gains.length; index++)
+        'g${index + 1}=${gains[index].toStringAsFixed(1)}',
+    ];
+    return 'equalizer=${parts.join(':')}';
+  }
+
+  Future<void> _applyEqualizer({Player? target}) async {
+    final platform = (target ?? player).platform;
+    if (platform is! NativePlayer) return;
+    await platform.setProperty('af', _equalizerFilter());
   }
 
   void start(int index, {double position = 0}) {
@@ -1592,6 +1838,46 @@ class PlaybackSession extends ChangeNotifier {
     _applyVolume(volume);
   }
 
+  bool _muted = false;
+  double _lastSystemVolume = 0.5;
+  bool get muted => _muted;
+
+  Future<void> syncMuteState() async {
+    if (Platform.isAndroid) {
+      final volume = await AppDevice.volume();
+      if (volume != null) _muted = volume <= 0;
+    } else {
+      _muted = player.state.volume <= 0;
+    }
+    _notify();
+  }
+
+  Future<void> toggleMute() async {
+    if (Platform.isAndroid) {
+      final current = await AppDevice.volume();
+      if (current != null && current > 0) {
+        _lastSystemVolume = current;
+        await AppDevice.setVolume(0);
+        _muted = true;
+      } else {
+        await AppDevice.setVolume(_lastSystemVolume);
+        _muted = false;
+      }
+      _applyVolume(_muted ? 0 : _lastSystemVolume * 100);
+    } else {
+      final current = player.state.volume;
+      if (current > 0) {
+        _unmutedVolume = current;
+        _applyVolume(0);
+        _muted = true;
+      } else {
+        _applyVolume(_unmutedVolume > 0 ? _unmutedVolume : 100);
+        _muted = false;
+      }
+    }
+    _notify();
+  }
+
   void _saveVolume() {
     _volumeTimer = null;
     unawaited(store.setPlayerVolume(_unmutedVolume).catchError((Object _) {}));
@@ -1606,14 +1892,6 @@ class PlaybackSession extends ChangeNotifier {
     final volume = (player.state.volume + delta).clamp(0.0, 100.0);
     setVolume(volume);
     return volume;
-  }
-
-  double toggleMute() {
-    final current = player.state.volume;
-    if (current > 0) _unmutedVolume = current;
-    final target = current > 0 ? 0.0 : _unmutedVolume;
-    _applyVolume(target);
-    return target;
   }
 
   Future<void> _savePreferences(PlaybackPreferences preferences) async {
@@ -1841,6 +2119,7 @@ class PlaybackSession extends ChangeNotifier {
     _sleepTimer?.cancel();
     _standbyIdleTimer?.cancel();
     _resumeTimer?.cancel();
+    _equalizerSaveTimer?.cancel();
     if (_volumeTimer != null) _saveVolume();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());

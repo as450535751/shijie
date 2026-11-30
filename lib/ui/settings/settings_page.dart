@@ -119,6 +119,75 @@ class _SettingsPageState extends State<SettingsPage> {
   _Subpage? _subpage;
   FocusNode? _opener;
   var _detailFocused = false;
+  final _search = TextEditingController();
+  var _query = '';
+
+  static const _searchIndex = <String, SettingsGroup>{
+    '主题': SettingsGroup.appearance,
+    '颜色': SettingsGroup.appearance,
+    '深色': SettingsGroup.appearance,
+    'oled': SettingsGroup.appearance,
+    '纯黑': SettingsGroup.appearance,
+    '界面模式': SettingsGroup.appearance,
+    '显示模式': SettingsGroup.appearance,
+    '模糊': SettingsGroup.appearance,
+    '横幅': SettingsGroup.appearance,
+    '历史': SettingsGroup.appearance,
+    '渲染': SettingsGroup.appearance,
+    'skia': SettingsGroup.appearance,
+    'impeller': SettingsGroup.appearance,
+    '倍速': SettingsGroup.playback,
+    '清晰度': SettingsGroup.playback,
+    '画质': SettingsGroup.playback,
+    '解码': SettingsGroup.playback,
+    '预开': SettingsGroup.playback,
+    '自动下一集': SettingsGroup.playback,
+    '换线路': SettingsGroup.playback,
+    '横屏': SettingsGroup.playback,
+    '竖屏': SettingsGroup.playback,
+    '直接播放': SettingsGroup.playback,
+    '双击': SettingsGroup.playback,
+    '快进': SettingsGroup.playback,
+    '快退': SettingsGroup.playback,
+    '滑动': SettingsGroup.playback,
+    '亮度': SettingsGroup.playback,
+    '音量': SettingsGroup.playback,
+    '切换剧集': SettingsGroup.playback,
+    '隐藏播控': SettingsGroup.playback,
+    '进度线': SettingsGroup.playback,
+    '显示时间': SettingsGroup.playback,
+    '网速': SettingsGroup.playback,
+    '后台播放': SettingsGroup.playback,
+    '画中画': SettingsGroup.playback,
+    '小窗': SettingsGroup.playback,
+    '置顶': SettingsGroup.playback,
+    '弹幕': SettingsGroup.danmaku,
+    '屏蔽词': SettingsGroup.danmaku,
+    '老板键': SettingsGroup.bindings,
+    '快捷键': SettingsGroup.bindings,
+    '滚轮': SettingsGroup.bindings,
+    '键盘': SettingsGroup.bindings,
+    '摸鱼': SettingsGroup.slacking,
+    '贴边': SettingsGroup.slacking,
+    '下载': SettingsGroup.download,
+    '导出': SettingsGroup.download,
+    '存储': SettingsGroup.storage,
+    '缓存': SettingsGroup.storage,
+    '清理': SettingsGroup.storage,
+    '目录': SettingsGroup.storage,
+    '备份': SettingsGroup.backup,
+    '恢复': SettingsGroup.backup,
+    'webdav': SettingsGroup.backup,
+    '坚果云': SettingsGroup.backup,
+    '代理': SettingsGroup.proxy,
+    'socks': SettingsGroup.proxy,
+    '连接方式': SettingsGroup.proxy,
+    '用户': SettingsGroup.users,
+    '管理员': SettingsGroup.users,
+    '诊断': SettingsGroup.diagnostics,
+    '日记': SettingsGroup.diagnostics,
+    '崩溃': SettingsGroup.diagnostics,
+  };
 
   @override
   void didChangeDependencies() {
@@ -134,6 +203,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _editor?.dispose();
     _groupsScope.dispose();
     _detailScope.dispose();
+    _search.dispose();
     for (final node in _groupFocus) {
       node.dispose();
     }
@@ -159,6 +229,7 @@ class _SettingsPageState extends State<SettingsPage> {
       SettingsGroup.download =>
         Platform.isAndroid ? '默认画质、同时下载数量、自动导出' : '默认画质、VIP 集、同时下载数量',
       SettingsGroup.storage => '下载目录、清理缓存、删除全部数据',
+      SettingsGroup.backup => '本地备份与恢复、WebDAV 网盘备份',
       SettingsGroup.proxy => '连接方式、代理地址',
       SettingsGroup.users => '当前：${store.profile.name}',
       SettingsGroup.diagnostics => '播放调试日记、备份与恢复',
@@ -200,6 +271,58 @@ class _SettingsPageState extends State<SettingsPage> {
       _opener = null;
     });
   }
+
+  List<SettingsGroup> _searchResults(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    final hits = <SettingsGroup>{};
+    for (final group in SettingsGroup.values) {
+      if (group.label.contains(q) ||
+          _summary(group).toLowerCase().contains(q)) {
+        hits.add(group);
+      }
+    }
+    for (final entry in _searchIndex.entries) {
+      if (entry.key.contains(q)) hits.add(entry.value);
+    }
+    return hits.toList();
+  }
+
+  Widget _searchField({required bool television}) => Padding(
+    padding: EdgeInsets.fromLTRB(
+      television ? televisionInset : 12,
+      television ? 4 : 0,
+      television ? 16 : 12,
+      television ? 8 : 6,
+    ),
+    child: SizedBox(
+      height: 44,
+      child: TextField(
+        controller: _search,
+        onChanged: (value) => setState(() => _query = value),
+        decoration: InputDecoration(
+          hintText: '查找设置项',
+          prefixIcon: const Icon(Icons.search_rounded, size: 20),
+          suffixIcon: _query.isEmpty
+              ? null
+              : IconButton(
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                  onPressed: () {
+                    _search.clear();
+                    setState(() => _query = '');
+                  },
+                ),
+          filled: true,
+          isDense: true,
+          contentPadding: EdgeInsets.zero,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(22),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      ),
+    ),
+  );
 
   FocusNode? _detailTarget({required bool resume}) {
     final last = _detailScope.focusedChild;
@@ -251,23 +374,54 @@ class _SettingsPageState extends State<SettingsPage> {
       appBar: AppBar(title: const Text('设置')),
       body: ListenableBuilder(
         listenable: widget.store,
-        builder: (context, _) => ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          children: [
-            GroupCard(
-              children: [
-                for (final group in SettingsGroup.values)
-                  if (group.visibleFor(television: television))
-                    SettingsTile(
-                      icon: group.icon,
-                      title: group.label,
-                      subtitle: _summary(group),
-                      onTap: () => _openGroup(group),
-                    ),
-              ],
-            ),
-          ],
-        ),
+        builder: (context, _) {
+          final query = _query;
+          final results = _searchResults(query);
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+            children: [
+              _searchField(television: television),
+              if (query.isEmpty)
+                GroupCard(
+                  spacing: 6,
+                  children: [
+                    for (final group in SettingsGroup.values)
+                      if (group.visibleFor(television: television))
+                        SettingsTile(
+                          icon: group.icon,
+                          title: group.label,
+                          subtitle: _summary(group),
+                          onTap: () => _openGroup(group),
+                        ),
+                  ],
+                )
+              else if (results.isEmpty)
+                const Center(
+                  child: Padding(
+                    padding: EdgeInsets.only(top: 48),
+                    child: Text('没有匹配的设置项'),
+                  ),
+                )
+              else
+                GroupCard(
+                  spacing: 6,
+                  children: [
+                    for (final group in results)
+                      SettingsTile(
+                        icon: group.icon,
+                        title: group.label,
+                        subtitle: _summary(group),
+                        onTap: () {
+                          _search.clear();
+                          setState(() => _query = '');
+                          _openGroup(group);
+                        },
+                      ),
+                  ],
+                ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -364,6 +518,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
         ),
+        _searchField(television: television),
         Expanded(
           child: ScrollConfiguration(
             behavior: ScrollConfiguration.of(
@@ -381,22 +536,55 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  List<Widget> _groupItems(bool television) => [
-    for (final group in SettingsGroup.values)
-      if (group.visibleFor(television: television))
-        Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: SettingsGroupItem(
-            key: ValueKey('settings-${group.name}'),
-            label: group.label,
-            selected: group == _group,
-            focusNode: _groupFocus[group.index],
-            autofocus: television && group == _group,
-            onTap: () => _select(group),
-            onFocus: television ? () => _select(group) : null,
+  List<Widget> _groupItems(bool television) {
+    final query = _query;
+    if (query.isNotEmpty) {
+      final results = _searchResults(query);
+      if (results.isEmpty) {
+        return const [
+          Padding(
+            padding: EdgeInsets.only(top: 16),
+            child: Center(child: Text('没有匹配的设置项')),
           ),
-        ),
-  ];
+        ];
+      }
+      return [
+        for (final group in results)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: SettingsGroupItem(
+              key: ValueKey('settings-search-${group.name}'),
+              label: group.label,
+              selected: group == _group,
+              focusNode: _groupFocus[group.index],
+              autofocus: television && group == _group,
+              onTap: () {
+                _search.clear();
+                setState(() => _query = '');
+                _select(group);
+              },
+              onFocus: television ? () => _select(group) : null,
+            ),
+          ),
+      ];
+    }
+    return [
+      for (final group in SettingsGroup.values)
+        if (group.visibleFor(television: television))
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: SettingsGroupItem(
+              key: ValueKey('settings-${group.name}'),
+              label: group.label,
+              selected: group == _group,
+              focusNode: _groupFocus[group.index],
+              autofocus: television && group == _group,
+              onTap: () => _select(group),
+              onFocus: television ? () => _select(group) : null,
+            ),
+          ),
+    ];
+  }
 
   Widget _detail(bool television) {
     final subpage = _subpage;

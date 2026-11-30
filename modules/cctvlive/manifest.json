@@ -1,0 +1,39 @@
+{
+  "id": "cctvlive",
+  "name": "央视直播",
+  "version": "1.0.1",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "央视网 CCTV 全频道直播，含综合、财经、综艺、体育、电影、纪录、新闻等 19 个频道，支持多档清晰度切换。",
+  "capabilities": ["live"],
+  "group": "live",
+  "groupName": "直播",
+  "entryName": "央视直播",
+  "baseUrl": "https://tv.cctv.com",
+  "allowEmptyCatalog": true,
+  "hosts": [
+    "tv.cctv.com",
+    "*.cctv.com",
+    "*.cctvpic.com",
+    "*.cntv.cn",
+    "vdn.live.cntv.cn",
+    "*.wscdns.com",
+    "*.myqcloud.com",
+    "*.myalicdn.com",
+    "*.bdydns.com",
+    "*.kcdnvip.com",
+    "*.myhwcdn.cn"
+  ],
+  "hostSuffixes": [
+    "cctv.com",
+    "cctvpic.com",
+    "cntv.cn",
+    "wscdns.com",
+    "myqcloud.com",
+    "myalicdn.com",
+    "bdydns.com",
+    "kcdnvip.com",
+    "myhwcdn.cn"
+  ]
+}

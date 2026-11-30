@@ -73,6 +73,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   Timer? _clockTimer;
   Timer? _seekTimer;
   Timer? _hintTimer;
+  Timer? _previewTimer;
+  bool _previewBusy = false;
+  Uint8List? _seekPreview;
   String _hint = '';
   bool? _full;
   bool _visible = true;
@@ -149,6 +152,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     _clockTimer?.cancel();
     _seekTimer?.cancel();
     _hintTimer?.cancel();
+    _previewTimer?.cancel();
     _tabs.dispose();
     if (_holding) _session.endBoost();
     if (widget.onFullscreen == null) {
@@ -903,13 +907,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           left: left,
           right: right,
           bottom: bottom,
-          height: 48,
+          height: 52,
           child: Row(
             children: [
-              _playButton(size: 44, iconSize: 30),
+              _playButton(size: 48, iconSize: 30),
               const SizedBox(width: 4),
-              _clock(13),
-              const SizedBox(width: 8),
               _icon(
                 Icons.skip_previous_rounded,
                 '上一集',
@@ -924,6 +926,15 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 session.hasNext ? () => unawaited(session.next()) : null,
                 iconSize: 28,
               ),
+              _icon(
+                session.muted
+                    ? Icons.volume_off_rounded
+                    : Icons.volume_up_rounded,
+                session.muted ? '取消静音' : '静音',
+                session.toggleMute,
+              ),
+              const Spacer(),
+              _clock(13),
               const Spacer(),
               _icon(
                 Icons.playlist_play_rounded,
@@ -931,16 +942,17 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 () => _openPanel(_Panel.episodes),
                 iconSize: 28,
               ),
-              CompositedTransformTarget(
-                link: _links[_Panel.quality]!,
-                child: _textButton(
-                  session.qualityLabel,
-                  '清晰度',
-                  ready && !session.local
-                      ? () => _openPanel(_Panel.quality)
-                      : null,
+              if (session.qualities.isNotEmpty)
+                CompositedTransformTarget(
+                  link: _links[_Panel.quality]!,
+                  child: _textButton(
+                    session.qualityLabel,
+                    '清晰度',
+                    ready && !session.local
+                        ? () => _openPanel(_Panel.quality)
+                        : null,
+                  ),
                 ),
-              ),
               CompositedTransformTarget(
                 link: _links[_Panel.speed]!,
                 child: _textButton(
@@ -1059,8 +1071,87 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       PlaybackProgressBuilder(
         player: _session.player,
         active: _visible || _pinned,
-        builder: (context) => _progressBar(context, thumb: thumb),
+        builder: (context) => Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.topCenter,
+          children: [
+            _progressBar(context, thumb: thumb),
+            if (_dragging)
+              Positioned(bottom: 12, child: _seekBubble()),
+          ],
+        ),
       );
+
+  Widget _seekBubble() {
+    final preview = _seekPreview;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: .55),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (preview != null)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Image.memory(
+                preview,
+                width: 144,
+                height: 81,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+              ),
+            ),
+          if (preview != null) const SizedBox(height: 5),
+          Text(
+            formatClock(
+              Duration(milliseconds: (_seekValue ?? 0).round()),
+            ),
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _startPreview() {
+    _stopPreview();
+    if (!_session.preferences.thumbnailPreview) return;
+    _schedulePreview();
+  }
+
+  void _schedulePreview() {
+    _previewTimer?.cancel();
+    _previewTimer = Timer(const Duration(milliseconds: 300), _capturePreview);
+  }
+
+  Future<void> _capturePreview() async {
+    if (!mounted || _previewBusy || !_dragging) return;
+    _previewBusy = true;
+    try {
+      final bytes = await _session.captureFrame();
+      if (mounted && _dragging && bytes != null) {
+        setState(() => _seekPreview = bytes);
+      }
+    } catch (_) {
+    } finally {
+      _previewBusy = false;
+    }
+  }
+
+  void _stopPreview() {
+    _previewTimer?.cancel();
+    _previewTimer = null;
+    _previewBusy = false;
+    if (mounted && _seekPreview != null) setState(() => _seekPreview = null);
+  }
 
   Widget _progressBar(BuildContext context, {required double thumb}) {
     final session = _session;
@@ -1104,13 +1195,18 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                     _dragging = true;
                     _seekValue = value;
                   });
+                  _startPreview();
                 }
               : null,
           onChanged: seekable
-              ? (value) => setState(() => _seekValue = value)
+              ? (value) {
+                  setState(() => _seekValue = value);
+                  _schedulePreview();
+                }
               : null,
           onChangeEnd: (value) {
             _dragging = false;
+            _stopPreview();
             if (seekable) {
               _seekTarget = value;
               _seekTimer?.cancel();
@@ -1344,7 +1440,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           ),
           _ => _options<int>(
             values: [...session.qualities, 0],
-            selected: session.quality,
+            selected: session.effectiveQuality,
             label: (value) => value == 0 ? '自动' : '${value}P',
             onSelected: (value) => _change(() => session.setQuality(value)),
           ),

@@ -2,12 +2,16 @@
 // 形态：传统 HTML 站（4K动漫模板），四线路镜像
 // 取流：播放页给 videoid（url 字段 URL 编码 + encrypt:1），交给站点自己的网页播放器解出真地址
 // 搜索：站点有「系统安全验证」防护，需先 POST verify_check 拿 PHPSESSID
+// 内置兜底线路（发布页当前 4 条）。发布页换域名时，改这里即可。
 const siteSeeds = [
   "https://cn.agekkkk.com",
   "https://cn.211dm.com",
   "https://www.omofuns.com",
   "https://cn.233dm.com",
 ];
+// 发布页（线路集合就在这个页面里）
+const publishPages = ["https://fb.omoo.tv/", "https://fb.omoo.com/"];
+const lineStateName = "lines";
 const siteName = "OmoFun";
 const stateName = "site";
 const baseCacheAge = 3 * 3600 * 1000;
@@ -143,6 +147,30 @@ function probeBase(base) {
   }
 }
 
+// 线路池：换源面板抓到的优先，退回内置
+function storedLines() {
+  const state = readState(lineStateName);
+  const list = state.list;
+  if (list && typeof list === "object" && list.length >= 0) {
+    const out = [];
+    for (const item of list) {
+      const base = usableBase(String(item)) ? String(item).replace(/\/+$/, "") : "";
+      if (base !== "" && out.indexOf(base) < 0) out.push(base);
+    }
+    if (out.length > 0) return out;
+  }
+  return siteSeeds.slice(0);
+}
+
+function storeLines(lines) {
+  host.exclusive(() => {
+    const state = readState(lineStateName);
+    state.list = lines.slice(0, 20);
+    state.at = Date.now();
+    writeState(lineStateName, state);
+  });
+}
+
 function candidateBases() {
   const state = readState(stateName);
   const failedUntil = state.failedUntil && typeof state.failedUntil === "object" ? state.failedUntil : {};
@@ -155,10 +183,10 @@ function candidateBases() {
   };
   if (typeof state.base === "string") push(state.base);
   for (const base of state.bases || []) push(base);
-  for (const base of siteSeeds) push(base);
+  for (const base of storedLines()) push(base);
   if (order.length === 0) {
     if (typeof state.base === "string") order.push(state.base);
-    for (const base of siteSeeds) if (order.indexOf(base) < 0) order.push(base);
+    for (const base of storedLines()) if (order.indexOf(base) < 0) order.push(base);
   }
   return order;
 }
@@ -434,11 +462,23 @@ function detailOf(sourceId) {
   const introNode = first(tree, (node) => hasClass(node, "detail-content"));
   if (introNode) intro = clean(nodeText(introNode));
 
+  // 线路名：<a href="#playlist1" data-toggle="tab">精品<span>219</span></a>
+  const lineNames = {};
+  for (const tab of collect(tree, (node) => node.tag === "a" &&
+      /^#playlist\d+$/.test(attr(node, "href")))) {
+    const matched = /^#playlist(\d+)$/.exec(attr(tab, "href"));
+    if (!matched) continue;
+    const raw = clean(nodeText(tab));
+    const name = clean(raw.replace(/\d+\s*$/, ""));
+    if (name !== "") lineNames[Number(matched[1])] = name;
+  }
+
   // 分集：链接形如 /anime/<id>/play/<sid>/<nid>.html
   const links = collect(tree, (node) => node.tag === "a" &&
     /\/anime\/[a-f0-9]{16,40}\/play\/\d+\/\d+\.html/.test(attr(node, "href")));
 
-  const chapters = [];
+  // 先按线路归组，再按集号排序，保证同一线路的集连续排列
+  const groups = {};
   const seen = {};
   for (const link of links) {
     const found = /\/anime\/[a-f0-9]{16,40}\/play\/(\d+)\/(\d+)\.html/.exec(attr(link, "href"));
@@ -449,17 +489,32 @@ function detailOf(sourceId) {
     if (seen[key]) continue;
     seen[key] = true;
 
-    // 「立即播放」是详情页的播放按钮，不是集名；分集列表里的名字通常是「1集」这种
+    // 「立即播放」是详情页的播放按钮，不是集名；分集列表里通常是「1集」「第1集」这种
     let name = clean(nodeText(link));
     if (name === "" || name === "立即播放" || name === "播放") name = "第" + nid + "集";
-    chapters.push({
-      id: host.chapterId(sourceId, key),
-      source: host.source,
-      title: name,
-      currentEpisode: nid,
-      pageUrl: absolute(attr(link, "href")),
-      referer: currentSite() + "/",
-    });
+
+    if (!groups[sid]) groups[sid] = [];
+    groups[sid].push({ sid: sid, nid: nid, key: key, name: name, href: attr(link, "href") });
+  }
+
+  const chapters = [];
+  const sids = Object.keys(groups).map(Number).sort((left, right) => left - right);
+  for (const sid of sids) {
+    const lineName = lineNames[sid] || ("线路" + sid);
+    const episodes = groups[sid];
+    episodes.sort((left, right) => left.nid - right.nid);
+    for (const episode of episodes) {
+      chapters.push({
+        id: host.chapterId(sourceId, episode.key),
+        source: host.source,
+        // 线路名必须在 title 开头，且用 " · "（空格+U+00B7+空格）分隔，
+        // App 靠这个分隔符识别分集线路分组 —— 用普通空格不会被识别成多线路
+        title: lineName + " · " + episode.name,
+        currentEpisode: episode.nid,
+        pageUrl: absolute(episode.href),
+        referer: currentSite() + "/",
+      });
+    }
   }
 
   if (chapters.length === 0) throw new Error(siteName + "该作品暂时没有可播放的分集");
@@ -473,7 +528,7 @@ function detailOf(sourceId) {
     intro: intro,
     desc: intro,
     cover: cover,
-    totalEpisode: chapters.length,
+    totalEpisode: sids.length > 0 ? groups[sids[0]].length : chapters.length,
   };
 
   return { drama: drama, chapters: chapters };
@@ -537,16 +592,40 @@ function pkcs7Unpad(data) {
 }
 
 // 请求播放器页，从 playData 里解出真实地址
+// 线路给的值可能是两种东西：
+//   1) 加密过的视频 ID（「精品线路」那种，要交给站点播放器解）
+//   2) 完整直链（其他线路，可能带 %XX 或 JS 的 %uXXXX 编码）
+// 不区分就会把直链当 ID 送去解密，播放器判参数非法，返回空壳。
+function decodeLineUrl(raw) {
+  let text = String(raw || "");
+  if (text === "") return "";
+  // 顺序很重要：先处理 %uXXXX（JS escape）。
+  // 站点会把直链做成混合编码 —— ASCII 用 %XX、中文用 %uXXXX。
+  // 直接 decodeURIComponent 会因 %u 不是合法 URI 转义而整体抛错，
+  // 结果整串都解不出来。
+  text = text.replace(/%u([0-9A-Fa-f]{4})/g, function (match, hex) {
+    return String.fromCharCode(parseInt(hex, 16));
+  });
+  try {
+    text = decodeURIComponent(text);
+  } catch (error) {
+    // 仍有非法转义时保持现状，交给下游判断
+  }
+  return text;
+}
+
 function resolveFromPlayer(base, player, pageHtml, sid, nid) {
-  let videoId = String(player.url || "");
-  if (String(player.encrypt) === "1") {
+  const videoId = decodeLineUrl(player.url);
+  if (videoId === "") return "";
+
+  // 已经是 http(s) 直链：直接播，不经过站点播放器
+  if (/^https?:\/\//i.test(videoId)) {
     try {
-      videoId = decodeURIComponent(videoId);
+      return encodeURI(videoId);
     } catch (error) {
-      // 保持原样
+      return videoId;
     }
   }
-  if (videoId === "") return "";
 
   // dmid 是弹幕用的作品级 ID，页面里比 player 变量更可靠
   let dmid = "";
@@ -717,7 +796,125 @@ function fetchDanmaku(dmid) {
 function danmakuColor(value) {
   const matched = /^#?([0-9a-fA-F]{6})$/.exec(String(value || "").replace(/\s/g, ""));
   if (!matched) return 16777215;
-  return parseInt(matched[1], 16);
+  const rgb = parseInt(matched[1], 16);
+  // 宿主约定 color==0 表示「跟随全局」，黑色弹幕回退成白色避免歧义
+  return rgb === 0 ? 16777215 : rgb;
+}
+
+// ---------- 定制功能：换源 ----------
+// 发布页的线路藏在混淆 JS 里（X() 数组重排），静态正则抓不全。
+// 所以策略是：宽松捞页面里的候选域名 + 合并内置池，一起逐条实测，只留真能出列表的。
+function pickHosts(text) {
+  const found = [];
+  const pattern = /([a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:com|net|tv|cc|xyz|top|icu|lat|vip|cfd))/gi;
+  let matched = pattern.exec(String(text || ""));
+  while (matched !== null) {
+    const host = matched[1].toLowerCase();
+    if (found.indexOf(host) < 0) found.push(host);
+    matched = pattern.exec(String(text || ""));
+  }
+  return found;
+}
+
+function discoverLines() {
+  const candidates = [];
+  for (const page of publishPages) {
+    try {
+      const response = host.fetch({
+        url: page,
+        headers: { "User-Agent": mobileUA, Accept: "text/html" },
+        timeoutMs: 10000,
+        limit: 512 * 1024,
+        followRedirects: true,
+        anyStatus: true,
+      });
+      if (response.status < 200 || response.status >= 400) continue;
+      const body = String(response.body || "");
+      for (const host of pickHosts(body)) {
+        if (/^(fb\.|art\.|low\.|danmu\.|as\.|s6\.)/.test(host)) continue;
+        if (/\.(jpg|png|css|js|ico|webp)$/.test(host)) continue;
+        const line = "https://" + host;
+        if (candidates.indexOf(line) < 0) candidates.push(line);
+      }
+    } catch (error) {
+      // 换下一个发布页
+    }
+  }
+  for (const line of siteSeeds) {
+    if (candidates.indexOf(line) < 0) candidates.push(line);
+  }
+  return candidates;
+}
+
+// 逐条探测；够 need 条就停（面板动作 30 秒上限）
+function probeAll(lines, need, cap) {
+  const want = Number(need) || 2;
+  const limit = Number(cap) || 8;
+  const results = [];
+  let alive = 0;
+  for (const base of lines) {
+    if (alive >= want || results.length >= limit) break;
+    const started = Date.now();
+    const ok = probeBase(base) !== "";
+    results.push({ base: base, ok: ok, ms: ok ? Date.now() - started : -1 });
+    if (ok) alive++;
+  }
+  results.sort((left, right) => {
+    if (left.ms < 0) return 1;
+    if (right.ms < 0) return -1;
+    return left.ms - right.ms;
+  });
+  return results;
+}
+
+function panelRows(state) {
+  const current = readState(stateName).base || "（未确定）";
+  const lines = storedLines();
+  const probe = state && state.probe && state.probe.length >= 0 ? state.probe : [];
+  const note = state && state.note ? String(state.note) : "";
+  const rows = [];
+
+  rows.push({ type: "label", name: "当前线路：" + String(current).replace(/^https?:\/\//, "") });
+  rows.push({ type: "label", name: "线路池：" + lines.length + " 条" });
+  if (note !== "") rows.push({ type: "label", name: note });
+
+  rows.push({ type: "text", key: "publish", name: "发布页地址",
+    value: String((state && state.publish) || publishPages[0]),
+    hint: "站点换域名时改这里" });
+  rows.push({ type: "button", name: "从发布页获取线路并测速", action: "discover" });
+  rows.push({ type: "button", name: "重新测速线路池", action: "speedtest" });
+  rows.push({ type: "button", name: "检查当前线路", action: "check" });
+  rows.push({ type: "label", name: "—— 点任一线路切换 ——" });
+
+  const shown = lines.slice(0, 10);
+  for (let index = 0; index < shown.length; index++) {
+    const base = shown[index];
+    const hit = probe[index];
+    let mark = "";
+    if (hit && hit.base === base) mark = hit.ms >= 0 ? " " + hit.ms + "ms" : " 不通";
+    const isCurrent = base === current;
+    rows.push({
+      type: "button",
+      name: (isCurrent ? "▶ " : "") + base.replace(/^https?:\/\//, "") + mark,
+      action: "pick:" + index,
+    });
+  }
+
+  rows.push({ type: "text", key: "manual", name: "手动填域名", value: "",
+    hint: "如 cn.agekkkk.com，不用带 https://" });
+  rows.push({ type: "button", name: "使用手填域名", action: "manual" });
+  rows.push({ type: "button", name: "恢复内置默认线路", action: "reset" });
+  return rows;
+}
+
+function switchTo(base) {
+  const value = usableBase(String(base)) ? String(base).replace(/\/+$/, "") : "";
+  if (value === "") return { error: { message: "域名格式不对，只填 host 部分" } };
+  if (probeBase(value) === "") {
+    return { error: { message: value.replace(/^https?:\/\//, "") + " 探测不通，未切换" } };
+  }
+  rememberBase(value, storedLines().concat([value]));
+  return { ok: true, base: value };
 }
 
 // ---------- 导出 ----------
@@ -785,47 +982,65 @@ module.exports = {
 
   danmaku(series, video, startMs, durationMs) {
     const sourceId = clean(series);
-    if (sourceId === "") return { episodeId: "", items: [], startMs: startMs, nextMs: 0, total: 0 };
+    const start = Math.max(0, Math.floor(Number(startMs) || 0));
+    const duration = Math.max(0, Math.floor(Number(durationMs) || 0));
+    const empty = {
+      episodeId: clean(video),
+      items: [],
+      startMs: start,
+      nextMs: 0,
+      total: 0,
+    };
+    if (sourceId === "") return empty;
 
     let sid = 1;
     let nid = 1;
-    const matched = /^(\d+)-(\d+)$/.exec(clean(video));
-    if (matched) {
-      sid = Number(matched[1]) || 1;
-      nid = Number(matched[2]) || 1;
+    const parts = /^(\d+)-(\d+)$/.exec(clean(video));
+    if (parts) {
+      sid = Number(parts[1]) || 1;
+      nid = Number(parts[2]) || 1;
     }
 
     const dmid = dmidOf(sourceId, sid, nid);
-    if (dmid === "") return { episodeId: "", items: [], startMs: startMs, nextMs: 0, total: 0 };
+    if (dmid === "") return empty;
+
+    // 宿主按 30 秒窗口分段拉取：一次只给一段，下段起点是 nextMs。
+    // 返回整包会让条数超上限、nextMs 也不合法，整包会被丢弃。
+    const WINDOW = 30000;
+    const MAX_ITEMS = 90;
+    let end = start + WINDOW;
+    if (duration > 0 && end > duration) end = duration;
+    if (end <= start) return empty;
 
     const list = fetchDanmaku(dmid);
-    if (list.length === 0) return { episodeId: dmid, items: [], startMs: startMs, nextMs: 0, total: 0 };
-
-    // 站点弹幕是作品级整包，这里按集把时间偏移摊开：
-    // 单集作品直接用原始时间；多集作品按集号偏移，避免所有集共用同一批弹幕
     const items = [];
     let index = 0;
     for (const row of list) {
       if (!row || typeof row !== "object") continue;
       const text = clean(row.text);
       if (text === "") continue;
+      let timeMs = Math.round((Number(row.time) || 0) * 1000);
+      if (timeMs < 0) timeMs = 0;
+      if (timeMs < start || timeMs >= end) continue;
       index++;
       items.push({
         id: String(index),
         text: text,
-        timeMs: Math.round((Number(row.time) || 0) * 1000),
+        timeMs: timeMs,
         color: danmakuColor(row.color),
+        size: Number(row.size) || 25,
         mode: Number(row.mode) || 0,
       });
-      if (items.length >= 6000) break;
+      if (items.length >= MAX_ITEMS) break;
     }
 
-    void durationMs;
     return {
-      episodeId: dmid + "-" + nid,
+      // 宿主拿 danmakuIds 的 video 当 danmakuId，两端必须一致，
+      // 否则整包被判「时间范围无效」直接丢弃。
+      episodeId: clean(video),
       items: items,
-      startMs: startMs,
-      nextMs: 0,
+      startMs: start,
+      nextMs: end,
       total: items.length,
     };
   },
@@ -862,5 +1077,98 @@ module.exports = {
         userAgent: mobileUA,
       },
     };
+  },
+
+  // ---------- 换源面板 ----------
+  customActionUi(state) {
+    return { rows: panelRows(state || {}) };
+  },
+
+  customAction(action, state, form) {
+    const current = state && typeof state === "object" ? state : {};
+    const data = form && typeof form === "object" ? form : {};
+    const name = String(action || "");
+
+    if (name === "discover") {
+      const publish = clean(data.publish) || publishPages[0];
+      const found = discoverLines();
+      if (found.length === 0) {
+        return { error: { message: "发布页没取到候选，且内置池为空" } };
+      }
+      const probed = probeAll(found, 2, 8);
+      const alive = probed.filter((one) => one.ok);
+      if (alive.length === 0) {
+        return { error: { message: "取了 " + found.length + " 个候选，全部探测不通" } };
+      }
+      storeLines(found);
+      rememberBase(alive[0].base, found);
+      const next = {
+        publish: publish,
+        probe: probed,
+        note: "候选 " + found.length + " 个，测了 " + probed.length + " 个，可用 " + alive.length + " 个",
+      };
+      return { state: next, ui: { rows: panelRows(next) } };
+    }
+
+    if (name === "speedtest") {
+      const lines = storedLines();
+      const probed = probeAll(lines, 2, 8);
+      const alive = probed.filter((one) => one.ok);
+      if (alive.length === 0) return { error: { message: "线路池全部不通，试试从发布页获取" } };
+      rememberBase(alive[0].base, lines);
+      const next = { publish: current.publish, probe: probed,
+        note: "测速完成，最快 " + alive[0].ms + "ms" };
+      return { state: next, ui: { rows: panelRows(next) } };
+    }
+
+    if (name === "check") {
+      const base = readState(stateName).base || currentSite();
+      const started = Date.now();
+      const ok = probeBase(base) !== "";
+      const ms = Date.now() - started;
+      if (!ok) return { error: { message: String(base).replace(/^https?:\/\//, "") + " 当前不通，建议测速换线" } };
+      const next = { publish: current.publish, probe: current.probe, note: "线路正常 · " + ms + "ms" };
+      return { state: next, ui: { rows: panelRows(next) } };
+    }
+
+    if (name.indexOf("pick:") === 0) {
+      const index = Number(name.slice(5));
+      const lines = storedLines();
+      if (!(index >= 0) || index >= lines.length) return { error: { message: "线路序号超出范围" } };
+      const result = switchTo(lines[index]);
+      if (result.error) return result;
+      const next = { publish: current.publish, probe: current.probe,
+        note: "已切到 " + result.base.replace(/^https?:\/\//, "") };
+      return { state: next, ui: { rows: panelRows(next) } };
+    }
+
+    if (name === "manual") {
+      let value = clean(data.manual);
+      if (value === "") return { error: { message: "先填一个域名" } };
+      if (!/^https?:\/\//i.test(value)) value = "https://" + value;
+      const result = switchTo(value);
+      if (result.error) return result;
+      const lines = storedLines();
+      if (lines.indexOf(result.base) < 0) storeLines([result.base].concat(lines));
+      const next = { publish: current.publish, probe: current.probe,
+        note: "已用手填域名 " + result.base.replace(/^https?:\/\//, "") };
+      return { state: next, ui: { rows: panelRows(next) } };
+    }
+
+    if (name === "reset") {
+      storeLines(siteSeeds.slice(0));
+      host.exclusive(() => {
+        const state2 = readState(stateName);
+        state2.base = siteSeeds[0];
+        state2.baseAt = Date.now();
+        state2.bases = siteSeeds.slice(0, 10);
+        state2.failedUntil = {};
+        writeState(stateName, state2);
+      });
+      const next = { publish: current.publish, probe: [], note: "已恢复 " + siteSeeds.length + " 条内置线路" };
+      return { state: next, ui: { rows: panelRows(next) } };
+    }
+
+    return { state: current, ui: { rows: panelRows(current) } };
   },
 };

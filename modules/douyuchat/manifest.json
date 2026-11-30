@@ -1,0 +1,20 @@
+{
+  "id": "douyuchat",
+  "name": "斗鱼弹幕",
+  "version": "1.0.0",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "公开直播间实时弹幕。此模块仅提供聊天。",
+  "capabilities": [
+    "live"
+  ],
+  "group": "live",
+  "groupName": "直播",
+  "entryName": "斗鱼弹幕",
+  "baseUrl": "https://www.douyu.com",
+  "allowEmptyCatalog": true,
+  "hosts": [
+    "www.douyu.com"
+  ]
+}

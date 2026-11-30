@@ -3,6 +3,10 @@ import 'package:flutter/material.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../app_scope.dart';
+import '../modules/module_editor.dart';
+import '../modules/module_debug.dart';
+import '../settings/sorani_account_view.dart';
+import '../settings/settings_rows.dart';
 import 'custom_action_sheet.dart';
 import '../shell/app_shell.dart';
 import '../widgets/choice_panel.dart';
@@ -79,12 +83,19 @@ class _SourcePickerState extends State<SourcePicker> {
     return backend.length > 8 ? backend.substring(0, 8) : backend;
   }
 
+  List<SourceSite> get _manageableSources =>
+      _store.profile.admin && !_store.locked
+      ? _store.permittedSources
+            .where((site) => SourceSite.isAvailable(site.id))
+            .toList()
+      : _store.sources;
+
   List<_Group> _groups() {
     var total = 0;
     var ungrouped = 0;
     final counts = <String, int>{};
     final order = <String>[];
-    for (final site in _store.sources) {
+    for (final site in _manageableSources) {
       total++;
       final name = _groupOf(site);
       if (name.isEmpty) {
@@ -113,7 +124,7 @@ class _SourcePickerState extends State<SourcePicker> {
   List<SourceSite> _visible() {
     final query = _query.text.trim().toLowerCase();
     return [
-      for (final site in _store.sources)
+      for (final site in _manageableSources)
         if (_bucket.isEmpty ||
             (_bucket == _ungroupedKey
                 ? _groupOf(site).isEmpty
@@ -268,7 +279,6 @@ class _SourcePickerState extends State<SourcePicker> {
                             onSelected: (_) => _selectBucket(group.key),
                           ),
                         ),
-
                   ],
                 ),
               ),
@@ -301,7 +311,10 @@ class _SourcePickerState extends State<SourcePicker> {
                             site: site,
                             selected: site.id == current,
                             networkMode: _store.sourceNetworkMode(site.id),
-                            onTap: () => _choose(site.id),
+                            enabled: _store.sourceEnabled(site.id),
+                            onTap: () => _store.sourceEnabled(site.id)
+                                ? _choose(site.id)
+                                : _pickNetworkMode(site),
                             onPickNetwork: () => _pickNetworkMode(site),
                           );
                         },
@@ -314,12 +327,19 @@ class _SourcePickerState extends State<SourcePicker> {
     );
   }
 
-  /// 长按站源：网络策略 / 站点分组 / 模块自带的定制功能。
+  /// 长按站源打开站源控制面板。
   Future<void> _pickNetworkMode(SourceSite site) async {
+    final admin = _store.profile.admin && !_store.locked;
+    final enabled = _store.sourceEnabled(site.id);
     final action = await showChoicePanel<String>(
       context: context,
       title: site.name,
       options: [
+        if (admin && site.account) const ChoiceOption('login', '登录／账号'),
+        if (admin) ChoiceOption('toggle', enabled ? '禁用' : '启用'),
+        if (admin) const ChoiceOption('debug', '调试'),
+        if (admin) const ChoiceOption('remove', '卸载'),
+        if (admin) const ChoiceOption('edit', '编辑'),
         const ChoiceOption('network', '网络策略'),
         const ChoiceOption('group', '站点分组'),
         // 模块 manifest 里声明了 customAction 才出现这一项
@@ -329,7 +349,49 @@ class _SourcePickerState extends State<SourcePicker> {
       selected: null,
       grid: ChoiceGrid.sources,
     );
-    if (action == null || !mounted) return;
+    if (action == null || !mounted || _store.locked) return;
+    if (admin && !_store.profile.admin) return;
+    if (action == 'login' && admin) {
+      if (site.id == 'sorani') {
+        await showDialog<void>(
+          context: context,
+          builder: (_) => AlertDialog(
+            title: Text('${site.name} · 账号'),
+            content: const SoraniAccountButton(admin: true),
+          ),
+        );
+      } else {
+        await CustomActionSheet.show(
+          context,
+          source: site.id,
+          title: '${site.name} · 登录／账号',
+          account: true,
+        );
+      }
+      return;
+    }
+    if (action == 'toggle' && admin) {
+      final repository = AppScope.of(context).repository;
+      await saveSetting(context, () async {
+        await _store.setSourceEnabled(site.id, !enabled);
+        if (enabled && repository.supportsDownloads) {
+          await repository.controlDownloads('pauseSource', id: site.id);
+        }
+      });
+      if (mounted) setState(() {});
+      return;
+    }
+    if (action == 'debug' && admin) {
+      return openPage<void>(
+        context,
+        (_) => Scaffold(
+          appBar: AppBar(title: const Text('模块调试')),
+          body: ModuleDebugPage(moduleId: site.id),
+        ),
+      );
+    }
+    if (action == 'remove' && admin) return _uninstall(site);
+    if (action == 'edit' && admin) return _openEditor(site);
     if (action == 'network') return _editNetwork(site);
     if (action == 'group') return _editGroup(site);
     if (action == 'custom') {
@@ -340,6 +402,43 @@ class _SourcePickerState extends State<SourcePicker> {
       );
     }
   }
+
+  Future<void> _uninstall(SourceSite site) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('卸载 ${site.name}？'),
+        content: const Text('追剧、观看记录和已下载视频会保留，正在下载的任务会暂停。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('卸载'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true ||
+        !mounted ||
+        !_store.profile.admin ||
+        _store.locked) {
+      return;
+    }
+    final repository = AppScope.of(context).repository;
+    await saveSetting(context, () async {
+      if (repository.supportsDownloads) {
+        await repository.controlDownloads('pauseSource', id: site.id);
+      }
+      await repository.uninstallModule(site.id);
+    });
+    if (mounted) setState(() {});
+  }
+
+  void _openEditor(SourceSite site) =>
+      openPage<void>(context, (_) => ModuleEditorPage(moduleId: site.id));
 
   Future<void> _editNetwork(SourceSite site) async {
     final current = _store.sourceNetworkMode(site.id);
@@ -413,6 +512,7 @@ class _SourceChip extends StatelessWidget {
     required this.site,
     required this.selected,
     required this.networkMode,
+    required this.enabled,
     required this.onTap,
     required this.onPickNetwork,
   });
@@ -420,6 +520,7 @@ class _SourceChip extends StatelessWidget {
   final SourceSite site;
   final bool selected;
   final String networkMode;
+  final bool enabled;
   final VoidCallback onTap;
   final VoidCallback onPickNetwork;
 
@@ -455,7 +556,7 @@ class _SourceChip extends StatelessWidget {
           children: [
             Flexible(
               child: Text(
-                site.name,
+                enabled ? site.name : '${site.name} · 已禁用',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
@@ -586,8 +687,7 @@ class _GroupEditorState extends State<_GroupEditor> {
             counterText: '',
             border: OutlineInputBorder(),
           ),
-          onSubmitted: (value) =>
-              Navigator.of(dialogContext).pop(value.trim()),
+          onSubmitted: (value) => Navigator.of(dialogContext).pop(value.trim()),
         ),
         actions: [
           TextButton(

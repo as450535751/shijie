@@ -8,7 +8,7 @@ import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/slider_tile.dart';
 
-const _colorLabels = ['白色', '黄色', '青色', '粉色', '绿色'];
+const _colorLabels = ['默认', '白色', '黄色', '青色', '粉色', '绿色'];
 
 class DanmakuSettings extends StatelessWidget {
   const DanmakuSettings({
@@ -170,7 +170,9 @@ class DanmakuSettings extends StatelessWidget {
             children: [
               for (final (index, color) in danmakuColors.indexed)
                 ChoiceChip(
-                  avatar: CircleAvatar(backgroundColor: Color(color)),
+                  avatar: color == defaultDanmakuColor
+                      ? const Icon(Icons.palette_outlined, size: 18)
+                      : CircleAvatar(backgroundColor: Color(color)),
                   label: Text(_colorLabels[index]),
                   selected: preferences.danmakuColor == color,
                   showCheckmark: false,

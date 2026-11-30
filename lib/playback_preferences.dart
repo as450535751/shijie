@@ -5,25 +5,19 @@ import 'catalog_sort.dart';
 import 'desktop_player_bindings.dart';
 
 const playbackSpeeds = [.5, .75, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0];
-const boostSpeeds = [1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0];
+const boostSpeeds = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0];
 
 /// 双击快进/快退的可选秒数。
-const seekStepOptions = [5, 10, 15, 20, 30, 60];
+const seekStepOptions = [3, 5, 10, 15, 20, 30, 60, 120];
 
 /// 横向滑动一整屏快进/快退的跨度（毫秒），档位从慢到快。
-const swipeSeekSpans = [
-  120000,
-  180000,
-  240000,
-  360000,
-  480000,
-  600000,
-  720000,
-];
+const swipeSeekSpans = [120000, 180000, 240000, 360000, 480000, 600000, 720000];
 const defaultSwipeSeekSpan = 240000;
 
 String swipeSeekSpanLabel(int ms) => '${ms ~/ 1000} 秒/屏';
+const defaultDanmakuColor = 0;
 const danmakuColors = [
+  defaultDanmakuColor,
   0xFFFFFFFF,
   0xFFFFE066,
   0xFF66E0FF,
@@ -31,13 +25,7 @@ const danmakuColors = [
   0xFF8CF08C,
 ];
 
-enum TelevisionDecoder {
-  optimized,
-  hardware,
-  software,
-  hardwareSwapUv,
-  hardwareDirect,
-}
+enum TelevisionDecoder { optimized, hardware, software, hardwareDirect }
 
 enum DanmakuCoverage {
   quarter(.25, '顶部四分之一'),
@@ -112,6 +100,37 @@ const danmakuSpeedMax = 2.0;
 const danmakuWordLength = 40;
 const danmakuWordLimit = 60;
 
+const equalizerBands = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+
+String equalizerBandLabel(int index) => switch (equalizerBands[index]) {
+  1000 => '1K',
+  2000 => '2K',
+  4000 => '4K',
+  8000 => '8K',
+  16000 => '16K',
+  final hz => '$hz',
+};
+
+const equalizerGainMin = -12.0;
+const equalizerGainMax = 12.0;
+
+enum EqualizerPreset {
+  flat('平直', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+  rock('摇滚', [5, 3, -1, -2, 1, 3, 4, 5, 5, 5]),
+  pop('流行', [-1, 2, 4, 5, 3, 0, -1, -1, 1, 2]),
+  vocal('人声', [-2, -3, -1, 3, 5, 5, 3, 0, -1, -2]),
+  jazz('爵士', [3, 2, 1, 2, -1, -1, 0, 1, 2, 3]),
+  classical('古典', [4, 3, 2, 1, -1, -1, 0, 2, 3, 4]),
+  bass('低音', [6, 5, 4, 2, 0, -1, -2, -2, -1, 0]),
+  treble('高音', [-3, -2, -1, 0, 1, 2, 4, 6, 7, 8]),
+  custom('自定义', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+  const EqualizerPreset(this.label, this.gains);
+
+  final String label;
+  final List<double> gains;
+}
+
 class PlaybackPreferences {
   const PlaybackPreferences({
     this.speed = 1,
@@ -121,7 +140,7 @@ class PlaybackPreferences {
     this.autoSwitchRoute = true,
     this.danmaku = true,
     this.danmakuScale = 1,
-    this.danmakuColor = 0xFFFFFFFF,
+    this.danmakuColor = defaultDanmakuColor,
     this.danmakuOpacity = 1,
     this.danmakuBold = true,
     this.danmakuStroke = 0,
@@ -149,8 +168,15 @@ class PlaybackPreferences {
     this.directPlay = false,
     this.autoPictureInPicture = false,
     this.backgroundPlayback = false,
+    this.cacheSeconds = 300,
     this.videoFit = VideoFit.auto,
     this.desktopBindings = const DesktopPlayerBindings(),
+    this.abLoop = false,
+    this.thumbnailPreview = true,
+    this.downloadWhilePlaying = false,
+    this.equalizerPreset = EqualizerPreset.flat,
+    this.equalizerGains = const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    this.screenshotDirectory,
   });
 
   final double speed;
@@ -202,8 +228,15 @@ class PlaybackPreferences {
   final bool directPlay;
   final bool autoPictureInPicture;
   final bool backgroundPlayback;
+  final int cacheSeconds;
   final VideoFit videoFit;
   final DesktopPlayerBindings desktopBindings;
+  final bool abLoop;
+  final bool thumbnailPreview;
+  final bool downloadWhilePlaying;
+  final EqualizerPreset equalizerPreset;
+  final List<double> equalizerGains;
+  final String? screenshotDirectory;
 
   bool preopens({required bool television}) => preopen ?? !television;
 
@@ -243,8 +276,15 @@ class PlaybackPreferences {
     bool? directPlay,
     bool? autoPictureInPicture,
     bool? backgroundPlayback,
+    int? cacheSeconds,
     VideoFit? videoFit,
     DesktopPlayerBindings? desktopBindings,
+    bool? abLoop,
+    bool? thumbnailPreview,
+    bool? downloadWhilePlaying,
+    EqualizerPreset? equalizerPreset,
+    List<double>? equalizerGains,
+    String? screenshotDirectory,
   }) => PlaybackPreferences(
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
@@ -269,8 +309,7 @@ class PlaybackPreferences {
     seekStep: seekStep ?? this.seekStep,
     swipeSeekSpan: swipeSeekSpan ?? this.swipeSeekSpan,
     swipeSeekHaptic: swipeSeekHaptic ?? this.swipeSeekHaptic,
-    autoLandscapeForWide:
-        autoLandscapeForWide ?? this.autoLandscapeForWide,
+    autoLandscapeForWide: autoLandscapeForWide ?? this.autoLandscapeForWide,
     swipeLevels: swipeLevels ?? this.swipeLevels,
     swipeEpisodes: swipeEpisodes ?? this.swipeEpisodes,
     progressLine: progressLine ?? this.progressLine,
@@ -282,8 +321,15 @@ class PlaybackPreferences {
     directPlay: directPlay ?? this.directPlay,
     autoPictureInPicture: autoPictureInPicture ?? this.autoPictureInPicture,
     backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
+    cacheSeconds: cacheSeconds ?? this.cacheSeconds,
     videoFit: videoFit ?? this.videoFit,
     desktopBindings: desktopBindings ?? this.desktopBindings,
+    abLoop: abLoop ?? this.abLoop,
+    thumbnailPreview: thumbnailPreview ?? this.thumbnailPreview,
+    downloadWhilePlaying: downloadWhilePlaying ?? this.downloadWhilePlaying,
+    equalizerPreset: equalizerPreset ?? this.equalizerPreset,
+    equalizerGains: equalizerGains ?? this.equalizerGains,
+    screenshotDirectory: screenshotDirectory ?? this.screenshotDirectory,
   );
 
   Map<String, dynamic> toJson() => {
@@ -322,8 +368,15 @@ class PlaybackPreferences {
     'directPlay': directPlay,
     'autoPictureInPicture': autoPictureInPicture,
     'backgroundPlayback': backgroundPlayback,
+    'cacheSeconds': cacheSeconds,
     'videoFit': videoFit.name,
     if (!desktopBindings.isDefault) 'desktopBindings': desktopBindings.toJson(),
+    'abLoop': abLoop,
+    'thumbnailPreview': thumbnailPreview,
+    'downloadWhilePlaying': downloadWhilePlaying,
+    'equalizerPreset': equalizerPreset.name,
+    'equalizerGains': equalizerGains,
+    if (screenshotDirectory != null) 'screenshotDirectory': screenshotDirectory,
   };
 
   factory PlaybackPreferences.fromJson(Map<String, dynamic> value) {
@@ -334,7 +387,7 @@ class PlaybackPreferences {
     final danmaku = value['danmaku'] as bool? ?? true;
     final preload = value['preload'] as bool? ?? true;
     final danmakuScale = (value['danmakuScale'] as num? ?? 1).toDouble();
-    final danmakuColor = value['danmakuColor'] as int? ?? 0xFFFFFFFF;
+    final danmakuColor = value['danmakuColor'] as int? ?? defaultDanmakuColor;
     if (!playbackSpeeds.contains(speed) || quality < 0 || quality > 4320) {
       throw const FormatException('播放偏好无效');
     }
@@ -347,7 +400,7 @@ class PlaybackPreferences {
       danmakuScale: danmakuScale.clamp(danmakuScaleMin, danmakuScaleMax),
       danmakuColor: danmakuColors.contains(danmakuColor)
           ? danmakuColor
-          : 0xFFFFFFFF,
+          : defaultDanmakuColor,
       danmakuOpacity: (value['danmakuOpacity'] as num? ?? 1).toDouble().clamp(
         0.1,
         1.0,
@@ -373,20 +426,21 @@ class PlaybackPreferences {
           DanmakuMerge.ten,
       danmakuWords: normalizeDanmakuWords(value['danmakuWords']),
       preload: preload,
-      televisionDecoder:
-          TelevisionDecoder.values.asNameMap()[value['televisionDecoder']] ??
-          TelevisionDecoder.optimized,
+      televisionDecoder: value['televisionDecoder'] == 'hardwareSwapUv'
+          ? TelevisionDecoder.hardware
+          : TelevisionDecoder.values.asNameMap()[value['televisionDecoder']] ??
+                TelevisionDecoder.optimized,
       preopen: value['preopen'] as bool?,
       doubleTapSeek: value['doubleTapSeek'] as bool? ?? true,
       seekStep: seekStepOptions.contains((value['seekStep'] as num?)?.toInt())
           ? (value['seekStep'] as num).toInt()
           : 10,
-      swipeSeekSpan: swipeSeekSpans.contains((value['swipeSeekSpan'] as num?)?.toInt())
+      swipeSeekSpan:
+          swipeSeekSpans.contains((value['swipeSeekSpan'] as num?)?.toInt())
           ? (value['swipeSeekSpan'] as num).toInt()
           : defaultSwipeSeekSpan,
       swipeSeekHaptic: value['swipeSeekHaptic'] as bool? ?? true,
-      autoLandscapeForWide:
-          value['autoLandscapeForWide'] as bool? ?? false,
+      autoLandscapeForWide: value['autoLandscapeForWide'] as bool? ?? false,
       swipeLevels: value['swipeLevels'] as bool? ?? true,
       swipeEpisodes: value['swipeEpisodes'] as bool? ?? false,
       progressLine: value['progressLine'] as bool? ?? true,
@@ -398,8 +452,20 @@ class PlaybackPreferences {
       directPlay: value['directPlay'] as bool? ?? false,
       autoPictureInPicture: value['autoPictureInPicture'] as bool? ?? false,
       backgroundPlayback: value['backgroundPlayback'] as bool? ?? false,
+      cacheSeconds: ((value['cacheSeconds'] as num?)?.toInt() ?? 300).clamp(
+        60,
+        1800,
+      ),
       videoFit: VideoFit.values.asNameMap()[value['videoFit']] ?? VideoFit.auto,
       desktopBindings: DesktopPlayerBindings.fromJson(value['desktopBindings']),
+      abLoop: value['abLoop'] as bool? ?? false,
+      thumbnailPreview: value['thumbnailPreview'] as bool? ?? true,
+      downloadWhilePlaying: value['downloadWhilePlaying'] as bool? ?? false,
+      equalizerPreset:
+          EqualizerPreset.values.asNameMap()[value['equalizerPreset']] ??
+          EqualizerPreset.flat,
+      equalizerGains: normalizeEqualizerGains(value['equalizerGains']),
+      screenshotDirectory: value['screenshotDirectory'] as String?,
     );
   }
 }
@@ -418,4 +484,20 @@ List<String> normalizeDanmakuWords(Object? value) {
     if (words.length >= danmakuWordLimit) break;
   }
   return List.unmodifiable(words);
+}
+
+List<double> normalizeEqualizerGains(Object? value) {
+  if (value is! List) return const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  final gains = <double>[];
+  for (final entry in value) {
+    if (entry is! num) continue;
+    gains.add(
+      entry.toDouble().clamp(equalizerGainMin, equalizerGainMax).toDouble(),
+    );
+    if (gains.length == equalizerBands.length) break;
+  }
+  while (gains.length < equalizerBands.length) {
+    gains.add(0);
+  }
+  return List.unmodifiable(gains);
 }

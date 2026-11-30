@@ -195,12 +195,16 @@ func (engine *nativeEngine) updateManagedModule(
 		engine.recordManagedModuleUpdate("error", id, err.Error())
 		return "", false
 	}
-	manifest, code, err := modulePackageFiles(raw)
+	packages, err := modulePackageFiles(raw)
 	if err != nil {
 		engine.recordManagedModuleUpdate("error", id, err.Error())
 		return "", false
 	}
-	module, err := parseModule(manifest, code)
+	if len(packages) != 1 {
+		engine.recordManagedModuleUpdate("error", id, "云更新包只能包含一个模块")
+		return "", false
+	}
+	module, err := parseModule(packages[0].manifest, packages[0].code)
 	if err != nil {
 		engine.recordManagedModuleUpdate("error", id, err.Error())
 		return "", false
@@ -227,7 +231,7 @@ func (engine *nativeEngine) updateManagedModule(
 		engine.recordManagedModuleUpdate("error", id, err.Error())
 		return "", false
 	}
-	if err := d.writeModuleLocked(id, manifest, code); err != nil {
+	if err := d.writeModuleLocked(id, packages[0].manifest, packages[0].code); err != nil {
 		engine.recordManagedModuleUpdate("error", id, err.Error())
 		return "", false
 	}

@@ -15,6 +15,7 @@ import '../../resource_settings.dart';
 import '../../resource_settings_editor.dart';
 import '../../window_on_top.dart';
 import '../app_scope.dart';
+import '../modules/module_debug.dart';
 import '../player/danmaku_settings.dart';
 import '../users/users_view.dart';
 import '../widgets/focus_ring.dart';
@@ -24,10 +25,12 @@ import '../widgets/group_card.dart';
 import 'appearance_settings.dart';
 import 'backup_actions.dart';
 import 'boss_key_tile.dart';
+import 'crash_view.dart';
 import 'diary_view.dart';
 import 'settings_rows.dart';
 import 'player_bindings_settings.dart';
 import 'storage_view.dart';
+import 'webdav_view.dart';
 
 enum SettingsGroup {
   appearance('外观', Icons.palette_outlined),
@@ -37,6 +40,7 @@ enum SettingsGroup {
   slacking('摸鱼', Icons.set_meal_outlined),
   download('下载', Icons.download_rounded),
   storage('存储', Icons.folder_outlined),
+  backup('备份', Icons.backup_outlined),
   proxy('代理', Icons.language_rounded),
   users('用户', Icons.manage_accounts_outlined),
   diagnostics('诊断', Icons.receipt_long_outlined);
@@ -67,9 +71,9 @@ const _decoders = {
 const _iosDecoders = {..._decoders, TelevisionDecoder.hardwareDirect: '硬解（直通）'};
 const _androidDecoders = {
   ..._decoders,
-  TelevisionDecoder.hardwareSwapUv: '硬解（修正偏蓝）',
   TelevisionDecoder.hardwareDirect: '硬解（直通）',
 };
+
 class SettingsSection extends StatelessWidget {
   const SettingsSection({
     super.key,
@@ -101,6 +105,7 @@ class SettingsSection extends StatelessWidget {
               SettingsGroup.slacking => _slacking(context),
               SettingsGroup.download => _download(context),
               SettingsGroup.storage => _storage(),
+              SettingsGroup.backup => _backup(context),
               SettingsGroup.proxy => _proxy(context),
               SettingsGroup.users => [UsersView(store: store, open: open)],
               SettingsGroup.diagnostics => _diagnostics(),
@@ -191,6 +196,39 @@ class SettingsSection extends StatelessWidget {
       ),
       SettingsCard(
         children: [
+          SwitchTile(
+            title: '进度条缩略图',
+            subtitle: '拖动进度条时在气泡中显示当前画面预览',
+            value: preferences.thumbnailPreview,
+            onChanged: (value) =>
+                savePreferences(preferences.copyWith(thumbnailPreview: value)),
+          ),
+          SwitchTile(
+            title: '边下边播',
+            subtitle: '播放时后台下载整集，退出时可按需保留到已下载',
+            value: preferences.downloadWhilePlaying,
+            onChanged: (value) => savePreferences(
+              preferences.copyWith(downloadWhilePlaying: value),
+            ),
+          ),
+          ValueTile<EqualizerPreset>(
+            title: '均衡器预设',
+            subtitle: '纯音频播放页生效',
+            options: {
+              for (final preset in EqualizerPreset.values) preset: preset.label,
+            },
+            value: preferences.equalizerPreset,
+            onChanged: (preset) => savePreferences(
+              preferences.copyWith(
+                equalizerPreset: preset,
+                equalizerGains: preset.gains,
+              ),
+            ),
+          ),
+        ],
+      ),
+      SettingsCard(
+        children: [
           ValueTile<TelevisionDecoder>(
             title: '解码方式',
             subtitle: Platform.isIOS
@@ -207,6 +245,23 @@ class SettingsSection extends StatelessWidget {
             ),
           ),
           if (Platform.isAndroid) const _RenderingTile(),
+          ValueTile<int>(
+            title: '预缓存时长',
+            subtitle: '按播放时长提前缓存视频，网络波动时更扛抖',
+            options: const {
+              60: '1 分钟',
+              120: '2 分钟',
+              180: '3 分钟',
+              300: '5 分钟',
+              600: '10 分钟',
+              900: '15 分钟',
+              1200: '20 分钟',
+              1800: '30 分钟',
+            },
+            value: preferences.cacheSeconds,
+            onChanged: (seconds) =>
+                savePreferences(preferences.copyWith(cacheSeconds: seconds)),
+          ),
           SwitchTile(
             title: '预开下一集',
             subtitle: '提前打开下一集的播放器，切集无需等待',
@@ -225,9 +280,8 @@ class SettingsSection extends StatelessWidget {
             title: '播放失败自动换线路',
             subtitle: '这条线路播不出来时，自动换到下一条线路的同集重试',
             value: preferences.autoSwitchRoute,
-            onChanged: (value) => savePreferences(
-              preferences.copyWith(autoSwitchRoute: value),
-            ),
+            onChanged: (value) =>
+                savePreferences(preferences.copyWith(autoSwitchRoute: value)),
           ),
           if (!television)
             SwitchTile(
@@ -245,20 +299,20 @@ class SettingsSection extends StatelessWidget {
                 ),
               ),
             ),
-            SwitchTile(
-              title: '横屏视频也使用竖屏样式',
-              subtitle: preferences.autoLandscapeForWide
-                  ? '需先关闭上方的「横屏视频默认横屏播放」'
-                  : Platform.isAndroid || Platform.isIOS
-                  ? '竖屏观看横屏视频时画面居中，上下滑动切集，点选集右边的按钮进入全屏'
-                  : '窗口竖长时横屏视频画面居中，滚轮切集，点选集右边的按钮进入全屏',
-              value: preferences.portraitStyleForWide,
-              onChanged: preferences.autoLandscapeForWide
-                  ? null
-                  : (value) => savePreferences(
-                      preferences.copyWith(portraitStyleForWide: value),
-                    ),
-            ),
+          SwitchTile(
+            title: '横屏视频也使用竖屏样式',
+            subtitle: preferences.autoLandscapeForWide
+                ? '需先关闭上方的「横屏视频默认横屏播放」'
+                : Platform.isAndroid || Platform.isIOS
+                ? '竖屏观看横屏视频时画面居中，上下滑动切集，点选集右边的按钮进入全屏'
+                : '窗口竖长时横屏视频画面居中，滚轮切集，点选集右边的按钮进入全屏',
+            value: preferences.portraitStyleForWide,
+            onChanged: preferences.autoLandscapeForWide
+                ? null
+                : (value) => savePreferences(
+                    preferences.copyWith(portraitStyleForWide: value),
+                  ),
+          ),
           if (!television)
             SwitchTile(
               title: '点开剧集直接播放',
@@ -282,23 +336,20 @@ class SettingsSection extends StatelessWidget {
             if (preferences.doubleTapSeek)
               _SeekStepTile(
                 value: preferences.seekStep,
-                onSelected: (step) => savePreferences(
-                  preferences.copyWith(seekStep: step),
-                ),
+                onSelected: (step) =>
+                    savePreferences(preferences.copyWith(seekStep: step)),
               ),
             _SwipeSeekSpanTile(
               value: preferences.swipeSeekSpan,
-              onSelected: (span) => savePreferences(
-                preferences.copyWith(swipeSeekSpan: span),
-              ),
+              onSelected: (span) =>
+                  savePreferences(preferences.copyWith(swipeSeekSpan: span)),
             ),
             SwitchTile(
               title: '滑动快进震动',
               subtitle: '横向拖动快进时按刻度轻震，越滑越快越密',
               value: preferences.swipeSeekHaptic,
-              onChanged: (value) => savePreferences(
-                preferences.copyWith(swipeSeekHaptic: value),
-              ),
+              onChanged: (value) =>
+                  savePreferences(preferences.copyWith(swipeSeekHaptic: value)),
             ),
             SwitchTile(
               title: '滑动调节亮度/音量',
@@ -684,6 +735,20 @@ class SettingsSection extends StatelessWidget {
     );
   }
 
+  List<Widget> _backup(BuildContext context) => [
+    SettingsCard(
+      children: [
+        SettingsTile(
+          title: 'WebDAV 备份与恢复',
+          subtitle: '通过 WebDAV 将配置备份到坚果云等网盘',
+          onTap: () =>
+              open('WebDAV 备份与恢复', (context) => WebDavView(store: store)),
+        ),
+      ],
+    ),
+    _BackupCard(store: store),
+  ];
+
   List<Widget> _diagnostics() => [
     SettingsCard(
       children: [
@@ -692,9 +757,18 @@ class SettingsSection extends StatelessWidget {
           subtitle: '查看并复制应用运行与播放器的详细事件日志',
           onTap: () => open('播放调试日记', (_) => const DiaryView()),
         ),
+        SettingsTile(
+          title: '崩溃记录',
+          subtitle: '查看应用闪退时自动记录的异常信息',
+          onTap: () => open('崩溃记录', (_) => const CrashView()),
+        ),
+        SettingsTile(
+          title: '模块调试',
+          subtitle: '分步测试站源模块的分类、搜索、详情与取流',
+          onTap: () => open('模块调试', (_) => const ModuleDebugPage()),
+        ),
       ],
     ),
-    _BackupCard(store: store),
   ];
 }
 

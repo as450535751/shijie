@@ -41,6 +41,8 @@ List<DanmakuFlight> planDanmaku(
     if (item.id.isEmpty ||
         item.text.trim().isEmpty ||
         item.timeMs < 0 ||
+        item.isFixedTop ||
+        item.isFixedBottom ||
         !seen.add(item.id)) {
       continue;
     }
@@ -111,6 +113,11 @@ TextStyle danmakuTextStyle({
           ]
         : null,
   );
+}
+
+double _danmakuSizeScale(int size) {
+  if (size <= 0) return 1;
+  return (size / 25.0).clamp(0.6, 1.8);
 }
 
 class DanmakuOverlay extends StatelessWidget {
@@ -419,10 +426,17 @@ class _DanmakuLayerState extends State<_DanmakuLayer>
                 child: RepaintBoundary(
                   child: _DanmakuText(
                     segments: flight.segments,
-                    style: fill,
+                    style: style.useSourceColor && flight.item.color != 0
+                        ? fill.copyWith(
+                            color: style
+                                .colorFor(flight.item.color)
+                                .withValues(alpha: fill.color!.a),
+                          )
+                        : fill,
                     outline: outline,
                     scaler: widget.scaler,
-                    fontSize: widget.fontSize,
+                    fontSize:
+                        widget.fontSize * _danmakuSizeScale(flight.item.size),
                   ),
                 ),
               ),

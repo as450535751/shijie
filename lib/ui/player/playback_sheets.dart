@@ -1,12 +1,16 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:media_kit/media_kit.dart';
 
+import '../../media_controls.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
+import '../../diary_service.dart';
 import '../theme/app_theme.dart';
 import 'cast_page.dart';
 import 'danmaku_settings.dart';
+import 'player_surface.dart';
 
 (Color, ThemeData)? _darkPlayerTheme;
 
@@ -34,11 +38,15 @@ Future<void> showPlayerSheet(
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    barrierColor: barrierColor,
+    barrierColor: barrierColor ?? Colors.black54,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    ),
+    clipBehavior: Clip.antiAlias,
     backgroundColor: theme.colorScheme.surfaceContainerLow,
     constraints: fitContent
-        ? BoxConstraints(maxHeight: height)
-        : BoxConstraints.tightFor(height: height),
+        ? BoxConstraints(maxWidth: 640, maxHeight: height)
+        : BoxConstraints(maxWidth: 640, minHeight: height, maxHeight: height),
     builder: (context) => Theme(
       data: theme,
       child: DefaultTextStyle.merge(
@@ -53,7 +61,7 @@ Future<void> showPlayerSheet(
                 height: 4,
                 margin: const EdgeInsets.only(top: 10),
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.onSurfaceVariant,
+                  color: theme.colorScheme.outlineVariant,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
@@ -81,6 +89,104 @@ class SheetHeader extends StatelessWidget {
 }
 
 const sheetTitle = TextStyle(fontSize: 20, fontWeight: FontWeight.w700);
+
+String subtitleTrackLabel(SubtitleTrack track, int index) {
+  if (track.title?.isNotEmpty == true) return track.title!;
+  if (track.language?.isNotEmpty == true) return track.language!;
+  return '字幕 ${index + 1}';
+}
+
+String audioTrackLabel(AudioTrack track, int index) {
+  if (track.title?.isNotEmpty == true) return track.title!;
+  if (track.language?.isNotEmpty == true) return track.language!;
+  return '音轨 ${index + 1}';
+}
+
+String currentTrackLabel(PlaybackSession session, {required bool subtitle}) {
+  if (subtitle) {
+    final tracks = session.tracks.subtitle;
+    final selected = session.track.subtitle;
+    final index = tracks.indexWhere((track) => track.id == selected.id);
+    if (index < 0) return '自动';
+    return subtitleTrackLabel(tracks[index], index);
+  }
+  final tracks = session.tracks.audio;
+  final selected = session.track.audio;
+  final index = tracks.indexWhere((track) => track.id == selected.id);
+  if (index < 0) return '自动';
+  return audioTrackLabel(tracks[index], index);
+}
+
+class TrackPickerSheet extends StatelessWidget {
+  const TrackPickerSheet({
+    super.key,
+    required this.session,
+    required this.subtitle,
+  });
+
+  final PlaybackSession session;
+  final bool subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final tracks = subtitle ? session.tracks.subtitle : session.tracks.audio;
+    final selected = subtitle ? session.track.subtitle : session.track.audio;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SheetHeader(
+          children: [
+            Expanded(child: Text(subtitle ? '字幕' : '音轨', style: sheetTitle)),
+            IconButton(
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.close_rounded),
+              tooltip: '关闭',
+            ),
+          ],
+        ),
+        Flexible(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+            children: [
+              for (final (index, track) in tracks.indexed)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    subtitle
+                        ? subtitleTrackLabel(track as SubtitleTrack, index)
+                        : audioTrackLabel(track as AudioTrack, index),
+                  ),
+                  trailing: track.id == selected.id
+                      ? Icon(
+                          Icons.check_rounded,
+                          color: Theme.of(context).colorScheme.primary,
+                        )
+                      : null,
+                  onTap: () async {
+                    final navigator = Navigator.of(context);
+                    try {
+                      if (subtitle) {
+                        await session.selectSubtitleTrack(
+                          track as SubtitleTrack,
+                        );
+                      } else {
+                        await session.selectAudioTrack(track as AudioTrack);
+                      }
+                      if (navigator.mounted) navigator.pop();
+                    } catch (error) {
+                      DiaryService.add(
+                        '[Play] 切换${subtitle ? '字幕' : '音轨'}失败：$error',
+                      );
+                    }
+                  },
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 class PlaybackSettings extends StatelessWidget {
   const PlaybackSettings({
@@ -144,6 +250,51 @@ class PlaybackSettingsList extends StatelessWidget {
     }
   }
 
+  Future<void> _screenshot(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final path = await session.saveScreenshot();
+      if (!context.mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text(path == null ? '截图失败，请稍后重试' : '截图已保存：$path')),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      messenger.showSnackBar(const SnackBar(content: Text('截图失败，请稍后重试')));
+    }
+  }
+
+  Future<void> _longScreenshot(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final paths = await session.saveLongScreenshot();
+      if (!context.mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            paths.isEmpty ? '长截图失败，请稍后重试' : '长截图已保存 ${paths.length} 张',
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      messenger.showSnackBar(const SnackBar(content: Text('长截图失败，请稍后重试')));
+    }
+  }
+
+  void _openTrackPicker(BuildContext context, {required bool subtitle}) {
+    showPlayerSheet(
+      context,
+      (_) => TrackPickerSheet(session: session, subtitle: subtitle),
+      fitContent: true,
+    );
+  }
+
+  String _abPointLabel(Duration? point) {
+    if (point == null) return '未设置';
+    return formatClock(point);
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
@@ -153,6 +304,87 @@ class PlaybackSettingsList extends StatelessWidget {
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
+          if (castSupported)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.cast_rounded),
+              title: const Text('投屏'),
+              onTap: onCast,
+            ),
+          if (!session.audio) ...[
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.photo_camera_rounded),
+              title: const Text('截图'),
+              subtitle: Text(
+                '保存当前画面为 PNG',
+                style: TextStyle(fontSize: 12, color: label.color),
+              ),
+              onTap: session.ready ? () => _screenshot(context) : null,
+            ),
+            if (session.tracks.audio.length > 1)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.audiotrack_rounded),
+                title: const Text('音轨'),
+                subtitle: Text(
+                  currentTrackLabel(session, subtitle: false),
+                  style: TextStyle(fontSize: 12, color: label.color),
+                ),
+                onTap: () => _openTrackPicker(context, subtitle: false),
+              ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.view_carousel_rounded),
+              title: const Text('长截图'),
+              subtitle: Text(
+                '每 1 秒截 1 帧，共 9 帧分别保存',
+                style: TextStyle(fontSize: 12, color: label.color),
+              ),
+              onTap: session.ready ? () => _longScreenshot(context) : null,
+            ),
+          ],
+          if (session.qualities.isNotEmpty) ...[
+            const SizedBox(height: 18),
+            Text('清晰度', style: label),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: session.local
+                  ? [
+                      _Choice(
+                        label: session.qualityLabel,
+                        selected: true,
+                        onSelected: null,
+                      ),
+                    ]
+                  : [
+                      for (final quality in [...session.qualities, 0])
+                        _Choice(
+                          label: quality == 0
+                              ? (session.effectiveQuality == 0
+                                    ? session.qualityLabel
+                                    : '自动')
+                              : '${quality}P',
+                          selected: quality == session.effectiveQuality,
+                          onSelected: session.ready
+                              ? () => _change(() => session.setQuality(quality))
+                              : null,
+                        ),
+                    ],
+            ),
+          ],
+          if (session.danmakuSupported) ...[
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('弹幕'),
+              value: session.danmakuEnabled,
+              onChanged: (_) => _change(session.toggleDanmaku),
+            ),
+          ],
+          const SizedBox(height: 18),
           Text('倍速', style: label),
           const SizedBox(height: 10),
           Wrap(
@@ -173,10 +405,7 @@ class PlaybackSettingsList extends StatelessWidget {
             padding: const EdgeInsets.only(top: 2, bottom: 8),
             child: Text(
               '按住画面或方向键时临时使用',
-              style: TextStyle(
-                fontSize: 12,
-                color: colors.onSurfaceVariant,
-              ),
+              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
             ),
           ),
           Wrap(
@@ -212,35 +441,6 @@ class PlaybackSettingsList extends StatelessWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 18),
-          Text('清晰度', style: label),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: session.local
-                ? [
-                    _Choice(
-                      label: session.qualityLabel,
-                      selected: true,
-                      onSelected: null,
-                    ),
-                  ]
-                : [
-                    for (final quality in [...session.qualities, 0])
-                      _Choice(
-                        label: quality == 0
-                            ? (session.quality == 0
-                                  ? session.qualityLabel
-                                  : '自动')
-                            : '${quality}P',
-                        selected: quality == session.quality,
-                        onSelected: session.ready
-                            ? () => _change(() => session.setQuality(quality))
-                            : null,
-                      ),
-                  ],
-          ),
           if (!session.audio) ...[
             const SizedBox(height: 18),
             Text('画面比例', style: label),
@@ -258,6 +458,48 @@ class PlaybackSettingsList extends StatelessWidget {
               ],
             ),
           ],
+          if (!session.audio && session.tracks.subtitle.isNotEmpty)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.subtitles_rounded),
+              title: const Text('字幕'),
+              subtitle: Text(
+                currentTrackLabel(session, subtitle: true),
+                style: TextStyle(fontSize: 12, color: label.color),
+              ),
+              onTap: () => _openTrackPicker(context, subtitle: true),
+            ),
+          const SizedBox(height: 18),
+          Text('A-B 循环', style: label),
+          Padding(
+            padding: const EdgeInsets.only(top: 2, bottom: 8),
+            child: Text(
+              '循环播放 A-B 区间',
+              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+            ),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _Choice(
+                label: 'A ${_abPointLabel(session.abA)}',
+                selected: session.abA != null,
+                onSelected: session.ready ? session.setAbA : null,
+              ),
+              _Choice(
+                label: 'B ${_abPointLabel(session.abB)}',
+                selected: session.abB != null,
+                onSelected: session.ready ? session.setAbB : null,
+              ),
+              _Choice(
+                label: '循环',
+                selected: session.abLoop,
+                onSelected: () =>
+                    _change(() => session.setAbLoop(!session.abLoop)),
+              ),
+            ],
+          ),
           const SizedBox(height: 18),
           Text(sleepTimerLabel(session), style: label),
           const SizedBox(height: 10),
@@ -275,12 +517,6 @@ class PlaybackSettingsList extends StatelessWidget {
           ),
           if (session.danmakuSupported) ...[
             const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('弹幕'),
-              value: session.danmakuEnabled,
-              onChanged: (_) => _change(session.toggleDanmaku),
-            ),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
               childrenPadding: const EdgeInsets.only(bottom: 8),
@@ -301,19 +537,21 @@ class PlaybackSettingsList extends StatelessWidget {
               ],
             ),
           ],
+          if (MediaControls.supported)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('后台播放'),
+              subtitle: const Text('离开播放界面后继续播放'),
+              value: session.backgroundPlayback,
+              onChanged: (enabled) =>
+                  _change(() => session.setBackgroundPlayback(enabled)),
+            ),
           if (onMiniWindow case final onMiniWindow?)
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.picture_in_picture_alt_rounded),
               title: const Text('小窗播放'),
               onTap: onMiniWindow,
-            ),
-          if (castSupported)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.cast_rounded),
-              title: const Text('投屏'),
-              onTap: onCast,
             ),
         ],
       );
@@ -339,7 +577,7 @@ final List<SleepChoice> sleepChoices = [
     selected: (session) => session.sleepAtEpisodeEnd,
     apply: (session) => session.setSleepTimer(episodeEnd: true),
   ),
-  for (final minutes in const [15, 30, 60, 90])
+  for (final minutes in const [5, 15, 30, 60, 90])
     (
       label: '$minutes 分钟',
       selected: (session) => session.sleepMinutes == minutes,
@@ -371,7 +609,13 @@ class _Choice extends StatelessWidget {
     label: Text(label),
     selected: selected,
     showCheckmark: false,
-    shape: const StadiumBorder(),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+    selectedColor: Theme.of(context).colorScheme.secondaryContainer,
+    side: BorderSide(
+      color: selected
+          ? Colors.transparent
+          : Theme.of(context).colorScheme.outlineVariant,
+    ),
     onSelected: onSelected == null ? null : (_) => onSelected!(),
   );
 }

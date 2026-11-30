@@ -19,6 +19,8 @@ class SourceSite {
     this.searchSuggestions = false,
     this.recommends = false,
     this.danmaku = false,
+    this.comments = false,
+    this.live = false,
     this.devices = false,
     this.account = false,
     this.metadata = false,
@@ -32,14 +34,18 @@ class SourceSite {
     json['description'] as String? ?? '',
     group: json['group'] as String? ?? '',
     groupLabel: json['groupName'] as String? ?? '',
-    customActionLabel: (json['customAction'] as Map?)?['label'] as String? ?? '',
-    customActionHint: (json['customAction'] as Map?)?['description'] as String? ?? '',
+    customActionLabel:
+        (json['customAction'] as Map?)?['label'] as String? ?? '',
+    customActionHint:
+        (json['customAction'] as Map?)?['description'] as String? ?? '',
     entryLabel: json['entryName'] as String? ?? '',
     available: json['available'] == true,
     pagedSearch: json['search'] == true,
     searchSuggestions: json['suggestions'] == true,
     recommends: json['recommendations'] == true,
     danmaku: json['danmaku'] == true,
+    comments: json['comments'] == true,
+    live: json['live'] == true,
     devices: json['devices'] == true,
     account: json['account'] == true,
     metadata: json['metadata'] == true,
@@ -63,6 +69,8 @@ class SourceSite {
   final bool searchSuggestions;
   final bool recommends;
   final bool danmaku;
+  final bool comments;
+  final bool live;
   final bool devices;
   final bool account;
   final bool metadata;
@@ -132,15 +140,22 @@ class SourceGroup {
 }
 
 class CatalogCategory {
-  const CatalogCategory(this.id, this.name, {this.local = false});
+  const CatalogCategory(
+    this.id,
+    this.name, {
+    this.local = false,
+    this.group = '',
+  });
   static const all = CatalogCategory('', '全部');
   final String id;
   final String name;
   final bool local;
+  final String group;
   factory CatalogCategory.fromJson(Map<String, dynamic> json) =>
       CatalogCategory(
         json['id'] as String? ?? '',
         json['name'] as String? ?? '全部',
+        group: (json['group'] as String?)?.trim() ?? '',
       );
 }
 
@@ -594,4 +609,155 @@ class CatalogFilterValue {
         json['name'] as String? ?? '',
         json['value'] as String? ?? '',
       );
+}
+
+class DramaComment {
+  const DramaComment({
+    required this.id,
+    required this.user,
+    required this.timeMs,
+    required this.text,
+  });
+  final String id;
+  final String user;
+  final int timeMs;
+  final String text;
+
+  factory DramaComment.fromJson(Map<String, dynamic> json) {
+    final id = json['id'], user = json['user'], time = json['timeMs'];
+    return DramaComment(
+      id: id is String ? id : '',
+      user: user is String ? user : '',
+      timeMs: time is int && time > 0 ? time : 0,
+      text: json['text'] is String ? json['text'] as String : '',
+    );
+  }
+}
+
+class CommentPage {
+  const CommentPage({
+    required this.items,
+    required this.hasMore,
+    this.nextCursor = '',
+    this.total = 0,
+  });
+  final List<DramaComment> items;
+  final bool hasMore;
+  final String nextCursor;
+  final int total;
+
+  factory CommentPage.fromJson(Map<String, dynamic> json) => CommentPage(
+    items: [
+      for (final row in json['items'] as List? ?? const [])
+        if (row is Map) DramaComment.fromJson(Map<String, dynamic>.from(row)),
+    ],
+    hasMore: json['hasMore'] == true,
+    nextCursor: json['nextCursor'] as String? ?? '',
+    total: (json['total'] as num?)?.toInt() ?? 0,
+  );
+}
+
+class LiveCategory {
+  const LiveCategory({required this.id, required this.name});
+  final String id;
+  final String name;
+
+  factory LiveCategory.fromJson(Map<String, dynamic> json) => LiveCategory(
+    id: json['id'] as String? ?? '',
+    name: json['name'] as String? ?? '',
+  );
+}
+
+class LiveRoom {
+  const LiveRoom({required this.id, required this.name, this.logo = ''});
+  final String id;
+  final String name;
+  final String logo;
+
+  factory LiveRoom.fromJson(Map<String, dynamic> json) => LiveRoom(
+    id: json['id'] as String? ?? '',
+    name: json['name'] as String? ?? '',
+    logo: json['logo'] as String? ?? '',
+  );
+}
+
+class LiveChat {
+  const LiveChat(this.url, this.subscribe, {this.protocol = 'json'});
+  final String protocol;
+  final String url;
+  final String subscribe;
+}
+
+class LiveMedia {
+  const LiveMedia({
+    required this.url,
+    this.headers = const {},
+    this.quality = 0,
+    this.variants = const [],
+    this.chat,
+  });
+  final String url;
+  final Map<String, String> headers;
+  final int quality;
+  final List<LiveMedia> variants;
+  final LiveChat? chat;
+
+  factory LiveMedia.fromJson(Map<String, dynamic> json) {
+    final headers = <String, String>{
+      if (json['referer'] case final String referer when referer.isNotEmpty)
+        'Referer': referer,
+      if (json['userAgent'] case final String agent when agent.isNotEmpty)
+        'User-Agent': agent,
+    };
+    if (json['headers'] case final Map fields) {
+      for (final entry in fields.entries) {
+        if (entry.key case final String name when name.isNotEmpty) {
+          if (entry.value case final String value when value.isNotEmpty) {
+            headers.removeWhere(
+              (key, _) => key.toLowerCase() == name.toLowerCase(),
+            );
+            headers[name] = value;
+          }
+        }
+      }
+    }
+    LiveChat? chat;
+    if (json['chat'] case {'url': final String url}) {
+      final uri = Uri.tryParse(url);
+      final polling =
+          (json['chat'] as Map)['protocol'] == 'kuaishou-feed' &&
+          url == 'https://livev.m.chenzhongtech.com/wap/live/feed';
+      if (uri != null &&
+          (uri.scheme == 'wss' || polling) &&
+          uri.host.isNotEmpty) {
+        final subscribe = (json['chat'] as Map)['subscribe'];
+        chat = LiveChat(
+          url,
+          subscribe is String ? subscribe : '',
+          protocol: (json['chat'] as Map)['protocol'] as String? ?? 'json',
+        );
+      }
+    }
+    return LiveMedia(
+      url: json['url'] as String? ?? '',
+      headers: headers,
+      quality: intValue(json['quality']),
+      chat: chat,
+      variants: [
+        if (json['variants'] case final List variants)
+          for (final variant in variants.whereType<Map<String, dynamic>>())
+            LiveMedia.fromJson({
+              ...variant,
+              'headers': {
+                ...headers,
+                if (variant['referer'] case final String value)
+                  'Referer': value,
+                if (variant['userAgent'] case final String value)
+                  'User-Agent': value,
+                if (variant['headers'] case final Map fields) ...fields,
+              },
+            }),
+      ],
+    );
+  }
 }

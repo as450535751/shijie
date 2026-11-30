@@ -54,7 +54,7 @@ func nativeAuthorizeInput(input nativeInput) error {
 		if !found || !nativeSourceAvailable(board.Source) {
 			return errNativeBuildSource
 		}
-	case "catalog", "cached", "categories":
+	case "catalog", "cached", "categories", "liveCategories", "liveRooms", "liveMedia":
 		if !nativeSourceAvailable(input.Source) {
 			return errNativeBuildSource
 		}
@@ -62,7 +62,7 @@ func nativeAuthorizeInput(input nativeInput) error {
 		if input.Command == "play" && !nativeChapterAvailable(input.Drama, input.Chapter) {
 			return errNativeBuildSource
 		}
-	case "cover", "prepareCover", "detail", "seasons", "metadata", "followCheck", "followSeasons", "resolve", "preload", "enqueueDownloads", "localPlayback":
+	case "cover", "prepareCover", "detail", "seasons", "metadata", "followCheck", "followSeasons", "resolve", "preload", "enqueueDownloads", "localPlayback", "comments":
 		if !nativeDramaAvailable(input.Drama) {
 			return errNativeBuildSource
 		}

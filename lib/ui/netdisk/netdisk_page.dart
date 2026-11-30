@@ -411,7 +411,7 @@ class _NetdiskPageState extends State<NetdiskPage> {
                         Icons.cleaning_services_outlined,
                         size: 16,
                       ),
-                      label: const Text('清理临时目录 (guoapp_tmp)'),
+                      label: const Text('清理网盘临时目录'),
                     ),
                   ),
                 ),

@@ -8,11 +8,20 @@ class DanmakuItem {
     required this.text,
     required this.timeMs,
     this.count = 1,
+    this.color = 0,
+    this.size = 0,
+    this.mode = 0,
   });
   final String id;
   final String text;
   final int timeMs;
   final int count;
+  final int color;
+  final int size;
+  final int mode;
+
+  bool get isFixedBottom => mode == 4;
+  bool get isFixedTop => mode == 5;
 }
 
 class DanmakuPage {
@@ -63,11 +72,21 @@ class DanmakuPage {
           .trim();
       if (cleaned.isEmpty) continue;
       seen.add(id);
+      final rawColor = row['color'];
+      final rawSize = row['size'];
+      final rawMode = row['mode'];
       items.add(
         DanmakuItem(
           id: id,
           text: String.fromCharCodes(cleaned.runes.take(181)),
           timeMs: time,
+          color: rawColor is int && rawColor >= 0 && rawColor <= 0xFFFFFF
+              ? rawColor
+              : 0,
+          size: rawSize is int && rawSize >= 12 && rawSize <= 64
+              ? rawSize
+              : 0,
+          mode: rawMode is int && rawMode >= 1 && rawMode <= 8 ? rawMode : 0,
         ),
       );
     }

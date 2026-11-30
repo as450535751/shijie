@@ -184,9 +184,16 @@ abstract class AppRepository {
   }) async => const [CatalogCategory.all];
   bool get supportsSourceManagement => false;
   Future<List<SourceModule>> modules() async => const [];
+  Future<Map<String, String>> moduleRead(String id) async =>
+      throw AppFailure('当前环境不支持编辑模块');
+  Future<void> moduleWrite(
+    String id, {
+    required String code,
+    required String manifest,
+  }) async => throw AppFailure('当前环境不支持编辑模块');
   Future<ModuleStore> moduleIndex({String mirror = ''}) async =>
       throw AppFailure('当前环境不支持模块商店');
-  Future<SourceModule> prepareModule({
+  Future<List<SourceModule>> prepareModule({
     String file = '',
     String url = '',
     String indexed = '',
@@ -204,6 +211,7 @@ abstract class AppRepository {
   Future<Map<String, dynamic>> netdiskLoginPoll(String session) async =>
       throw AppFailure('当前环境不支持网盘登录');
   Future<void> netdiskLogout(String provider) async {}
+
   /// 用网页端 Cookie 登录网盘（目前用于 UC）。
   Future<void> netdiskSetCookie(String provider, String cookie) async {}
   Future<Map<String, dynamic>> netdiskShare(String url) async =>
@@ -213,6 +221,11 @@ abstract class AppRepository {
   Future<Drama> netdiskOpenShare(String url) async =>
       throw AppFailure('当前环境不支持网盘分享');
   Future<Map<String, dynamic>> netdiskCleanup() async => const {};
+  Future<Map<String, dynamic>> sourceAccount(
+    String source,
+    String command, {
+    Map<String, dynamic>? payload,
+  }) async => throw AppFailure('该站源没有账号功能');
   Future<Map<String, dynamic>> customActionUi(
     String source, {
     Map<String, dynamic>? state,
@@ -322,6 +335,14 @@ abstract class AppRepository {
   bool coverCached(Drama drama) => false;
   String? knownCover(Drama drama) => null;
   Future<DramaDetail> detail(Drama drama);
+  Future<CommentPage> comments(Drama drama, {String cursor = ''}) async =>
+      throw AppFailure('当前站源不支持评论');
+  Future<List<LiveCategory>> liveCategories(String source) async =>
+      throw AppFailure('当前站源不支持直播');
+  Future<List<LiveRoom>> liveRooms(String source, String category) async =>
+      throw AppFailure('当前站源不支持直播');
+  Future<LiveMedia> liveMedia(String source, String room) async =>
+      throw AppFailure('当前站源不支持直播');
   Future<PlaybackPlan> resolve(Drama drama, Episode episode, {int quality = 0});
   Future<PlaybackPlan> fallback(PlaybackPlan current);
   Future<void> cancelPlayback();
@@ -936,6 +957,31 @@ class NativeRepository extends AppRepository {
   }
 
   @override
+  Future<Map<String, String>> moduleRead(String id) async {
+    _adminPermission();
+    final result = await _call({'action': 'moduleRead', 'source': id});
+    return {
+      'manifest': result['manifest'] as String? ?? '',
+      'code': result['code'] as String? ?? '',
+    };
+  }
+
+  @override
+  Future<void> moduleWrite(
+    String id, {
+    required String code,
+    required String manifest,
+  }) async {
+    _adminPermission();
+    await _call({
+      'action': 'moduleWrite',
+      'source': id,
+      'code': code,
+      'manifest': manifest,
+    });
+  }
+
+  @override
   Future<ModuleStore> moduleIndex({String mirror = ''}) async {
     _adminPermission();
     final result = await _call({
@@ -949,7 +995,7 @@ class NativeRepository extends AppRepository {
   }
 
   @override
-  Future<SourceModule> prepareModule({
+  Future<List<SourceModule>> prepareModule({
     String file = '',
     String url = '',
     String indexed = '',
@@ -957,16 +1003,18 @@ class NativeRepository extends AppRepository {
     String mirror = '',
   }) async {
     _adminPermission();
-    return SourceModule.fromJson(
-      await _call({
-        'action': 'prepareModule',
-        'file': file,
-        'url': url,
-        'mirror': mirror,
-        'source': indexed,
-        'bundled': bundled,
-      }),
-    );
+    final result = await _call({
+      'action': 'prepareModule',
+      'file': file,
+      'url': url,
+      'mirror': mirror,
+      'source': indexed,
+      'bundled': bundled,
+    });
+    return [
+      for (final row in result['modules'] as List? ?? const [])
+        SourceModule.fromJson(Map<String, dynamic>.from(row as Map)),
+    ];
   }
 
   @override
@@ -1039,6 +1087,17 @@ class NativeRepository extends AppRepository {
       await _call({'action': 'netdiskCleanup'});
 
   @override
+  Future<Map<String, dynamic>> sourceAccount(
+    String source,
+    String command, {
+    Map<String, dynamic>? payload,
+  }) async => await _call({
+    'action': 'sourceAccount',
+    'source': source,
+    'command': command,
+    'account': ?payload,
+  });
+
   @override
   Future<Map<String, dynamic>> customActionUi(
     String source, {
@@ -1288,6 +1347,44 @@ class NativeRepository extends AppRepository {
   Future<DramaDetail> detail(Drama drama) async => DramaDetail.fromJson(
     await _call({'action': 'detail', 'drama': drama.toJson()}),
   );
+
+  @override
+  Future<CommentPage> comments(Drama drama, {String cursor = ''}) async =>
+      CommentPage.fromJson(
+        await _call({
+          'action': 'comments',
+          'drama': drama.toJson(),
+          if (cursor.isNotEmpty) 'cursor': cursor,
+        }),
+      );
+
+  @override
+  Future<List<LiveCategory>> liveCategories(String source) async {
+    final result = await _call({'action': 'liveCategories', 'source': source});
+    return [
+      for (final row in result['items'] as List? ?? const [])
+        LiveCategory.fromJson(Map<String, dynamic>.from(row as Map)),
+    ];
+  }
+
+  @override
+  Future<List<LiveRoom>> liveRooms(String source, String category) async {
+    final result = await _call({
+      'action': 'liveRooms',
+      'source': source,
+      'category': category,
+    });
+    return [
+      for (final row in result['items'] as List? ?? const [])
+        LiveRoom.fromJson(Map<String, dynamic>.from(row as Map)),
+    ];
+  }
+
+  @override
+  Future<LiveMedia> liveMedia(String source, String room) async =>
+      LiveMedia.fromJson(
+        await _call({'action': 'liveMedia', 'source': source, 'room': room}),
+      );
 
   @override
   Future<List<DramaSeason>> seasons(Drama drama) async {

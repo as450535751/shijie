@@ -391,6 +391,9 @@ function detailOf(sourceId) {
 
   // 分集：6 条线路，每条线路是一个 div.anime-episode，id 为线路名
   const lineBlocks = collect(tree, (node) => hasClass(node, "anime-episode"));
+  // 是否多线路要看「线路块数量」，不能看单块里的链接数：
+  // 剧场版每条线路只有 1 集时，links.length === 1 会导致丢失线路名
+  const multiLine = lineBlocks.length > 1;
   const chapters = [];
   let lineIndex = 0;
   for (const block of lineBlocks) {
@@ -411,7 +414,7 @@ function detailOf(sourceId) {
         id: host.chapterId(sourceId, lineNo + "-" + ep),
         source: host.source,
         // 分隔符必须是「空格 + U+00B7 + 空格」，App 靠它把分集拆成线路分组
-        title: links.length > 1 ? lineName + " \u00b7 " + name : name,
+        title: multiLine ? lineName + " \u00b7 " + name : name,
         currentEpisode: ep,
         pageUrl: absolute(href),
         referer: currentSite() + "/",

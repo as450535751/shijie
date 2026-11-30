@@ -1,0 +1,21 @@
+{
+  "id": "huyalive",
+  "name": "虎牙直播",
+  "version": "1.0.1",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "公开推荐直播与备用线路。",
+  "capabilities": [
+    "live"
+  ],
+  "group": "live",
+  "groupName": "直播",
+  "entryName": "虎牙直播",
+  "baseUrl": "https://www.huya.com",
+  "allowEmptyCatalog": true,
+  "hosts": [
+    "www.huya.com",
+    "mp.huya.com"
+  ]
+}

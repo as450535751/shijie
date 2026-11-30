@@ -59,7 +59,7 @@ class SettingsCard extends StatelessWidget {
   Widget build(BuildContext context) => GroupCard(
     children: [
       for (final (index, child) in children.indexed) ...[
-        if (index > 0) const Divider(indent: 16, endIndent: 16),
+        if (index > 0) const Divider(height: 20, indent: 16, endIndent: 16),
         child,
       ],
     ],
