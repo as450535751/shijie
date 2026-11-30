@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../../app_language.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
@@ -181,6 +182,56 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     }
   }
 
+  void _tapSurface() {
+    if (_menu != null) {
+      _closeMenu();
+    } else if (_visible) {
+      _hide();
+    } else {
+      _reveal();
+    }
+  }
+
+  void _doubleTapSurface() {
+    if (_menu != null) _closeMenu();
+    _session.togglePlayback();
+  }
+
+  Duration? _seekFraction(double dx, double width) {
+    final duration = _session.player.state.duration;
+    if (!_session.ready || duration <= Duration.zero || width <= 0) return null;
+    final fraction = (dx / width).clamp(0.0, 1.0);
+    return Duration(milliseconds: (duration.inMilliseconds * fraction).round());
+  }
+
+  void _previewSeekAt(double dx, double width) {
+    final target = _seekFraction(dx, width);
+    if (target == null) return;
+    _seekDisplay?.cancel();
+    _seekCommit?.cancel();
+    _scheduleHide();
+    setState(() {
+      _seekTarget = target;
+      _seekShown = true;
+    });
+  }
+
+  void _commitPointerSeek([Duration? target]) {
+    final resolved = target ?? _seekTarget;
+    if (resolved == null) return;
+    _seekDisplay?.cancel();
+    _seekCommit?.cancel();
+    _scheduleHide();
+    setState(() {
+      _seekTarget = resolved;
+      _seekShown = false;
+    });
+    unawaited(_session.seekTo(resolved));
+    _seekDisplay = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) setState(() => _seekTarget = null);
+    });
+  }
+
   void _step(int seconds) {
     final state = _session.player.state;
     final duration = state.duration;
@@ -232,7 +283,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       if (!mounted) return;
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('播放偏好未能保存，请重试')));
+      ).showSnackBar(SnackBar(content: Text(tr('播放偏好未能保存，请重试'))));
     }
   }
 
@@ -249,20 +300,28 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
             if (!session.audio && session.tracks.subtitle.isNotEmpty)
               SimpleDialogOption(
                 onPressed: () => Navigator.pop(context, 'subtitle'),
-                child: Text('字幕 · ${currentTrackLabel(session, subtitle: true)}'),
+                child: Text(
+                  '字幕 · ${currentTrackLabel(session, subtitle: true)}',
+                ),
               ),
             if (session.tracks.audio.isNotEmpty)
               SimpleDialogOption(
                 onPressed: () => Navigator.pop(context, 'audio'),
-                child: Text('音轨 · ${currentTrackLabel(session, subtitle: false)}'),
+                child: Text(
+                  '音轨 · ${currentTrackLabel(session, subtitle: false)}',
+                ),
               ),
             if (!session.audio) ...[
               SimpleDialogOption(
-                onPressed: session.ready ? () => Navigator.pop(context, 'shot') : null,
+                onPressed: session.ready
+                    ? () => Navigator.pop(context, 'shot')
+                    : null,
                 child: const Text('截图'),
               ),
               SimpleDialogOption(
-                onPressed: session.ready ? () => Navigator.pop(context, 'long') : null,
+                onPressed: session.ready
+                    ? () => Navigator.pop(context, 'long')
+                    : null,
                 child: const Text('长截图'),
               ),
             ],
@@ -326,15 +385,15 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         final paths = await _session.saveLongScreenshot();
         messenger.showSnackBar(
           SnackBar(
-            content: Text(paths.isEmpty ? '长截图失败，请稍后重试' : '长截图已保存 ${paths.length} 张'),
+            content: Text(
+              paths.isEmpty ? '长截图失败，请稍后重试' : '长截图已保存 ${paths.length} 张',
+            ),
           ),
         );
       } else {
         final path = await _session.saveScreenshot();
         messenger.showSnackBar(
-          SnackBar(
-            content: Text(path == null ? '截图失败，请稍后重试' : '截图已保存：$path'),
-          ),
+          SnackBar(content: Text(path == null ? '截图失败，请稍后重试' : '截图已保存：$path')),
         );
       }
     } catch (_) {
@@ -561,6 +620,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                       fit: _session.videoFit,
                       style: _session.danmakuStyle,
                     ),
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: failed ? null : _tapSurface,
+                        onDoubleTap: failed ? null : _doubleTapSurface,
+                      ),
+                    ),
                     FadePresence(
                       duration: Motion.medium,
                       child: _session.loading
@@ -667,23 +733,28 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               _round(
                 _previous,
                 Icons.skip_previous_rounded,
-                '上一集',
+                tr('上一集'),
                 () => _episode(-1),
               ),
               _round(
                 _play,
                 playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                playing ? '暂停' : '播放',
+                playing ? tr('暂停') : tr('播放'),
                 _session.togglePlayback,
                 strong: true,
               ),
-              _round(_next, Icons.skip_next_rounded, '下一集', () => _episode(1)),
+              _round(
+                _next,
+                Icons.skip_next_rounded,
+                tr('下一集'),
+                () => _episode(1),
+              ),
               const Spacer(),
               if (_session.danmakuSupported)
                 _pill(
                   _danmaku,
-                  _session.danmakuEnabled ? '弹幕 开' : '弹幕 关',
-                  _session.danmakuEnabled ? '关闭弹幕' : '打开弹幕',
+                  _session.danmakuEnabled ? tr('弹幕 开') : tr('弹幕 关'),
+                  _session.danmakuEnabled ? tr('关闭弹幕') : tr('打开弹幕'),
                   () => unawaited(_change(_session.toggleDanmaku)),
                   color: _session.danmakuEnabled ? colors.primary : null,
                 ),
@@ -692,7 +763,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                 child: _pill(
                   _speed,
                   '${_session.speed}x',
-                  '倍速',
+                  tr('倍速'),
                   () => _openMenu(_Menu.speed),
                 ),
               ),
@@ -702,7 +773,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                   child: _pill(
                     _quality,
                     _session.qualityLabel,
-                    '清晰度',
+                    tr('清晰度'),
                     () => _openMenu(_Menu.quality),
                   ),
                 ),
@@ -711,8 +782,8 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                   link: _links[_Menu.fit]!,
                   child: _pill(
                     _fit,
-                    '比例 ${_session.videoFit.label}',
-                    '画面比例',
+                    tr('比例 {0}', [_session.videoFit.label]),
+                    tr('画面比例'),
                     () => _openMenu(_Menu.fit),
                   ),
                 ),
@@ -767,7 +838,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               color: Colors.white,
             ),
             Text(
-              '${forward ? '快进' : '快退'} ${_seekOffset.abs()} 秒',
+              tr('{0} {1} 秒', [
+                forward ? tr('快进') : tr('快退'),
+                _seekOffset.abs(),
+              ]),
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 18,
@@ -827,7 +901,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final x = width * played;
-        return Stack(
+        final bar = Stack(
           clipBehavior: Clip.none,
           alignment: Alignment.centerLeft,
           children: [
@@ -910,6 +984,23 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               ),
           ],
         );
+        if (!focusable) return bar;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (details) => _commitPointerSeek(
+            _seekFraction(details.localPosition.dx, width),
+          ),
+          onHorizontalDragStart: (details) =>
+              _previewSeekAt(details.localPosition.dx, width),
+          onHorizontalDragUpdate: (details) =>
+              _previewSeekAt(details.localPosition.dx, width),
+          onHorizontalDragEnd: (_) => _commitPointerSeek(),
+          onHorizontalDragCancel: () => setState(() {
+            _seekTarget = null;
+            _seekShown = false;
+          }),
+          child: bar,
+        );
       },
     );
     return Row(
@@ -925,7 +1016,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
         Expanded(
           child: focusable
               ? Semantics(
-                  label: '播放进度',
+                  label: tr('播放进度'),
                   value: formatClock(position),
                   child: Focus(focusNode: _bar, child: track),
                 )
@@ -967,7 +1058,12 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
             child: InkWell(
               focusNode: node,
               canRequestFocus: enabled,
-              onTap: enabled ? onPressed : null,
+              onTap: enabled
+                  ? () {
+                      onPressed();
+                      if (_menu == null && _visible) _scheduleHide();
+                    }
+                  : null,
               customBorder: shape,
               focusColor: Colors.transparent,
               hoverColor: Colors.transparent,
@@ -1074,7 +1170,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     final selected = _selected(menu);
     String label(Object value) => switch (menu) {
       _Menu.speed => '${value}x',
-      _Menu.quality => value == 0 ? '自动' : '${value}P',
+      _Menu.quality => value == 0 ? tr('自动') : '${value}P',
       _Menu.fit => (value as VideoFit).label,
     };
     return Container(

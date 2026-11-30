@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -7,11 +8,15 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import '../app_build.dart';
 import '../app_device.dart';
+import '../app_language.dart';
+import '../background_downloads.dart';
 import '../core_bridge.dart';
 import '../local_store.dart';
 import '../theme_color.dart';
+import '../webdav_sync.dart';
 import 'app_scope.dart';
 import 'cover_blur.dart';
+import 'player/player_input.dart';
 import 'shell/app_shell.dart';
 import 'theme/app_theme.dart';
 import 'theme/motion.dart';
@@ -49,6 +54,8 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   (Color, bool, bool)? _themeKey;
   CoverBlur? _coverBlur;
   late (ThemeData, ThemeData) _themes;
+  WebDavSyncController? _webDavSync;
+  String? _syncedLanguage;
 
   @override
   void initState() {
@@ -57,12 +64,28 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     FocusManager.instance
       ..addEarlyKeyEventHandler(_blockKeyboardFocus)
       ..addEarlyKeyEventHandler(_leaveTextField)
-      ..addEarlyKeyEventHandler(_scrollPage);
+      ..addEarlyKeyEventHandler(_scrollPage)
+      ..addLateKeyEventHandler(_escape);
+    if (widget.store case final store?) {
+      _webDavSync = WebDavSyncController(store);
+    }
     _loadSystemColor();
   }
 
   @override
+  void didUpdateWidget(DuanjuApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.store != widget.store) {
+      _webDavSync?.dispose();
+      _webDavSync = widget.store == null
+          ? null
+          : WebDavSyncController(widget.store!);
+    }
+  }
+
+  @override
   void dispose() {
+    _webDavSync?.dispose();
     FocusManager.instance
       ..removeEarlyKeyEventHandler(_blockKeyboardFocus)
       ..removeEarlyKeyEventHandler(_leaveTextField)
@@ -73,7 +96,25 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _loadSystemColor();
+    if (state == AppLifecycleState.resumed) {
+      _loadSystemColor();
+      _webDavSync?.onResumed();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _webDavSync?.onPaused();
+    }
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) => setState(() {});
+
+  void _rebuildAll() {
+    void rebuild(Element element) {
+      element.markNeedsBuild();
+      element.visitChildren(rebuild);
+    }
+
+    if (mounted) (context as Element).visitChildren(rebuild);
   }
 
   Future<void> _loadSystemColor() async {
@@ -184,22 +225,42 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
         event.logicalKey != LogicalKeyboardKey.escape) {
       return KeyEventResult.ignored;
     }
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isAltPressed ||
+        keyboard.isControlPressed ||
+        keyboard.isMetaPressed ||
+        keyboard.isShiftPressed) {
+      return KeyEventResult.ignored;
+    }
+    return _navigateBack() ? KeyEventResult.handled : KeyEventResult.ignored;
+  }
+
+  void _pointerDown(PointerDownEvent event) {
+    if (!desktopPlatform ||
+        event.buttons != kBackMouseButton ||
+        PlayerPointerClaim.isClaimed(event)) {
+      return;
+    }
+    _navigateBack();
+  }
+
+  bool _navigateBack() {
     final context =
         focusedTextField()?.context ??
         FocusManager.instance.primaryFocus?.context;
-    if (context == null) return KeyEventResult.ignored;
+    if (context == null) return false;
     const intent = DismissIntent();
     final action = Actions.maybeFind<DismissIntent>(context, intent: intent);
     if (action != null &&
         Actions.of(context).invokeActionIfEnabled(action, intent, context).$1) {
-      return KeyEventResult.handled;
+      return true;
     }
     final navigator = Navigator.maybeOf(context);
     if (navigator == null || !navigator.canPop()) {
-      return KeyEventResult.ignored;
+      return false;
     }
     navigator.maybePop();
-    return KeyEventResult.handled;
+    return true;
   }
 
   @override
@@ -223,6 +284,14 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   }
 
   Widget _application(LocalStore? store) {
+    final language = store?.language ?? 'zh';
+    if (applyLanguage(language)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _rebuildAll());
+    }
+    if (store != null && language != _syncedLanguage) {
+      _syncedLanguage = language;
+      unawaited(BackgroundDownloads.syncLanguage(language));
+    }
     _resetRoutes(store);
     final formFactor = switch (store?.displayMode) {
       'television' => FormFactor.television,
@@ -270,18 +339,17 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       title: appName,
       debugShowCheckedModeBanner: false,
       scrollBehavior: const FocusOutlineScrollBehavior(),
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: const [Locale('zh', 'CN')],
+      locale: appLocale,
+      supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: _themes.$1,
       darkTheme: _themes.$2,
       themeMode: AppTheme.mode(store?.themeMode ?? 'system'),
       builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
         value: AppTheme.systemBars(Theme.of(context).brightness),
-        child: Focus(
-          canRequestFocus: false,
-          skipTraversal: true,
-          onKeyEvent: (_, event) => _escape(event),
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: _pointerDown,
           child: Shortcuts(
             shortcuts: const {
               SingleActivator(LogicalKeyboardKey.select, includeRepeats: false):
@@ -293,6 +361,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
             },
             child: AppScope(
               repository: widget.repository,
+              webDavSync: _webDavSync,
               formFactor: formFactor,
               systemColorAvailable: _systemColor != null,
               version: widget.version,
@@ -360,12 +429,12 @@ class _BootScreen extends StatelessWidget {
           children: [
             if (error == null) const CircularProgressIndicator(),
             Text(
-              error ?? '正在打开$appName',
+              error ?? tr('正在打开{0}', [appName]),
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.titleMedium,
             ),
             if (error != null && onRetry != null)
-              FilledButton(onPressed: onRetry, child: const Text('重新打开')),
+              FilledButton(onPressed: onRetry, child: Text(tr('重新打开'))),
           ],
         ),
       ),

@@ -1,3 +1,5 @@
+import 'app_language.dart';
+
 const danmakuWindowMs = 30000;
 const danmakuLifetimeMs = 8000;
 const danmakuMaxDurationMs = 86400000;
@@ -50,7 +52,7 @@ class DanmakuPage {
         next <= startMs ||
         next > durationMs ||
         rows is! List) {
-      throw const FormatException('弹幕分集或时间范围不符');
+      throw FormatException(tr('弹幕分集或时间范围不符'));
     }
     final items = <DanmakuItem>[];
     final seen = <String>{};

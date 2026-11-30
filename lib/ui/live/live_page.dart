@@ -489,7 +489,7 @@ class _LivePageState extends State<LivePage> {
     if (_section == _LiveSection.channels &&
         _query.isEmpty &&
         _source != importedLiveSource) {
-      if (_loading) return const StatusView.loading(title: '正在加载频道');
+      if (_loading) return StatusView.loading(title: '正在加载频道');
       if (_error.isNotEmpty) {
         return StatusView(
           title: '暂时无法加载',

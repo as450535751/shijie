@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../app_language.dart';
 import '../../core_bridge.dart';
 import '../../drama_feed.dart';
 import '../../local_store.dart';
@@ -45,6 +46,7 @@ class _SearchPageState extends State<SearchPage> {
   DramaFeed? _results;
   String _submitted = '';
   bool _aggregate = false;
+
   /// 按分组搜索：只用选中分组里的站源。
   bool _groupMode = false;
   String _groupFilter = '';
@@ -270,8 +272,7 @@ class _SearchPageState extends State<SearchPage> {
       onChanged: _changed,
       onSubmitted: _submit,
       letterKeyboard: widget.store.televisionKeyboard,
-      matches:
-          widget.source.searchSuggestions && !_aggregate && !_groupMode
+      matches: widget.source.searchSuggestions && !_aggregate && !_groupMode
           ? (query) => _repository.suggestions(widget.source.id, query)
           : null,
     );
@@ -456,10 +457,7 @@ class _SearchPageState extends State<SearchPage> {
     }
     if (results.items.isEmpty) {
       if (results.loading) {
-        return const StatusView.loading(
-          key: ValueKey('loading'),
-          title: '正在搜索',
-        );
+        return StatusView.loading(key: ValueKey('loading'), title: tr('正在搜索'));
       }
       if (results.error.isNotEmpty) {
         final isChallenge =
@@ -496,8 +494,8 @@ class _SearchPageState extends State<SearchPage> {
       }
       return StatusView(
         key: const ValueKey('empty'),
-        title: '没有找到「$_submitted」',
-        message: '换个关键词试试',
+        title: tr('没有找到「{0}」', [_submitted]),
+        message: tr('换个关键词试试'),
         icon: Icons.search_off_rounded,
       );
     }
@@ -717,7 +715,7 @@ class _SearchPageState extends State<SearchPage> {
           children: [
             Expanded(
               child: Text(
-                '最近搜索',
+                tr('最近搜索'),
                 style: theme.textTheme.titleSmall?.copyWith(
                   fontWeight: FontWeight.w700,
                 ),
@@ -729,7 +727,7 @@ class _SearchPageState extends State<SearchPage> {
                 onPressed: () => widget.store.clearRecentSearches().catchError(
                   (Object _) {},
                 ),
-                child: const Text('清空'),
+                child: Text(tr('清空')),
               ),
             ),
           ],

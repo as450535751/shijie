@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../core_bridge.dart';
 import '../../cover_loader.dart';
 import 'cover_aspect_cache.dart';
@@ -417,7 +418,7 @@ class _CoverImageState extends State<CoverImage> {
     if (!widget.retryable) return widget.placeholder;
     return Center(
       child: IconButton(
-        tooltip: '重试海报',
+        tooltip: tr('重试海报'),
         onPressed: () => _retry(path),
         icon: Icon(
           Icons.refresh_rounded,

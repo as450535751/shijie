@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../models.dart';
 import '../detail/detail_routes.dart';
 import '../theme/motion.dart';
@@ -459,13 +460,12 @@ class _EpisodeCell extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected ?? current,
-      label:
-          '$label${episode.vip ? '，VIP' : ''}'
-          '${marker == null
-              ? ''
-              : marker == Icons.check_rounded
-              ? '，已下载'
-              : '，下载中'}',
+      label: [
+        label,
+        if (episode.vip) 'VIP',
+        if (marker != null)
+          marker == Icons.check_rounded ? tr('已下载') : tr('下载中'),
+      ].join(tr('，')),
       excludeSemantics: true,
       child: AnimatedContainer(
         duration: Motion.of(context, Motion.short),

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../../app_language.dart';
 import '../../media_controls.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
@@ -205,11 +206,11 @@ class PlaybackSettings extends StatelessWidget {
     children: [
       SheetHeader(
         children: [
-          const Expanded(child: Text('播放设置', style: sheetTitle)),
+          Expanded(child: Text(tr('播放设置'), style: sheetTitle)),
           IconButton(
             onPressed: () => Navigator.pop(context),
             icon: const Icon(Icons.close_rounded),
-            tooltip: '关闭',
+            tooltip: tr('关闭'),
           ),
         ],
       ),
@@ -443,7 +444,7 @@ class PlaybackSettingsList extends StatelessWidget {
           ),
           if (!session.audio) ...[
             const SizedBox(height: 18),
-            Text('画面比例', style: label),
+            Text(tr('画面比例'), style: label),
             const SizedBox(height: 10),
             Wrap(
               spacing: 8,
@@ -523,9 +524,9 @@ class PlaybackSettingsList extends StatelessWidget {
               shape: const Border(),
               collapsedShape: const Border(),
               leading: const Icon(Icons.text_fields_rounded),
-              title: const Text('弹幕样式'),
+              title: Text(tr('弹幕样式')),
               subtitle: Text(
-                '字号、颜色、透明度、合并与显示区域',
+                tr('字号、颜色、透明度、合并与显示区域'),
                 style: TextStyle(fontSize: 12, color: label.color),
               ),
               children: [
@@ -550,7 +551,7 @@ class PlaybackSettingsList extends StatelessWidget {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.picture_in_picture_alt_rounded),
-              title: const Text('小窗播放'),
+              title: Text(tr('小窗播放')),
               onTap: onMiniWindow,
             ),
         ],
@@ -567,31 +568,31 @@ typedef SleepChoice = ({
 
 final List<SleepChoice> sleepChoices = [
   (
-    label: '关闭',
+    label: tr('关闭'),
     selected: (session) =>
         session.sleepMinutes == 0 && !session.sleepAtEpisodeEnd,
     apply: (session) => session.setSleepTimer(),
   ),
   (
-    label: '播完本集',
+    label: tr('播完本集'),
     selected: (session) => session.sleepAtEpisodeEnd,
     apply: (session) => session.setSleepTimer(episodeEnd: true),
   ),
   for (final minutes in const [5, 15, 30, 60, 90])
     (
-      label: '$minutes 分钟',
+      label: tr('{0} 分钟', [minutes]),
       selected: (session) => session.sleepMinutes == minutes,
       apply: (session) => session.setSleepTimer(minutes: minutes),
     ),
 ];
 
 String sleepTimerLabel(PlaybackSession session) {
-  if (session.sleepAtEpisodeEnd) return '定时停止 · 本集播完后暂停';
+  if (session.sleepAtEpisodeEnd) return tr('定时停止 · 本集播完后暂停');
   final at = session.sleepAt;
-  if (at == null) return '定时停止';
+  if (at == null) return tr('定时停止');
   final time =
       '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
-  return '定时停止 · $time 暂停';
+  return tr('定时停止 · {0} 暂停', [time]);
 }
 
 class _Choice extends StatelessWidget {

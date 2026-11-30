@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../../app_language.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../playback_preferences.dart';
@@ -122,7 +123,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     if (!mounted) return;
     ScaffoldMessenger.of(
       context,
-    ).showSnackBar(const SnackBar(content: Text('播放偏好未能保存，请重试')));
+    ).showSnackBar(SnackBar(content: Text(tr('播放偏好未能保存，请重试'))));
   }
 
   Future<void> _change(Future<void> Function() change) async {
@@ -220,11 +221,11 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SheetHeader(
+          SheetHeader(
             children: [
               Expanded(
                 child: Text(
-                  '切换分季',
+                  tr('切换分季'),
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
               ),
@@ -260,15 +261,15 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
       return;
     }
     if (!await _session.playSeason(season) && mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('${season.label}切换失败，请稍后重试')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr('{0}切换失败，请稍后重试', [season.label]))),
+      );
     }
   }
 
   Future<void> _openSpeed({BuildContext? anchor}) => _choices(
     anchor: anchor,
-    title: '倍速',
+    title: tr('倍速'),
     choices: [
       for (final speed in playbackSpeeds)
         (
@@ -317,7 +318,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
               IconButton(
                 onPressed: () => Navigator.pop(context),
                 icon: const Icon(Icons.close_rounded),
-                tooltip: '关闭',
+                tooltip: tr('关闭'),
               ),
           ],
         ),
@@ -373,29 +374,29 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
           store: widget.store,
           controller: _inputs,
           child: Stack(
-              fit: StackFit.expand,
-              children: [
-                CoverBackdrop(
-                  drama: _session.detail.drama,
-                  sigma: 48,
-                  opacity: 1,
-                  overlay: const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Color(0x59000000), Color(0xB3000000)],
-                  ),
+            fit: StackFit.expand,
+            children: [
+              CoverBackdrop(
+                drama: _session.detail.drama,
+                sigma: 48,
+                opacity: 1,
+                overlay: const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x59000000), Color(0xB3000000)],
                 ),
-                LayoutBuilder(
-                  builder: (context, box) {
-                    if (box.maxWidth >= 820) {
-                      return SafeArea(child: _desktopWide(box));
-                    }
-                    if (box.maxWidth > box.maxHeight && box.maxWidth >= 600) {
-                      return SafeArea(child: _compactWide(box));
-                    }
-                    return _narrow();
-                  },
-                ),
+              ),
+              LayoutBuilder(
+                builder: (context, box) {
+                  if (box.maxWidth >= 820) {
+                    return SafeArea(child: _desktopWide(box));
+                  }
+                  if (box.maxWidth > box.maxHeight && box.maxWidth >= 600) {
+                    return SafeArea(child: _compactWide(box));
+                  }
+                  return _narrow();
+                },
+              ),
             ],
           ),
         ),
@@ -549,8 +550,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                 child: Row(
                   spacing: 8,
                   children: [
-                    const Text(
-                      '选集',
+                    Text(
+                      tr('选集'),
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 16,
@@ -579,7 +580,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                             minimumSize: const Size(0, 34),
                           ),
                           icon: const Icon(Icons.layers_rounded, size: 16),
-                          label: Text(currentSeason?.label ?? '分季'),
+                          label: Text(currentSeason?.label ?? tr('分季')),
                         ),
                       ),
                   ],
@@ -627,7 +628,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                 onPressed: () => unawaited(Navigator.maybePop(context)),
                 icon: const Icon(Icons.arrow_back_rounded),
                 color: Colors.white,
-                tooltip: '返回',
+                tooltip: tr('返回'),
               ),
               if (home) const PlayerHomeButton(),
               Expanded(
@@ -664,7 +665,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                   onPressed: mini,
                   icon: const Icon(Icons.picture_in_picture_alt_rounded),
                   color: Colors.white.withValues(alpha: .85),
-                  tooltip: '小窗播放',
+                  tooltip: tr('小窗播放'),
                 ),
             ],
           ),
@@ -680,7 +681,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             onPressed: () => unawaited(Navigator.maybePop(context)),
             icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
             color: Colors.white,
-            tooltip: '返回',
+            tooltip: tr('返回'),
           ),
           if (home) const PlayerHomeButton(),
           Expanded(
@@ -721,7 +722,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
               ),
               TextButton(
                 onPressed: _session.saveProgress,
-                child: const Text('重试保存'),
+                child: Text(tr('重试保存')),
               ),
             ],
           ),
@@ -959,7 +960,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
           onPressed: _session.toggleMute,
           icon: Icon(icon, size: 20),
           color: Colors.white.withValues(alpha: .78),
-          tooltip: volume == 0 ? '取消静音' : '静音',
+          tooltip: volume == 0 ? tr('取消静音') : tr('静音'),
           visualDensity: VisualDensity.compact,
         ),
         Expanded(
@@ -978,7 +979,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
               slider: Slider(
                 value: volume,
                 max: 100,
-                semanticFormatterCallback: (value) => '音量 ${value.round()}%',
+                semanticFormatterCallback: (value) =>
+                    tr('音量 {0}%', [value.round()]),
                 onChanged: _session.setVolume,
               ),
             ),
@@ -1038,7 +1040,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
           icon: const Icon(Icons.skip_previous_rounded, size: 40),
           color: Colors.white,
           disabledColor: Colors.white38,
-          tooltip: '上一集',
+          tooltip: tr('上一集'),
         ),
         SizedBox.square(
           dimension: 72,
@@ -1059,7 +1061,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                     size: 60,
                   ),
                   color: Colors.white,
-                  tooltip: session.paused ? '播放' : '暂停',
+                  tooltip: session.paused ? tr('播放') : tr('暂停'),
                 ),
         ),
         IconButton(
@@ -1067,7 +1069,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
           icon: const Icon(Icons.skip_next_rounded, size: 40),
           color: Colors.white,
           disabledColor: Colors.white38,
-          tooltip: '下一集',
+          tooltip: tr('下一集'),
         ),
         IconButton(
           onPressed: hasSidebar
@@ -1077,7 +1079,9 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
           color: sidebarOpen
               ? Theme.of(context).colorScheme.primary
               : Colors.white,
-          tooltip: hasSidebar ? (sidebarOpen ? '收起选集' : '展开选集') : '选集',
+          tooltip: hasSidebar
+              ? (sidebarOpen ? tr('收起选集') : tr('展开选集'))
+              : tr('选集'),
         ),
       ],
     );
@@ -1106,14 +1110,14 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             onPressed: _openDownloads,
             icon: const Icon(Icons.download_rounded),
             color: idle,
-            tooltip: '下载选集',
+            tooltip: tr('下载选集'),
           ),
         if (castSupported)
           IconButton(
             onPressed: () => unawaited(startCast(context, session)),
             icon: const Icon(Icons.cast_rounded),
             color: idle,
-            tooltip: '投屏',
+            tooltip: tr('投屏'),
           ),
         Builder(
           builder: (anchor) => IconButton(
@@ -1130,7 +1134,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                 unawaited(_openSettings(anchor: wide ? anchor : null)),
             icon: const Icon(Icons.more_horiz_rounded),
             color: idle,
-            tooltip: '播放设置',
+            tooltip: tr('播放设置'),
           ),
         ),
       ],

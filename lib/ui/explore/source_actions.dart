@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../search/search_page.dart';
@@ -16,7 +17,7 @@ Future<void> pickSource(BuildContext anchor, LocalStore store) async {
     if (!anchor.mounted) return;
     ScaffoldMessenger.maybeOf(
       anchor,
-    )?.showSnackBar(const SnackBar(content: Text('未能切换站源，请重试')));
+    )?.showSnackBar(SnackBar(content: Text(tr('未能切换站源，请重试'))));
   }
 }
 

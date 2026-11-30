@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 
+import '../../app_language.dart';
 import '../../app_device.dart';
 import '../../core_bridge.dart';
 import '../../local_store.dart';
@@ -36,6 +37,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   final _pageScope = FocusScopeNode(debugLabel: 'playbackPage');
   final _pip = PictureInPicture.instance;
   late bool _wideVideo = _measure();
+
   /// 自动横屏只做一次：避免用户手动转回竖屏后又被拉回去。
   bool _autoLandscapeApplied = false;
   late bool _audio = _session.audio;
@@ -104,12 +106,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     final duration = session.lastKnownDuration;
     if (jobId == null || jobId.isEmpty) return;
     unawaited(
-      _settleDownload(
-        jobId,
-        duration,
-        session.repository,
-        _tvFormFactor,
-      ),
+      _settleDownload(jobId, duration, session.repository, _tvFormFactor),
     );
   }
 
@@ -141,11 +138,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     } catch (_) {}
   }
 
-  void _promptKeep(
-    DownloadJob job,
-    AppRepository repository,
-    bool television,
-  ) {
+  void _promptKeep(DownloadJob job, AppRepository repository, bool television) {
     final navigator = _navigator;
     if (navigator == null || !navigator.mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -236,7 +229,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
   String? _autoLandscapeBlocked() {
     if (_autoLandscapeApplied) return 'done';
     if (!mounted) return 'unmounted';
-    if (!widget.store.playbackPreferences.autoLandscapeForWide) return 'disabled';
+    if (!widget.store.playbackPreferences.autoLandscapeForWide) {
+      return 'disabled';
+    }
     if (!_wideVideo) return 'notWide';
     // 宽高还没确认时不要动方向，否则会先转横屏再被后面的尺寸变化打回竖屏。
     if (!_session.naturalKnown) return 'aspectUnknown';
@@ -395,7 +390,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
             body: Center(
               child: OutlinedButton(
                 onPressed: () => unawaited(_enterMini()),
-                child: const Text('返回播放器'),
+                child: Text(tr('返回播放器')),
               ),
             ),
           )
@@ -426,17 +421,20 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (desktopPlatform) {
       final size = MediaQuery.sizeOf(context);
       return switch (form) {
+        FormFactor.phone when _padFullscreen.value => _padPage(context, mini),
         FormFactor.phone
             when _wideVideo &&
                 !widget.store.playbackPreferences.portraitStyleForWide =>
           LandscapePlayerPage(
             store: widget.store,
             handle: widget.handle,
+            onFullscreen: () => _padFullscreen.value = true,
             onMiniWindow: mini,
           ),
         FormFactor.phone => PortraitPlayerPage(
           store: widget.store,
           handle: widget.handle,
+          onShortcutFullscreen: () => _padFullscreen.value = true,
           onMiniWindow: mini,
         ),
         FormFactor.pad => _padPage(context, mini),
@@ -502,6 +500,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
             store: widget.store,
             handle: widget.handle,
             onFullscreen: _wideVideo ? () => _padFullscreen.value = true : null,
+            onShortcutFullscreen: desktopPlatform
+                ? () => _padFullscreen.value = true
+                : null,
             onMiniWindow: mini,
           );
   }

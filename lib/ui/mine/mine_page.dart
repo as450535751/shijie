@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../app_language.dart';
 import '../../download_converter.dart';
 import '../../merge_queue.dart';
 import '../../download_overview.dart';
@@ -86,18 +87,18 @@ class MinePage extends StatelessWidget {
       if (store.canDownload)
         _Entry(
           icon: Icons.download_rounded,
-          title: '下载',
+          title: tr('下载'),
           onTap: () => _openDownloads(context),
         ),
       if (store.profile.admin)
         _Entry(
           icon: Icons.extension_outlined,
-          title: '模块',
+          title: tr('模块'),
           onTap: () => _openModules(context),
         ),
       _Entry(
         icon: Icons.settings_outlined,
-        title: '设置',
+        title: tr('设置'),
         onTap: () => _openSettings(context),
       ),
     ],
@@ -117,8 +118,8 @@ class MinePage extends StatelessWidget {
       focusNode: focusNode,
       progress: total > 0 ? entry.episode / total : 0,
       caption: total > 0 && entry.episode >= total && entry.finished
-          ? '已看完'
-          : '看到第 ${entry.episode} 集',
+          ? tr('已看完')
+          : tr('看到第 {0} 集', [entry.episode]),
       tag: SourceSite.byId(drama.source).name,
       onTap: () => openPage<void>(
         context,
@@ -182,9 +183,7 @@ class MinePage extends StatelessWidget {
         final split = width >= side + gap + 400;
         final summary = Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _entries(context),
-          ],
+          children: [_entries(context)],
         );
         final recent = _showRecent
             ? Column(
@@ -210,7 +209,7 @@ class MinePage extends StatelessWidget {
         return ListView(
           padding: const EdgeInsets.only(bottom: 32),
           children: [
-            const PageHeader(title: '我的'),
+            PageHeader(title: tr('我的')),
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
               child: split
@@ -311,8 +310,9 @@ class MinePage extends StatelessWidget {
                         primary: true,
                         focusNode: recent.isEmpty ? entryFocus : null,
                         title: store.profile.name,
-                        subtitle:
-                            '${store.profile.admin ? '管理员' : '普通用户'} · 切换用户',
+                        subtitle: tr('{0} · 切换用户', [
+                          store.profile.admin ? tr('管理员') : tr('普通用户'),
+                        ]),
                         onTap: () => openUsers(context, store),
                       ),
                     ),
@@ -320,16 +320,16 @@ class MinePage extends StatelessWidget {
                       Expanded(
                         child: _TelevisionEntry(
                           icon: Icons.extension_outlined,
-                          title: '模块',
-                          subtitle: '安装与管理站源模块',
+                          title: tr('模块'),
+                          subtitle: tr('安装与管理站源模块'),
                           onTap: () => _openModules(context),
                         ),
                       ),
                     Expanded(
                       child: _TelevisionEntry(
                         icon: Icons.settings_outlined,
-                        title: '设置',
-                        subtitle: '外观、播放、站源与网络',
+                        title: tr('设置'),
+                        subtitle: tr('外观、播放、站源与网络'),
                         onTap: () => _openSettings(context),
                       ),
                     ),
@@ -502,13 +502,13 @@ class _AllHistoryTile extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 10),
-                const Text(
-                  '全部',
+                Text(
+                  tr('全部'),
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '$count 部',
+                  tr('{0} 部', [count]),
                   style: TextStyle(
                     fontSize: 13,
                     color: colors.onSurfaceVariant,
@@ -633,7 +633,7 @@ class _EmptyHistory extends StatelessWidget {
         children: [
           Icon(Icons.history_rounded, size: 32, color: colors.onSurfaceVariant),
           Text(
-            '还没有观看记录',
+            tr('还没有观看记录'),
             style: TextStyle(fontSize: 14, color: colors.onSurfaceVariant),
           ),
         ],

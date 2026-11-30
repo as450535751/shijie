@@ -37,6 +37,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Rational
 import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.OrientationEventListener
 import android.view.SurfaceHolder
 import android.view.WindowManager
@@ -78,6 +79,7 @@ class MainActivity : FlutterActivity() {
 
     private var webViewBridge: WebViewBridge? = null
     private var spiderBridge: SpiderBridge? = null
+    private var exoPlayer: ExoPlayerBridge? = null
     private var headroomReadAt = 0L
     private var thermalHeadroom: Double? = null
     private var deviceChannel: MethodChannel? = null
@@ -85,6 +87,44 @@ class MainActivity : FlutterActivity() {
     private var orientationListener: OrientationEventListener? = null
     private var orientationMode = "auto"
     private var heldOrientationMode: String? = null
+    private var consumingMouseBack = false
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) consumingMouseBack = false
+        super.onWindowFocusChanged(hasFocus)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val action = ev.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            val buttons = ev.buttonState
+            if (buttons == MotionEvent.BUTTON_SECONDARY || buttons == MotionEvent.BUTTON_BACK) {
+                consumingMouseBack = true
+                return true
+            }
+            consumingMouseBack = false
+        } else if (consumingMouseBack) {
+            if (action == MotionEvent.ACTION_UP) {
+                consumingMouseBack = false
+                @Suppress("DEPRECATION")
+                onBackPressed()
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                consumingMouseBack = false
+            }
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        val action = ev.actionMasked
+        if ((action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE) &&
+            (ev.actionButton == MotionEvent.BUTTON_SECONDARY || ev.actionButton == MotionEvent.BUTTON_BACK)
+        ) {
+            return true
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(scaleLargeCanvas(newBase))
@@ -298,6 +338,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        exoPlayer?.dispose()
+        exoPlayer = null
         pictureInPictureReceiver?.let { unregisterReceiver(it) }
         pictureInPictureReceiver = null
         super.onDestroy()
@@ -352,6 +394,8 @@ class MainActivity : FlutterActivity() {
 
         webViewBridge = WebViewBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         spiderBridge = SpiderBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        exoPlayer?.dispose()
+        exoPlayer = ExoPlayerBridge(this, flutterEngine.dartExecutor.binaryMessenger, flutterEngine.renderer)
         deviceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duanju/device")
             .also { channel ->
                 channel.setMethodCallHandler { call, result ->
