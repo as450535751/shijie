@@ -785,6 +785,20 @@ class PlaybackSession extends ChangeNotifier {
     return plan != null && plan.quality > 0 ? '自动（${plan.quality}P）' : '自动';
   }
 
+  bool _isUnexpectedPositionDrop(Duration position) {
+    if (_openedIndex != _index || _resumePosition < 15) return false;
+    final allowUntil = _seekAllowDropUntil;
+    if (allowUntil != null && DateTime.now().isBefore(allowUntil)) {
+      return false;
+    }
+    return position.inMilliseconds / 1000 < _resumePosition - 10;
+  }
+
+  Duration _effectivePosition(Duration position) =>
+      _isUnexpectedPositionDrop(position)
+      ? Duration(milliseconds: (_resumePosition * 1000).round())
+      : position;
+
   double get currentPosition =>
       _openedIndex == _index &&
           player.state.position > Duration.zero &&
