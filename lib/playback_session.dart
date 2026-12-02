@@ -246,7 +246,10 @@ class PlaybackSession extends ChangeNotifier {
       if (_closed || !_acceptErrors || _loading || _error != null) return;
       if (_health.stalled(
         position: player.state.position,
-        playing: player.state.playing && _playIntent,
+        playing:
+            (player.state.playing || player.state.buffering) &&
+            _playIntent &&
+            !player.state.completed,
         foreground: _foreground,
         now: DateTime.now(),
       )) {
