@@ -20,6 +20,7 @@ class _PlaybackRepository extends FakeRepository {
   final warmed = <({String session, int seconds})>[];
   var fallbacks = 0;
   var resolveFailure = '';
+  AppFailure? preloadFailure;
   var _sessions = 0;
 
   PlaybackPlan _plan({int route = 0}) {
@@ -60,6 +61,7 @@ class _PlaybackRepository extends FakeRepository {
     bool online = false,
   }) async {
     preloaded.add(episode.number);
+    if (preloadFailure case final failure?) throw failure;
     return _plan();
   }
 
@@ -764,6 +766,34 @@ void main() {
       expect(player.state.playing, isTrue);
     },
   );
+
+  testWidgets('next episode preload respects the native retry deadline', (
+    tester,
+  ) async {
+    final repository = _PlaybackRepository();
+    var now = DateTime.utc(2026, 12, 1);
+    final retryAt = now.add(const Duration(minutes: 2));
+    repository.preloadFailure = AppFailure('站源限流', retryAt: retryAt);
+    final preloader = PlaybackPreloader(repository, now: () => now);
+    addTearDown(preloader.dispose);
+    final episode = dramaDetail(_show, count: 2).episodes.last;
+
+    Future<void> prepare() async {
+      preloader.prepare(_show, episode);
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await prepare();
+    now = retryAt.subtract(const Duration(seconds: 1));
+    await prepare();
+    expect(repository.preloaded, [2]);
+
+    repository.preloadFailure = null;
+    now = retryAt;
+    await prepare();
+    expect(repository.preloaded, [2, 2]);
+    expect(preloader.ready, isTrue);
+  });
 
   test('the next episode waits paused in the standby player', () async {
     final repository = _PlaybackRepository();
