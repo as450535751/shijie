@@ -239,7 +239,6 @@ private class ExoPlayerInstance(
                 textures = textures,
                 handler = handler,
                 onCropChanged = ::emitVideoCrop,
-                onFrameDelivered = ::handleSurfaceFrameDelivered,
             )
         } else {
             ProducerSurfaceHost(
@@ -574,10 +573,6 @@ private class ExoPlayerInstance(
 
     private fun emitProgress(force: Boolean) {
         if (disposed) return
-        if (!videoFrameObserved && hasPlayableVideoTrack && hasNewRenderedFrame()) {
-            videoFrameObserved = true
-            cancelFirstFrameWatchdog()
-        }
         val positionMs = player.currentPosition.coerceAtLeast(0L)
         val rawDuration = player.duration
         val durationMs = if (rawDuration != C.TIME_UNSET && rawDuration >= 0L) rawDuration else 0L
@@ -605,20 +600,6 @@ private class ExoPlayerInstance(
                 "bufferedMs" to bufferedMs,
                 "durationMs" to durationMs,
                 "firstFrameTag" to if (videoFrameObserved) currentTag else null,
-            ),
-        )
-    }
-
-    private fun emitVideoCrop(left: Double, top: Double, right: Double, bottom: Double) {
-        if (disposed) return
-        emit(
-            id,
-            mapOf(
-                "type" to "videoCrop",
-                "left" to left,
-                "top" to top,
-                "right" to right,
-                "bottom" to bottom,
             ),
         )
     }
@@ -691,7 +672,6 @@ private class ExoPlayerInstance(
         } else {
             handler.removeCallbacks(progressPoller)
         }
-        updateFirstFrameWatchdog()
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -699,22 +679,9 @@ private class ExoPlayerInstance(
         watchedSinceMs = 0L
         emit(id, mapOf("type" to "playing", "playing" to isPlaying))
         if (isPlaying) scheduleProgress()
-        updateFirstFrameWatchdog()
     }
 
     override fun onRenderedFirstFrame() {
-        if (disposed) return
-        videoFrameObserved = true
-        cancelFirstFrameWatchdog()
-    }
-
-    override fun onRenderedFirstFrame() {
-        if (disposed || surfaceHost.tracksFrameDelivery) return
-        videoFrameObserved = true
-        cancelFirstFrameWatchdog()
-    }
-
-    private fun handleSurfaceFrameDelivered() {
         if (disposed) return
         videoFrameObserved = true
         watchedSinceMs = 0L
@@ -779,7 +746,6 @@ private class ExoPlayerInstance(
             ),
         )
         emitVideoSize(player.videoSize)
-        updateFirstFrameWatchdog()
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -854,7 +820,6 @@ private class ExoPlayerInstance(
         if (disposed) return
         disposed = true
         handler.removeCallbacks(progressPoller)
-        cancelFirstFrameWatchdog()
         player.removeListener(this)
         player.setVideoSurface(null)
         player.release()
@@ -887,7 +852,6 @@ private class ProducerSurfaceHost(
     override val surface: Surface?
         get() = producer.surface
     override val handlesCropAndRotation: Boolean = producer.handlesCropAndRotation()
-    override val tracksFrameDelivery: Boolean = false
 
     override fun setSize(width: Int, height: Int) {
         producer.setSize(width, height)
@@ -910,7 +874,6 @@ private class ImageReaderSurfaceHost(
     textures: TextureRegistry,
     handler: Handler,
     private val onCropChanged: (Double, Double, Double, Double) -> Unit,
-    private val onFrameDelivered: () -> Unit,
 ) : VideoSurfaceHost {
     private val entry: TextureRegistry.ImageTextureEntry = textures.createImageTexture()
     private val reader: ImageReader = createImageReader()
@@ -964,7 +927,6 @@ private class ImageReaderSurfaceHost(
     override val surface: Surface
         get() = reader.surface
     override val handlesCropAndRotation: Boolean = false
-    override val tracksFrameDelivery: Boolean = true
 
     override fun setSize(width: Int, height: Int) {
         if (expectedWidth == width && expectedHeight == height) return
