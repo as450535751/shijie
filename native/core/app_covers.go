@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,16 +28,43 @@ const nativeCoverCacheBytes = 256 << 20
 const nativeCoverCacheEntries = 2000
 const nativeCoverTTL = 30 * 24 * time.Hour
 
+var errInvalidLegacyCover = errors.New("海报解码失败：站源未返回有效海报")
+
 type nativeCoverEntry struct {
 	size      int64
+	thumbSize int64
 	updatedAt time.Time
 	usedAt    time.Time
+	retryAt   time.Time
 }
 
 type nativeCoverCall struct {
-	done chan struct{}
-	path string
-	err  error
+	done       chan struct{}
+	path       string
+	err        error
+	cancel     context.CancelFunc
+	waiters    int
+	background bool
+}
+
+type coverValidators struct {
+	ETag         string
+	LastModified string
+}
+
+type coverDownload struct {
+	data        []byte
+	validators  coverValidators
+	notModified bool
+}
+
+type coverFetchRequest struct {
+	dramaID   string
+	source    string
+	address   string
+	referer   string
+	kind      string
+	transform imageTransformProvider
 }
 
 type nativeCoverCache struct {
@@ -44,7 +73,9 @@ type nativeCoverCache struct {
 	mu          sync.Mutex
 	entries     map[string]nativeCoverEntry
 	pending     map[string]*nativeCoverCall
+	refreshing  bool
 	slots       chan struct{}
+	thumbSlots  chan struct{}
 	repairSlots chan struct{}
 	repairs     map[string]*nativeCoverRepair
 	size        int64
@@ -55,7 +86,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 	cache := &nativeCoverCache{
 		directory: filepath.Join(directory, "covers-v1"), downloader: downloader,
 		entries: map[string]nativeCoverEntry{}, pending: map[string]*nativeCoverCall{},
-		slots: make(chan struct{}, 4), limit: nativeCoverCacheBytes,
+		slots: make(chan struct{}, 4), thumbSlots: make(chan struct{}, 2), limit: nativeCoverCacheBytes,
 		repairSlots: make(chan struct{}, 1), repairs: map[string]*nativeCoverRepair{},
 	}
 	files, _ := os.ReadDir(cache.directory)
@@ -76,8 +107,12 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > nativeCoverMaxBytes {
 			continue
 		}
-		cache.entries[key] = nativeCoverEntry{size: info.Size(), updatedAt: info.ModTime(), usedAt: info.ModTime()}
-		cache.size += info.Size()
+		entry := nativeCoverEntry{size: info.Size(), updatedAt: info.ModTime(), usedAt: info.ModTime()}
+		if thumb, err := os.Stat(filepath.Join(cache.directory, key+".img.thumb")); err == nil && thumb.Mode().IsRegular() {
+			entry.thumbSize = thumb.Size()
+		}
+		cache.entries[key] = entry
+		cache.size += entry.size + entry.thumbSize
 	}
 	cache.prune("")
 	return cache
@@ -98,20 +133,43 @@ func ValidNativeCoverURL(address *url.URL) bool {
 
 func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDrama, force bool) (string, error) {
 	drama.Cover = cache.downloader.repairCover(drama)
-	address, err := url.Parse(drama.Cover)
-	if err != nil || !ValidNativeCoverURL(address) {
-		return "", errors.New("海报地址无效")
-	}
 	source := canonicalProviderSource(drama.Source)
 	if source == "" {
 		source = SourceFromDramaID(drama.ID)
 	}
-	referer := nativeCoverReferer(cache.downloader, source, drama.Cover)
-	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer))
+	return cache.loadImage(ctx, coverFetchRequest{
+		dramaID: drama.ID, source: source, address: drama.Cover, kind: "cover",
+		referer:   nativeCoverReferer(cache.downloader, source, drama.Cover),
+		transform: cache.imageTransformFor(source),
+	}, force)
+}
+
+func (cache *nativeCoverCache) imageTransformFor(source string) imageTransformProvider {
+	p, ok := cache.downloader.provider(source)
+	if !ok {
+		return nil
+	}
+	if transform, ok := providerAs[imageTransformProvider](p); ok {
+		return transform
+	}
+	return nil
+}
+
+func (cache *nativeCoverCache) loadImage(ctx context.Context, request coverFetchRequest, force bool) (string, error) {
+	address, err := url.Parse(request.address)
+	if err != nil || !ValidNativeCoverURL(address) {
+		return "", errors.New("海报地址无效")
+	}
+	identity := request.source + "\x00" + request.address + "\x00" + request.referer
+	if request.transform != nil {
+		revision := request.transform.imageTransformRevision()
+		identity += "\x00image-transform-v1\x00" + request.kind + "\x00" + hex.EncodeToString(revision[:])
+	}
+	digest := sha256.Sum256([]byte(identity))
 	key := hex.EncodeToString(digest[:])
 	path := filepath.Join(cache.directory, key+".img")
 	cache.mu.Lock()
-	fallback := ""
+	stale := false
 	if entry, found := cache.entries[key]; found {
 		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() == entry.size {
 			entry.usedAt = time.Now()
@@ -121,113 +179,293 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 				cache.mu.Unlock()
 				return path, nil
 			}
-			if !force {
-				fallback = path
+			stale = !force && request.transform == nil
+			if stale && (time.Now().Before(entry.retryAt) || cache.refreshing ||
+				len(cache.slots) >= cap(cache.slots)-1) {
+				cache.mu.Unlock()
+				return path, nil
 			}
 		} else {
 			delete(cache.entries, key)
-			cache.size -= entry.size
+			cache.size -= entry.size + entry.thumbSize
+			_ = os.Remove(path + ".thumb")
 		}
 	}
 	call := cache.pending[key]
 	if call == nil {
 		if len(cache.pending) >= 256 {
 			cache.mu.Unlock()
+			if stale {
+				return path, nil
+			}
 			return "", errors.New("海报正在加载，请稍后重试")
 		}
-		call = &nativeCoverCall{done: make(chan struct{})}
+		if stale {
+			select {
+			case cache.slots <- struct{}{}:
+				cache.refreshing = true
+			default:
+				cache.mu.Unlock()
+				return path, nil
+			}
+		}
+		work, cancel := context.WithTimeout(withProxySource(context.Background(), request.source), 25*time.Second)
+		call = &nativeCoverCall{done: make(chan struct{}), cancel: cancel, background: stale}
 		cache.pending[key] = call
-		go cache.fetch(key, drama, referer, fallback, call)
+		go cache.fetch(work, key, request, call)
 	}
+	if stale {
+		cache.mu.Unlock()
+		return path, nil
+	}
+	call.waiters++
 	cache.mu.Unlock()
 	select {
 	case <-ctx.Done():
+		cache.mu.Lock()
+		call.waiters--
+		if !call.background && call.waiters == 0 && cache.pending[key] == call {
+			delete(cache.pending, key)
+			call.cancel()
+		}
+		cache.mu.Unlock()
 		return "", ctx.Err()
 	case <-call.done:
 		return call.path, call.err
 	}
 }
 
-func (cache *nativeCoverCache) fetch(key string, drama LibraryDrama, referer, fallback string, call *nativeCoverCall) {
-	ctx, cancel := context.WithTimeout(withProxySource(context.Background(), drama.Source), 25*time.Second)
-	defer cancel()
-	var data []byte
-	var err error
-	select {
-	case cache.slots <- struct{}{}:
-		data, err = cache.download(ctx, drama.Cover, referer)
-		<-cache.slots
-	case <-ctx.Done():
-		err = ctx.Err()
-	}
+func (cache *nativeCoverCache) fetch(ctx context.Context, key string, request coverFetchRequest, call *nativeCoverCall) {
+	defer call.cancel()
 	path := filepath.Join(cache.directory, key+".img")
+	var validators coverValidators
+	if call.background && request.transform == nil {
+		if data, err := os.ReadFile(path + ".validators"); err == nil {
+			_ = json.Unmarshal(data, &validators)
+		}
+	}
+	var downloaded coverDownload
+	var err error
+	if call.background {
+		downloaded, err = cache.download(ctx, request, validators)
+		<-cache.slots
+	} else {
+		select {
+		case cache.slots <- struct{}{}:
+			downloaded, err = cache.download(ctx, request, validators)
+			<-cache.slots
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
+	defer close(call.done)
+	if call.background {
+		cache.refreshing = false
+	}
+	if cache.pending[key] != call {
+		call.err = context.Canceled
+		return
+	}
+	delete(cache.pending, key)
 	if err == nil {
-		err = writeNativeCacheFile(path, data)
+		err = ctx.Err()
+	}
+	now := time.Now()
+	if err == nil && downloaded.notModified {
+		err = os.Chtimes(path, now, now)
 		if err == nil {
-			cache.size -= cache.entries[key].size
-			now := time.Now()
-			cache.entries[key] = nativeCoverEntry{size: int64(len(data)), updatedAt: now, usedAt: now}
-			cache.size += int64(len(data))
+			entry := cache.entries[key]
+			entry.updatedAt = now
+			if entry.thumbSize != 0 {
+				_ = os.Chtimes(path+".thumb", now, now)
+			}
+			cache.entries[key] = entry
+			call.path = path
+		}
+	} else if err == nil && downloaded.data == nil {
+		cache.removeImage(key)
+	} else if err == nil {
+		err = writeNativeCacheFile(path, downloaded.data)
+		if err == nil {
+			previous := cache.entries[key]
+			cache.size -= previous.size + previous.thumbSize
+			_ = os.Remove(path + ".thumb")
+			cache.entries[key] = nativeCoverEntry{size: int64(len(downloaded.data)), updatedAt: now, usedAt: now}
+			cache.size += int64(len(downloaded.data))
+			if downloaded.validators == (coverValidators{}) {
+				_ = os.Remove(path + ".validators")
+			} else if data, encodeErr := json.Marshal(downloaded.validators); encodeErr == nil {
+				_ = writeNativeCacheFile(path+".validators", data)
+			}
 			cache.prune(key)
 			call.path = path
 		}
 	}
-	if err != nil && fallback != "" {
-		if _, statErr := os.Stat(fallback); statErr == nil {
-			call.path, err = fallback, nil
+	if call.background && err != nil {
+		if entry, ok := cache.entries[key]; ok {
+			entry.retryAt = now.Add(2 * time.Minute)
+			cache.entries[key] = entry
 		}
 	}
 	call.err = err
-	delete(cache.pending, key)
-	close(call.done)
-	if err != nil {
-		cache.downloader.recordDiagnostic(diagnosticEvent{Event: "cover_failed", Source: drama.Source, DramaID: drama.ID, Message: err.Error()})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		code := sourceErrorCode(err)
+		switch {
+		case errors.Is(err, errInvalidImageTransform):
+			code = "cover_transform_invalid"
+		case errors.Is(err, errInvalidTransformedImage), errors.Is(err, errInvalidLegacyCover):
+			code = "cover_decode"
+		}
+		cache.downloader.recordDiagnostic(diagnosticEvent{
+			Event: "cover_failed", Source: request.source, DramaID: request.dramaID, Code: code, Message: err.Error(),
+		})
 	}
 }
 
-func (cache *nativeCoverCache) download(ctx context.Context, address, referer string) ([]byte, error) {
+func (cache *nativeCoverCache) download(ctx context.Context, imageRequest coverFetchRequest, validators coverValidators) (coverDownload, error) {
+	address, referer := imageRequest.address, imageRequest.referer
+	var decoder imageTransformDecoder
+	if imageRequest.transform != nil {
+		transform, err := imageRequest.transform.imageTransform(ctx, imageRequest.kind, address)
+		if err != nil {
+			return coverDownload{}, err
+		}
+		if transform != nil {
+			decoder, err = transform.decoder()
+			if err != nil {
+				return coverDownload{}, err
+			}
+		}
+	}
+	if imageRequest.kind != "cover" && decoder == nil {
+		return coverDownload{}, nil
+	}
 	request, err := http.NewRequestWithContext(context.WithValue(ctx, nativeCoverNetworkKey{}, true), http.MethodGet, address, nil)
 	if err != nil {
-		return nil, err
+		return coverDownload{}, err
+	}
+	if decoder != nil && !imageRequest.transform.allowsImageAddress(request.URL) {
+		return coverDownload{}, errors.New("模块清单未声明访问图片地址")
 	}
 	request.Header.Set("User-Agent", UserAgent)
 	request.Header.Set("Referer", referer)
 	request.Header.Set("Accept", "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5")
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
+	if validators.ETag != "" {
+		request.Header.Set("If-None-Match", validators.ETag)
+	}
+	if validators.LastModified != "" {
+		request.Header.Set("If-Modified-Since", validators.LastModified)
+	}
 	client := *cache.downloader.client
+	if decoder != nil {
+		client.Jar = nil
+	}
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !ValidNativeCoverURL(request.URL) {
 			return errors.New("海报重定向地址无效")
 		}
-		request.Header.Set("Referer", referer)
+		request.Header.Del("If-None-Match")
+		request.Header.Del("If-Modified-Since")
+		if decoder == nil {
+			request.Header.Set("Referer", referer)
+			return nil
+		}
+		previous := via[len(via)-1]
+		if !imageRequest.transform.allowsImageAddress(request.URL) ||
+			previous.URL.Scheme == "https" && request.URL.Scheme != "https" {
+			return errors.New("图片重定向地址未获允许")
+		}
+		request.Header.Del("Referer")
+		if previous.URL.Scheme == request.URL.Scheme && strings.EqualFold(previous.URL.Host, request.URL.Host) {
+			if previousReferer := previous.Header.Get("Referer"); previousReferer != "" {
+				request.Header.Set("Referer", previousReferer)
+			}
+		}
 		return nil
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, err
+		return coverDownload{}, fmt.Errorf("%s 海报请求失败：%w", request.URL.Hostname(), classifyTransportFailure(err))
 	}
 	defer response.Body.Close()
+	failure := inspectSourceResponse(response, nil)
+	if failure.blocked() {
+		return coverDownload{}, failure
+	}
+	if response.StatusCode == http.StatusNotModified &&
+		(validators != (coverValidators{})) &&
+		response.Request != nil && response.Request.URL.String() == address {
+		return coverDownload{notModified: true}, nil
+	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("海报请求失败：HTTP %d", response.StatusCode)
+		prefix, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+		failure = inspectSourceResponse(response, prefix)
+		if failure.code == "" {
+			failure.code = "cover_http"
+		}
+		return coverDownload{}, fmt.Errorf("海报请求失败：%w", failure)
 	}
 	if response.ContentLength > nativeCoverMaxBytes {
-		return nil, errors.New("海报文件过大")
+		return coverDownload{}, errors.New("海报文件过大")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, nativeCoverMaxBytes+1))
 	if err != nil {
-		return nil, err
+		return coverDownload{}, err
 	}
 	if len(data) > nativeCoverMaxBytes {
-		return nil, errors.New("海报文件过大")
+		return coverDownload{}, errors.New("海报文件过大")
 	}
-	data = nativeDecodeCover(data)
 	if !nativeIsCoverImage(data) {
-		return nil, errors.New("站源未返回有效海报")
+		failure = inspectSourceResponse(response, data)
+		if failure.blocked() {
+			return coverDownload{}, failure
+		}
+		if isHTMLCoverResponse(response.Header.Get("Content-Type"), data) {
+			failure.code = "cover_html"
+			failure.reason = "海报地址返回了 HTML 页面"
+			return coverDownload{}, failure
+		}
 	}
-	return data, nil
+	if decoder != nil {
+		data, err = decoder.validatedImage(data)
+		if err != nil {
+			return coverDownload{}, err
+		}
+	} else {
+		data = nativeDecodeCover(data)
+		if !nativeIsCoverImage(data) {
+			return coverDownload{}, errInvalidLegacyCover
+		}
+	}
+	result := coverDownload{data: data}
+	if imageRequest.transform == nil && response.Request != nil && response.Request.URL.String() == address {
+		for _, pair := range []struct {
+			name string
+			dst  *string
+		}{
+			{"ETag", &result.validators.ETag}, {"Last-Modified", &result.validators.LastModified},
+		} {
+			if value := response.Header.Get(pair.name); len(value) <= 1024 {
+				*pair.dst = value
+			}
+		}
+	}
+	return result, nil
+}
+
+func isHTMLCoverResponse(contentType string, data []byte) bool {
+	prefix := bytes.TrimSpace(data[:min(len(data), 512)])
+	prefix = bytes.TrimSpace(bytes.TrimPrefix(prefix, []byte("\xef\xbb\xbf")))
+	if len(prefix) == 0 || prefix[0] != '<' {
+		return false
+	}
+	mediaType, _, _ := mime.ParseMediaType(contentType)
+	return mediaType == "text/html" || mediaType == "application/xhtml+xml" ||
+		strings.HasPrefix(http.DetectContentType(prefix), "text/html;")
 }
 
 func nativeDecodeCover(data []byte) []byte {
@@ -341,9 +579,20 @@ func (cache *nativeCoverCache) prune(keep string) {
 		if cache.size <= cache.limit && len(cache.entries) <= nativeCoverCacheEntries {
 			break
 		}
-		if err := os.Remove(filepath.Join(cache.directory, key+".img")); err == nil || errors.Is(err, os.ErrNotExist) {
-			cache.size -= cache.entries[key].size
-			delete(cache.entries, key)
-		}
+		cache.removeImage(key)
+	}
+}
+
+func (cache *nativeCoverCache) removeImage(key string) {
+	entry, ok := cache.entries[key]
+	if !ok {
+		return
+	}
+	path := filepath.Join(cache.directory, key+".img")
+	if err := os.Remove(path); err == nil || errors.Is(err, os.ErrNotExist) {
+		cache.size -= entry.size + entry.thumbSize
+		delete(cache.entries, key)
+		_ = os.Remove(path + ".validators")
+		_ = os.Remove(path + ".thumb")
 	}
 }

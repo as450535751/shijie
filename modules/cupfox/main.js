@@ -19,36 +19,40 @@ const searchPageLimit = 100;
 const pageSize = 20;
 
 // 分类 id 用站点 tid，会写进用户数据，发布后不能改
+// 分组按站点首页导航（/cupfox/fenlei1..4.html）+ 各频道 /vodshow/ 的「按类型」筛选块取：
+//   电影 8 项、电视剧 8 项、综艺 4 项 + 动漫 5 项（综艺不足五项，与动漫并组）、综合 5 项
+// 站点的「动画片」标签实测 0 条（/vodshow/donghuapian.html 共检索到 0 条结果），不收
 const baseCategories = [
-  { id: "1", name: "电影" },
-  { id: "2", name: "电视剧" },
-  { id: "3", name: "综艺" },
-  { id: "4", name: "动漫" },
-  { id: "6", name: "动作片" },
-  { id: "7", name: "喜剧片" },
-  { id: "8", name: "爱情片" },
-  { id: "9", name: "科幻片" },
-  { id: "10", name: "恐怖片" },
-  { id: "11", name: "剧情片" },
-  { id: "12", name: "战争片" },
-  { id: "31", name: "纪录片" },
-  { id: "13", name: "国产剧" },
-  { id: "14", name: "港剧" },
-  { id: "33", name: "台剧" },
-  { id: "15", name: "日剧" },
-  { id: "16", name: "韩剧" },
-  { id: "29", name: "欧美剧" },
-  { id: "30", name: "泰剧" },
-  { id: "34", name: "海外剧" },
-  { id: "20", name: "大陆综艺" },
-  { id: "21", name: "日韩综艺" },
-  { id: "22", name: "港台综艺" },
-  { id: "23", name: "欧美综艺" },
-  { id: "24", name: "国产动漫" },
-  { id: "25", name: "日韩动漫" },
-  { id: "26", name: "欧美动漫" },
-  { id: "36", name: "港台动漫" },
-  { id: "27", name: "海外动漫" },
+  { id: "1", name: "电影", group: "综合频道" },
+  { id: "2", name: "电视剧", group: "综合频道" },
+  { id: "3", name: "综艺", group: "综合频道" },
+  { id: "4", name: "动漫", group: "综合频道" },
+  { id: "all", name: "全部影片", group: "综合频道", tid: "19" },
+  { id: "6", name: "动作片", group: "电影" },
+  { id: "7", name: "喜剧片", group: "电影" },
+  { id: "8", name: "爱情片", group: "电影" },
+  { id: "9", name: "科幻片", group: "电影" },
+  { id: "10", name: "恐怖片", group: "电影" },
+  { id: "11", name: "剧情片", group: "电影" },
+  { id: "12", name: "战争片", group: "电影" },
+  { id: "31", name: "记录片", group: "电影" },
+  { id: "13", name: "国产剧", group: "电视剧" },
+  { id: "14", name: "港剧", group: "电视剧" },
+  { id: "33", name: "台湾剧", group: "电视剧" },
+  { id: "15", name: "日剧", group: "电视剧" },
+  { id: "16", name: "韩剧", group: "电视剧" },
+  { id: "29", name: "欧美剧", group: "电视剧" },
+  { id: "30", name: "泰剧", group: "电视剧" },
+  { id: "34", name: "海外剧", group: "电视剧" },
+  { id: "20", name: "大陆综艺", group: "综艺动漫" },
+  { id: "21", name: "日韩综艺", group: "综艺动漫" },
+  { id: "22", name: "港台综艺", group: "综艺动漫" },
+  { id: "23", name: "欧美综艺", group: "综艺动漫" },
+  { id: "24", name: "国产动漫", group: "综艺动漫" },
+  { id: "25", name: "日韩动漫", group: "综艺动漫" },
+  { id: "26", name: "欧美动漫", group: "综艺动漫" },
+  { id: "36", name: "港台动漫", group: "综艺动漫" },
+  { id: "27", name: "海外动漫", group: "综艺动漫" },
 ];
 
 // ========== 【工具】 ==========
@@ -81,6 +85,13 @@ function stripTags(text) {
   value = value.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]*>/g, " ");
   value = unescapeText(value);
   return clean(value);
+}
+
+// 简介限长：detail 的 intro 不超过 600 字
+function truncateText(text, max) {
+  var value = clean(text);
+  if (max <= 0 || value.length <= max) return value;
+  return value.slice(0, max).replace(/[\s，、]+$/, "") + "…";
 }
 
 function attr(node, name) {
@@ -183,10 +194,19 @@ function fetchJson(path, referer) {
   }
 }
 
-function categoryTid(category) {
+function categoryEntry(category) {
   var value = clean(category);
-  if (value === "") return baseCategories[0].id;
-  return value;
+  for (var i = 0; i < baseCategories.length; i++) {
+    if (baseCategories[i].id === value) return baseCategories[i];
+  }
+  return null;
+}
+
+// 分类 id → 站点 tid。「all」走 tid=19（站点「全部」聚合，54663 条，真分页）
+function categoryTid(category) {
+  var entry = categoryEntry(category);
+  if (entry === null) return baseCategories[0].tid || "1";
+  return entry.tid || entry.id;
 }
 
 // ========== 【解析】列表（JSON） ==========
@@ -371,11 +391,13 @@ function parseChapters(tree, sourceId) {
   var panes = collect(tree, function (node) {
     return node.tag === "div" && /^playlist\d+$/.test(attr(node, "id"));
   });
+  // 多线路判据是「线路块数量 > 1」，不是「单块链接数 > 1」（剧场版每条线路只有 1 集）
+  var multiLine = panes.length > 1;
   var chapters = [];
-  var usedEpisode = {};
+  var seen = {};
   for (var p = 0; p < panes.length; p++) {
     var paneId = attr(panes[p], "id");
-    var lineName = lineNames[paneId] || "";
+    var lineName = lineNames[paneId] || ("线路" + (p + 1));
     var links = collect(panes[p], function (node) {
       return node.tag === "a" && /\/play\/\d+-\d+-\d+\.html/.test(attr(node, "href"));
     });
@@ -385,15 +407,15 @@ function parseChapters(tree, sourceId) {
       if (!match) continue;
       var sid = match[2];
       var nid = match[3];
-      // 同一集号只保留首条线路，避免多线路把分集列表撑成重复条目
-      if (usedEpisode[nid]) continue;
-      usedEpisode[nid] = true;
-      var rawTitle = stripTags(nodeText(links[i])) || ("第 " + (i + 1) + " 集");
-      var label = panes.length > 1 && lineName !== "" ? lineName + " · " + rawTitle : rawTitle;
+      // 线路 × 集 全展开：去重只看「同一条线路的同一集」，否则多线路会被削成一条
+      var key = sid + "-" + nid;
+      if (seen[key]) continue;
+      seen[key] = true;
+      var rawTitle = stripTags(nodeText(links[i])) || ("第 " + (Number(nid) || i + 1) + " 集");
       chapters.push({
-        id: host.chapterId(sourceId, sid + "-" + nid),
+        id: host.chapterId(sourceId, key),
         source: host.source,
-        title: label,
+        title: multiLine ? (lineName + " \u00b7 " + rawTitle) : rawTitle,
         currentEpisode: episodeCountOf(rawTitle, Number(nid) || i + 1),
         pageUrl: absolute(href),
         referer: site + "/",
@@ -414,7 +436,7 @@ function parseDetail(html, sourceId) {
   if (title === "") title = "影片 " + sourceId;
 
   var info = parseInfoRows(detailNode);
-  var intro = parseIntro(tree);
+  var intro = truncateText(parseIntro(tree), 600);
   var chapters = parseChapters(tree, sourceId);
   var status = statusOf(info.state);
 
@@ -492,6 +514,65 @@ function parsePlay(html) {
   return { url: url, from: from };
 }
 
+// ========== 【解析】清晰度 ==========
+
+// 画面高度折算清晰度档：常规比例按高度，超宽银幕（高/宽 < 0.5）按宽度档
+// 实测清单：RESOLUTION=1280x720 → 720；1920x1040 → 1080；1080x458 → 1080
+function qualityTier(value) {
+  const tiers = [144, 240, 360, 480, 540, 720, 1080, 1440, 2160];
+  const size = Number(value) || 0;
+  if (size <= 0) return 0;
+  for (const tier of tiers) if (Math.abs(size - tier) <= tier * 0.12) return tier;
+  return 0;
+}
+
+// 清晰度按画面高度取标准档（±12% 内归到最近的档）。
+// 对不上标准档的分辨率（如 1080x608）回 0：不显示标签，而不是编一个 608P。
+function qualityOf(width, height) {
+  const byHeight = qualityTier(height);
+  if (byHeight > 0) return byHeight;
+  if (Number(width) > 0 && Number(width) === Number(height)) return qualityTier(width);
+  return 0;
+}
+
+function playListOf(address, referer) {
+  try {
+    var response = host.fetchPlaylist({ url: address, referer: referer });
+    return String((response && response.playlist) || "");
+  } catch (error) {
+    return "";
+  }
+}
+
+// master 展开：每个 #EXT-X-STREAM-INF 一条；没有 STREAM-INF 返回空
+function variantsOf(playlist, address) {
+  var lines = String(playlist || "").split(/\r?\n/);
+  var pending = "";
+  var out = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = clean(lines[i]);
+    if (line === "") continue;
+    if (line.indexOf("#EXT-X-STREAM-INF") === 0) {
+      pending = line;
+      continue;
+    }
+    if (line.charAt(0) === "#" || pending === "") continue;
+    var resolution = /RESOLUTION=(\d+)x(\d+)/i.exec(pending);
+    var quality = resolution ? qualityOf(resolution[1], resolution[2]) : 0;
+    out.push({
+      url: absolute(host.resolveUrl(address, line)),
+      referer: site + "/",
+      quality: quality,
+      qualityLabel: quality > 0 ? quality + "P" : "",
+    });
+    pending = "";
+  }
+  out.sort(function (left, right) {
+    return Number(right.quality) - Number(left.quality);
+  });
+  return out;
+}
+
 // ========== 【导出】 ==========
 
 module.exports = {
@@ -516,7 +597,11 @@ module.exports = {
     }
     var items = [];
     for (var i = 0; i < baseCategories.length; i++) {
-      items.push({ id: baseCategories[i].id, name: baseCategories[i].name });
+      items.push({
+        id: baseCategories[i].id,
+        name: baseCategories[i].name,
+        group: baseCategories[i].group,
+      });
     }
     try {
       host.cacheSet("categories", JSON.stringify(items), 12 * 3600 * 1000);
@@ -555,8 +640,8 @@ module.exports = {
       throw new Error(siteName + "列表接口返回异常");
     }
 
-    var fallbackName = "";
-    for (var c = 0; c < baseCategories.length; c++) if (baseCategories[c].id === tid) fallbackName = baseCategories[c].name;
+    var entry = categoryEntry(selected) || categoryEntry("");
+    var fallbackName = entry === null ? "" : entry.name;
     var items = listFromJson(data, fallbackName);
     var pageCount = Number(data.pagecount) || 0;
 
@@ -616,12 +701,16 @@ module.exports = {
 
     var html = fetchHtml(pageUrl, site + "/");
     var media = parsePlay(html);
-    var quality = media.from === "ffm3u8" ? 0 : 0;
-    return {
-      url: media.url,
-      referer: site + "/",
-      quality: quality,
-      variants: [{ url: media.url, referer: site + "/", quality: quality }],
-    };
+    var referer = site + "/";
+    var playlist = playListOf(media.url, referer);
+    var variants = playlist === "" ? [] : variantsOf(playlist, media.url);
+    // 真多码率才给 variants；单档 master 只回 quality；普通清单 quality 0
+    if (variants.length > 1) {
+      return Object.assign({}, variants[0], { variants: variants });
+    }
+    var quality = variants.length === 1 ? variants[0].quality : 0;
+    var result = { url: media.url, referer: referer, quality: quality };
+    if (quality > 0) result.qualityLabel = quality + "P";
+    return result;
   },
 };

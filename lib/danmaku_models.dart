@@ -85,9 +85,7 @@ class DanmakuPage {
           color: rawColor is int && rawColor >= 0 && rawColor <= 0xFFFFFF
               ? rawColor
               : 0,
-          size: rawSize is int && rawSize >= 12 && rawSize <= 64
-              ? rawSize
-              : 0,
+          size: rawSize is int && rawSize >= 12 && rawSize <= 64 ? rawSize : 0,
           mode: rawMode is int && rawMode >= 1 && rawMode <= 8 ? rawMode : 0,
         ),
       );

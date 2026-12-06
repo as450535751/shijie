@@ -71,9 +71,9 @@ func tvboxGroupName(sub *tvboxSubscriptionState) string {
 	if name == "" {
 		name = tvboxDefaultName(sub.URL)
 	}
-	if len([]rune(name)) > 8 {
+	if len([]rune(name)) > 20 {
 		runes := []rune(name)
-		return string(runes[:8])
+		return string(runes[:20])
 	}
 	return name
 }

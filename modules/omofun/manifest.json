@@ -29,6 +29,7 @@
   ],
   "baseUrl": "https://cn.agekkkk.com",
   "allowEmptyCatalog": true,
+  "hostRotation": true,
   "customAction": {
     "label": "换源",
     "description": "站点换域名时从发布页抓新线路并测速"

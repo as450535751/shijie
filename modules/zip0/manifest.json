@@ -5,7 +5,7 @@
   "runtime": "js",
   "api": 1,
   "adult": false,
-  "description": "zip0 聚合站：分类浏览、搜索、多集选集、直链播放。",
+  "description": "zip0 聚合站：分类浏览（频道 + 题材二级）、搜索、多集选集、直链播放与清晰度识别。",
   "capabilities": [
     "search"
   ],
@@ -22,13 +22,31 @@
     "*.dytt-network.com",
     "v.fengbao14.com",
     "*.fengbao14.com",
-    "*.yzzyimages.com"
+    "*.yzzyimages.com",
+    "*.feifei-play.com",
+    "*.ffzy-bofang.com",
+    "*.ffzy-online6.com",
+    "*.dyttzyv.com",
+    "*.dytt-cinema.com",
+    "*.jisuzyv.com",
+    "*.maowushi.com",
+    "*.zuidazym3u8.com",
+    "*.ddbbffcdn.com"
   ],
   "hostSuffixes": [
     "zip0.com",
     "dytt-tupian.com",
     "dytt-network.com",
     "fengbao14.com",
-    "yzzyimages.com"
+    "yzzyimages.com",
+    "feifei-play.com",
+    "ffzy-bofang.com",
+    "ffzy-online6.com",
+    "dyttzyv.com",
+    "dytt-cinema.com",
+    "jisuzyv.com",
+    "maowushi.com",
+    "zuidazym3u8.com",
+    "ddbbffcdn.com"
   ]
 }

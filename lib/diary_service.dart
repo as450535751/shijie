@@ -66,6 +66,24 @@ class DiaryService {
             final name = event['event'] as String? ?? '';
             if (name.startsWith('stream.')) {
               lines.add(_nativeLine(event, name.substring('stream.'.length)));
+            } else if (name == 'module' ||
+                name == 'module_load' ||
+                name.startsWith('module.')) {
+              final time = DateTime.parse(event['time'] as String).toLocal();
+              lines.add(
+                [
+                      '[${_clock(time)}] [模块:${event['source'] ?? ''}]',
+                      event['host'],
+                      if (event['httpStatus'] != null)
+                        'HTTP ${event['httpStatus']}',
+                      if (event['elapsedMs'] != null)
+                        '${event['elapsedMs']} ms',
+                      event['message'],
+                    ]
+                    .whereType<String>()
+                    .where((part) => part.isNotEmpty)
+                    .join(' '),
+              );
             } else if (name == 'video.decoder') {
               final time = DateTime.parse(event['time'] as String).toLocal();
               lines.add('[${_clock(time)}] [Video] ${event['message']}');

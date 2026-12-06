@@ -86,7 +86,7 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama LibraryDrama, f
 	return address, err
 }
 
-func (engine *nativeEngine) loadCover(ctx context.Context, drama LibraryDrama, force bool) (map[string]any, error) {
+func (engine *nativeEngine) loadCover(ctx context.Context, drama LibraryDrama, force, thumbnail bool) (map[string]any, error) {
 	engine.mu.Lock()
 	for _, cached := range engine.catalogs[drama.Source] {
 		if cached.ID == drama.ID && drama.Cover == "" && cached.Cover != "" {
@@ -108,7 +108,15 @@ func (engine *nativeEngine) loadCover(ctx context.Context, drama LibraryDrama, f
 	if address != "" && address != drama.Cover {
 		engine.saveCoverAddress(drama.ID, address)
 	}
+	original := path
+	if thumbnail {
+		path = engine.covers.thumbnail(ctx, original)
+	}
 	file, err := os.Open(path)
+	if err != nil && path != original {
+		path = original
+		file, err = os.Open(original)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +147,7 @@ func (engine *nativeEngine) saveCoverAddress(id, address string) {
 }
 
 func (engine *nativeEngine) prepareCover(ctx context.Context, drama LibraryDrama) (any, error) {
-	result, err := engine.loadCover(ctx, drama, false)
+	result, err := engine.loadCover(ctx, drama, false, false)
 	if err != nil {
 		return nil, err
 	}

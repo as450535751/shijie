@@ -11,6 +11,8 @@ import (
 
 type nativePlaybackChoice struct {
 	source        string
+	dramaID       string
+	episodeIndex  int
 	danmakuID     string
 	danmakuFile   string
 	danmakuSource string
@@ -21,17 +23,32 @@ type nativePlaybackChoice struct {
 	qualities     []int
 	streamSession string
 	created       time.Time
+	pinned        bool
 }
+
+var (
+	errNativePlaybackCapacity = errors.New("播放会话已满，请稍后重试")
+	errNativePlaybackExpired  = errors.New("播放线路已失效，请重新解析播放")
+)
 
 func nativePlaybackChoices(media ProviderMedia, quality int) nativePlaybackChoice {
 	choice := nativePlaybackChoice{qualities: []int{}}
-	seen := map[string]bool{}
+	type routeIdentity struct {
+		url, referer, cencKey, hlsKey string
+		credentials                   MediaCredentials
+		hasCredentials                bool
+	}
+	seen := map[routeIdentity]bool{}
 	qualities := map[int]bool{}
 	for _, option := range append([]ProviderMedia{media}, media.Variants...) {
 		if !IsProviderHTTPMediaURL(option.URL) {
 			continue
 		}
-		identity := option.URL + "\x00" + option.Referer + "\x00" + hex.EncodeToString(option.CENCKey) + "\x00" + hex.EncodeToString(option.HLSKey)
+		identity := routeIdentity{url: option.URL, referer: option.Referer, cencKey: string(option.CENCKey), hlsKey: string(option.HLSKey)}
+		if option.Credentials != nil {
+			identity.hasCredentials = true
+			identity.credentials = *option.Credentials
+		}
 		if seen[identity] {
 			continue
 		}
@@ -79,6 +96,17 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	if choice.index < 0 || choice.index >= len(choice.media) {
 		return nativePlan{}, errors.New("该集没有其他可用的播放线路")
 	}
+	now := time.Now()
+	for choice.index < len(choice.media) {
+		credentials := choice.media[choice.index].Credentials
+		if credentials == nil || credentials.Expires.IsZero() || now.Before(credentials.Expires) {
+			break
+		}
+		choice.index++
+	}
+	if choice.index == len(choice.media) {
+		return nativePlan{}, errors.New("播放凭证已过期，请重新解析播放")
+	}
 	media := choice.media[choice.index]
 	if !IsProviderHTTPMediaURL(media.URL) {
 		return nativePlan{}, errors.New("站源未返回有效的播放地址")
@@ -94,9 +122,6 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 		RouteIndex: choice.index, RouteCount: len(choice.media), Session: hex.EncodeToString(tokenBytes),
 	}
 	if media.Credentials != nil && !media.Credentials.Expires.IsZero() {
-		if !time.Now().Before(media.Credentials.Expires) {
-			return nativePlan{}, errors.New("播放凭证已过期，请重新解析播放")
-		}
 		plan.ExpiresAt = media.Credentials.Expires.UnixMilli()
 	}
 	stream, err := engine.streamServer()
@@ -106,12 +131,19 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	if err := stream.ensureLoopback(ctx); err != nil {
 		return nativePlan{}, err
 	}
-	plan.URL, choice.streamSession = stream.nativeOpen(choice.source, media)
+	choice.pinned = !nativeIsPreload(ctx)
+	plan.URL, choice.streamSession = stream.nativeOpenMedia(choice.source, media, choice.pinned)
+	if choice.streamSession == "" {
+		return nativePlan{}, errNativePlaybackCapacity
+	}
 	if len(media.CENCKey) > 0 {
 		plan.DecryptedURL = plan.URL + "?decrypt=1"
 	}
 	choice.created = time.Now()
-	engine.registerPlayback(plan.Session, choice, stream)
+	if !engine.registerPlayback(plan.Session, choice) {
+		stream.nativeRelease(choice.streamSession)
+		return nativePlan{}, errNativePlaybackCapacity
+	}
 	if err := ctx.Err(); err != nil {
 		engine.nativeReleasePlayback(plan.Session)
 		return nativePlan{}, err
@@ -119,41 +151,89 @@ func (engine *nativeEngine) nativeOpenPlayback(ctx context.Context, choice nativ
 	return plan, nil
 }
 
-func (engine *nativeEngine) registerPlayback(session string, choice nativePlaybackChoice, stream *nativeStreamServer) {
+func (engine *nativeEngine) registerPlayback(session string, choice nativePlaybackChoice) bool {
 	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	stream := engine.stream
+	if stream != nil {
+		stream.mu.Lock()
+		defer stream.mu.Unlock()
+	}
+	if choice.streamSession != "" && (stream == nil || stream.sessions[choice.streamSession] == nil) {
+		return false
+	}
 	if engine.playbacks == nil {
 		engine.playbacks = map[string]nativePlaybackChoice{}
 	}
-	var expired []string
+	oldest := ""
 	for token, old := range engine.playbacks {
-		if time.Since(old.created) > 12*time.Hour {
-			expired = append(expired, old.streamSession)
-			delete(engine.playbacks, token)
+		pinned, touched := old.pinned, old.created
+		if old.streamSession != "" {
+			if stream == nil || stream.sessions[old.streamSession] == nil {
+				delete(engine.playbacks, token)
+				continue
+			}
+			active := stream.sessions[old.streamSession]
+			pinned, touched = active.pinned, active.lastUsed
+		}
+		if pinned {
+			continue
+		}
+		if time.Since(touched) > 10*time.Minute {
+			engine.evictPlaybackLocked(token, "idle_expired")
+			continue
+		}
+		if oldest == "" || old.created.Before(engine.playbacks[oldest].created) {
+			oldest = token
 		}
 	}
-	if len(engine.playbacks) >= 8 {
-		oldest := ""
-		for token, old := range engine.playbacks {
-			if oldest == "" || old.created.Before(engine.playbacks[oldest].created) {
-				oldest = token
-			}
+	capacity := nativeStreamCapacity
+	if !choice.pinned {
+		capacity--
+	}
+	if len(engine.playbacks) >= capacity {
+		if oldest == "" || len(engine.playbacks) > capacity {
+			return false
 		}
-		expired = append(expired, engine.playbacks[oldest].streamSession)
-		delete(engine.playbacks, oldest)
+		engine.evictPlaybackLocked(oldest, "capacity_eviction")
 	}
 	engine.playbacks[session] = choice
-	activeStream := stream
-	if activeStream == nil {
-		activeStream = engine.stream
-	}
-	engine.mu.Unlock()
-	if activeStream != nil {
-		for _, token := range expired {
-			if token != "" {
-				activeStream.nativeRelease(token)
-			}
+	return true
+}
+
+func (engine *nativeEngine) evictPlaybackLocked(session, reason string) {
+	if token := engine.playbacks[session].streamSession; token != "" && engine.stream != nil {
+		if active := engine.stream.sessions[token]; active != nil {
+			engine.stream.nativeCancel(active, reason)
+			delete(engine.stream.sessions, token)
 		}
 	}
+	delete(engine.playbacks, session)
+}
+
+func (engine *nativeEngine) nativePinPlayback(session string) error {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	choice, exists := engine.playbacks[session]
+	if !exists {
+		return errNativePlaybackExpired
+	}
+	if choice.streamSession != "" {
+		stream := engine.stream
+		stream.mu.Lock()
+		defer stream.mu.Unlock()
+		active := stream.sessions[choice.streamSession]
+		if active == nil {
+			return errNativePlaybackExpired
+		}
+		if active.credentials != nil && !active.credentials.Expires.IsZero() && !time.Now().Before(active.credentials.Expires) {
+			return errNativePlaybackExpired
+		}
+		active.pinned = true
+	}
+	choice.pinned = true
+	engine.playbacks[session] = choice
+	return nil
 }
 
 func (engine *nativeEngine) attachLocalDecryptedStream(ctx context.Context, plan nativePlan) nativePlan {
@@ -171,13 +251,20 @@ func (engine *nativeEngine) attachLocalDecryptedStream(ctx context.Context, plan
 	if err := stream.ensureLoopback(ctx); err != nil {
 		return plan
 	}
-	decryptedURL, streamSession := stream.nativeOpenLocalCENC(plan.URL, key)
-	plan.DecryptedURL = decryptedURL
-	plan.Session = streamSession
-	engine.registerPlayback(plan.Session, nativePlaybackChoice{
+	pinned := !nativeIsPreload(ctx)
+	decryptedURL, streamSession := stream.nativeOpenLocalCENC(plan.URL, key, pinned)
+	if streamSession == "" || !engine.registerPlayback(streamSession, nativePlaybackChoice{
 		streamSession: streamSession,
 		created:       time.Now(),
-	}, stream)
+		pinned:        pinned,
+	}) {
+		if streamSession != "" {
+			stream.nativeRelease(streamSession)
+		}
+		return plan
+	}
+	plan.DecryptedURL = decryptedURL
+	plan.Session = streamSession
 	return plan
 }
 
@@ -236,7 +323,7 @@ func (engine *nativeEngine) attachLocalPlayback(ctx context.Context, plan native
 			return plan
 		}
 		plan.Session = hex.EncodeToString(tokenBytes)
-		engine.registerPlayback(plan.Session, nativePlaybackChoice{
+		if !engine.registerPlayback(plan.Session, nativePlaybackChoice{
 			source:        record.Drama.Source,
 			danmakuID:     danmakuID,
 			danmakuFile:   localFile,
@@ -244,7 +331,10 @@ func (engine *nativeEngine) attachLocalPlayback(ctx context.Context, plan native
 			danmakuSeries: danmakuSeries,
 			danmakuVideo:  danmakuVideo,
 			created:       time.Now(),
-		}, nil)
+			pinned:        true,
+		}) {
+			return plan
+		}
 	}
 	plan.DanmakuID = danmakuID
 	plan.DanmakuLocal = hasOffline
@@ -256,7 +346,7 @@ func (engine *nativeEngine) nativeNextPlayback(ctx context.Context, session stri
 	choice, exists := engine.playbacks[session]
 	engine.mu.Unlock()
 	if !exists {
-		return nativePlan{}, errors.New("播放线路已失效，请重新解析播放")
+		return nativePlan{}, errNativePlaybackExpired
 	}
 	choice.index++
 	return engine.nativeOpenPlayback(ctx, choice)

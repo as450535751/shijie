@@ -51,10 +51,11 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   int? _profileEpoch;
   var _television = false;
   var _phone = false;
-  (Color, bool, bool)? _themeKey;
+  (Color, bool, bool, bool)? _themeKey;
   CoverBlur? _coverBlur;
   late (ThemeData, ThemeData) _themes;
   WebDavSyncController? _webDavSync;
+  Timer? _healthTimer;
   String? _syncedLanguage;
 
   @override
@@ -68,6 +69,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       ..addLateKeyEventHandler(_escape);
     if (widget.store case final store?) {
       _webDavSync = WebDavSyncController(store);
+      _startHealthChecks();
     }
     _loadSystemColor();
   }
@@ -80,11 +82,46 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
       _webDavSync = widget.store == null
           ? null
           : WebDavSyncController(widget.store!);
+      _startHealthChecks();
     }
+  }
+
+  void _startHealthChecks() {
+    _healthTimer?.cancel();
+    if (widget.store == null) return;
+    unawaited(_prewarmSources());
+    unawaited(_checkSources());
+    _healthTimer = Timer.periodic(const Duration(minutes: 30), (_) {
+      unawaited(_checkSources());
+    });
+  }
+
+  Future<void> _prewarmSources() async {
+    final store = widget.store;
+    if (store == null || store.locked) return;
+    try {
+      await widget.repository.prewarmNetwork(
+        {
+          if (store.allowsSource(store.source)) store.source,
+          ...store.sources.take(3).map((source) => source.id),
+        }.toList(),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _checkSources() async {
+    final store = widget.store;
+    if (store == null || store.locked) return;
+    try {
+      await widget.repository.probeModules([
+        for (final source in store.sources) source.id,
+      ]);
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    _healthTimer?.cancel();
     _webDavSync?.dispose();
     FocusManager.instance
       ..removeEarlyKeyEventHandler(_blockKeyboardFocus)
@@ -99,6 +136,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       _loadSystemColor();
       _webDavSync?.onResumed();
+      unawaited(_checkSources());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _webDavSync?.onPaused();
@@ -137,6 +175,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   };
 
   KeyEventResult _blockKeyboardFocus(KeyEvent event) {
+    if (PlayerKeyClaim.isClaimed(event)) return KeyEventResult.handled;
     if (_television) return KeyEventResult.ignored;
     final key = event.logicalKey;
     return key == LogicalKeyboardKey.tab ||
@@ -171,6 +210,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     final key = event.logicalKey;
     final keyboard = HardwareKeyboard.instance;
     if (_television ||
+        PlayerKeyClaim.isClaimed(event) ||
         event is KeyUpEvent ||
         (key != LogicalKeyboardKey.pageUp &&
             key != LogicalKeyboardKey.pageDown) ||
@@ -222,6 +262,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
 
   KeyEventResult _escape(KeyEvent event) {
     if (event is! KeyDownEvent ||
+        PlayerKeyClaim.isClaimed(event) ||
         event.logicalKey != LogicalKeyboardKey.escape) {
       return KeyEventResult.ignored;
     }
@@ -278,9 +319,11 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     final previous = _profileEpoch;
     _profileEpoch = epoch;
     if (previous == null) return;
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => _navigator.currentState?.popUntil((route) => route.isFirst),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _navigator.currentState?.popUntil((route) => route.isFirst);
+      unawaited(_prewarmSources());
+    });
   }
 
   Widget _application(LocalStore? store) {
@@ -317,15 +360,22 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
     final seed =
         systemColor ?? Color((store?.themeColor ?? ThemeColor.orange).seed);
     final pureBlack = store?.pureBlack ?? false;
-    if ((seed, television, pureBlack) != _themeKey) {
-      _themeKey = (seed, television, pureBlack);
+    final frostedSkin = store?.frostedSkin ?? false;
+    if ((seed, television, pureBlack, frostedSkin) != _themeKey) {
+      _themeKey = (seed, television, pureBlack, frostedSkin);
       _themes = (
-        AppTheme.build(seed, Brightness.light, television: television),
+        AppTheme.build(
+          seed,
+          Brightness.light,
+          television: television,
+          frostedSkin: frostedSkin,
+        ),
         AppTheme.build(
           seed,
           Brightness.dark,
           television: television,
           pureBlack: pureBlack,
+          frostedSkin: frostedSkin,
         ),
       );
     }

@@ -31,11 +31,10 @@ class _CrashViewState extends State<CrashView> {
 
   List<String> get _entries {
     final disk = _disk?.trim();
-    if (disk == null || disk.isEmpty) return CrashReporter.recent.reversed.toList();
-    final merged = {
-      ...disk.split('\n'),
-      ...CrashReporter.recent,
-    }.toList();
+    if (disk == null || disk.isEmpty) {
+      return CrashReporter.recent.reversed.toList();
+    }
+    final merged = {...disk.split('\n'), ...CrashReporter.recent}.toList();
     return merged.reversed.toList();
   }
 
@@ -44,7 +43,7 @@ class _CrashViewState extends State<CrashView> {
     if (mounted) {
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(const SnackBar(content: Text('崩溃记录已复制')));
+      ).showSnackBar(const SnackBar(content: Text('诊断记录已复制')));
     }
   }
 
@@ -85,7 +84,10 @@ class _CrashViewState extends State<CrashView> {
           child: !_loaded
               ? const StatusView(title: '读取中', icon: Icons.hourglass_empty)
               : _entries.isEmpty
-              ? const StatusView(title: '暂无崩溃记录', icon: Icons.verified_outlined)
+              ? const StatusView(
+                  title: '暂无崩溃或退出记录',
+                  icon: Icons.verified_outlined,
+                )
               : Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                   child: Material(

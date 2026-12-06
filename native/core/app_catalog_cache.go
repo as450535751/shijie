@@ -3,7 +3,9 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,10 +17,11 @@ const nativeCatalogTTL = 15 * time.Minute
 const nativeProviderStatesFile = "provider-states.json"
 
 type nativeCatalogState struct {
-	UpdatedAt time.Time `json:"updatedAt"`
-	Page      int       `json:"page"`
-	HasMore   bool      `json:"hasMore"`
-	Warning   string    `json:"warning,omitempty"`
+	UpdatedAt  time.Time          `json:"updatedAt"`
+	Page       int                `json:"page"`
+	HasMore    bool               `json:"hasMore"`
+	Warning    string             `json:"warning,omitempty"`
+	Pagination *CatalogPagination `json:"pagination,omitempty"`
 }
 
 type nativeCatalogDisk struct {
@@ -82,8 +85,21 @@ func (engine *nativeEngine) restoreProviderStates(disk nativeCatalogDisk) {
 
 func (engine *nativeEngine) writeProviderStatesLocked() error {
 	body, err := json.Marshal(engine.providerStates)
-	if err != nil || len(engine.providerStates) == 0 || bytes.Equal(body, engine.providerStatesSaved) {
+	if err != nil {
 		return err
+	}
+	if len(engine.providerStates) == 0 {
+		engine.providerStatesSaved = nil
+		if engine.directory == "" {
+			return nil
+		}
+		if err := os.Remove(filepath.Join(engine.directory, nativeProviderStatesFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if bytes.Equal(body, engine.providerStatesSaved) {
+		return nil
 	}
 	if err = nativeDownloadWrite(filepath.Join(engine.directory, nativeProviderStatesFile), body); err == nil {
 		engine.providerStatesSaved = body
@@ -172,8 +188,9 @@ func (engine *nativeEngine) nativeCached(source string) nativeCatalogResult {
 	age := time.Since(state.UpdatedAt)
 	result := nativeCatalogResult{
 		Items: items, Page: max(1, state.Page), HasMore: !found || state.HasMore,
-		Fresh:   len(items) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() && age >= 0 && age < nativeCatalogTTL,
-		Warning: state.Warning,
+		Fresh:      len(items) > 0 && state.Warning == "" && !state.UpdatedAt.IsZero() && age >= 0 && age < nativeCatalogTTL,
+		Warning:    state.Warning,
+		Pagination: state.Pagination,
 	}
 	if engine.catalogSaveError != nil {
 		result.Warning = joinNativeWarnings(result.Warning, engine.catalogSaveError.Error())
@@ -223,6 +240,9 @@ func MergeNativeDrama(previous, fresh LibraryDrama) LibraryDrama {
 	if fresh.Category == "" || nativeGenericCategory(fresh.Category) && previous.Category != "" && !nativeGenericCategory(previous.Category) {
 		fresh.Category = previous.Category
 	}
+	if fresh.Subtitle == "" {
+		fresh.Subtitle = previous.Subtitle
+	}
 	if fresh.Episodes == 0 {
 		fresh.Episodes = previous.Episodes
 	}
@@ -253,6 +273,22 @@ func MergeNativeDrama(previous, fresh LibraryDrama) LibraryDrama {
 	return fresh
 }
 
+func mergeNativeDetailMetadata(previous, detail LibraryDrama) LibraryDrama {
+	if previous.ID != detail.ID {
+		return MergeNativeDrama(previous, detail)
+	}
+	if isNativePosterCandidate(previous.Cover) || !isNativePosterCandidate(detail.Cover) {
+		detail.Cover = previous.Cover
+	}
+	return MergeNativeDrama(previous, detail)
+}
+
+func isNativePosterCandidate(value string) bool {
+	address, err := url.Parse(strings.TrimSpace(value))
+	return err == nil && ValidNativeCoverURL(address) &&
+		!strings.Contains(strings.ToLower(address.Path), "cover-placeholder")
+}
+
 func nativeGenericCategory(category string) bool {
 	switch category {
 	case "短剧", "真人剧", "漫剧", "AI剧", "AI 剧", "AI短剧", "AI 短剧", "AI漫剧", "AI 漫剧":
@@ -266,6 +302,13 @@ func (engine *nativeEngine) saveCatalogCache(source string, result *nativeCatalo
 	defer engine.mu.Unlock()
 	previous := engine.catalogs[source]
 	state := engine.catalogStates[source]
+	if result.Warning == "" {
+		if result.Pagination != nil && (result.Page == 1 || state.Pagination != nil) {
+			state.Pagination = &CatalogPagination{Page: 1, TotalPages: result.Pagination.TotalPages}
+		} else {
+			state.Pagination = nil
+		}
+	}
 	var items []LibraryDrama
 	if result.Page == 1 {
 		items = result.Items
@@ -340,6 +383,33 @@ func (engine *nativeEngine) writeCatalogDiskLocked() error {
 	return engine.catalogSaveError
 }
 
+// forgetModuleCachesLocked 删除某模块的全部目录与分类缓存。
+// 卸载后重新安装时，宿主不会再把旧缓存当成新模块的内容。
+func (engine *nativeEngine) forgetModuleCachesLocked(id string) error {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	prefix := id + "|"
+	for key := range engine.catalogs {
+		if key == id || strings.HasPrefix(key, prefix) {
+			delete(engine.catalogs, key)
+		}
+	}
+	for key := range engine.catalogStates {
+		if key == id || strings.HasPrefix(key, prefix) {
+			delete(engine.catalogStates, key)
+		}
+	}
+	for key := range engine.recommendations {
+		if key == id || strings.HasPrefix(key, prefix) {
+			delete(engine.recommendations, key)
+		}
+	}
+	delete(engine.categoryOptions, id)
+	delete(engine.categoryVersions, id)
+	delete(engine.providerStates, id)
+	return engine.writeCatalogDiskLocked()
+}
+
 func moveLegacyNativeCache(directory, cache string) {
 	if filepath.Clean(directory) == filepath.Clean(cache) {
 		return
@@ -383,7 +453,7 @@ func (engine *nativeEngine) saveDetailMetadata(drama LibraryDrama) error {
 	for _, items := range engine.catalogs {
 		for index := range items {
 			if items[index].ID == drama.ID {
-				items[index] = MergeNativeDrama(items[index], drama)
+				items[index] = mergeNativeDetailMetadata(items[index], drama)
 				changed = true
 			}
 		}

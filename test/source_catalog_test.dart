@@ -1,3 +1,4 @@
+import 'package:duanju_app/category_tree.dart';
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/source_catalog.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,6 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/fakes.dart';
 
 class _TopicRepository extends FakeRepository {
+  _TopicRepository() {
+    categoryList = const [CatalogCategory.all];
+  }
+
   @override
   CatalogPage pageFor(String source, String category, String query, int page) =>
       CatalogPage(
@@ -33,7 +38,7 @@ void main() {
     await catalog.loadCategories();
     expect(
       [for (final category in catalog.categories) category.id],
-      ['', 'short_play', 'comic', 'local:成长', 'local:都市'],
+      ['', 'short_play', 'comic'],
     );
     expect(catalog.categories[2].name, 'AI 漫剧');
   });
@@ -76,6 +81,126 @@ void main() {
       ['hongguo:1', 'hongguo:p1'],
     );
     expect(page.hasMore, isTrue);
+  });
+
+  test('categories keep same-named entries from different parents', () async {
+    final repository = FakeRepository()
+      ..categoryList = const [
+        CatalogCategory.all,
+        CatalogCategory('1', '电影', group: '影视'),
+        CatalogCategory('2', '电视剧', group: '影视'),
+        CatalogCategory('c1-cl01', '惊悚', group: '影视', parent: '1'),
+        CatalogCategory('c2-cl01', '惊悚', group: '影视', parent: '2'),
+      ];
+    final catalog = SourceCatalog(repository, SourceSite.byId('hongguo'));
+    await catalog.loadCategories();
+    expect(
+      [for (final category in catalog.categories) category.id],
+      ['', '1', '2', 'c1-cl01', 'c2-cl01'],
+    );
+    expect(catalog.categoryTree.hasBranches, isTrue);
+    expect(
+      [for (final category in catalog.categoryTree.roots) category.id],
+      ['1', '2'],
+    );
+    expect(
+      [
+        for (final category in catalog.categoryTree.childrenOf('1'))
+          category.id,
+      ],
+      ['c1-cl01'],
+    );
+  });
+
+  test('a flat source is not treated as hierarchical', () async {
+    final repository = FakeRepository()
+      ..categoryList = const [
+        CatalogCategory.all,
+        CatalogCategory('movie', '热门', group: '电影', parent: 'old-group'),
+        CatalogCategory('tv', '热门', group: '电视剧'),
+      ];
+    final catalog = SourceCatalog(repository, SourceSite.byId('hongguo'));
+    await catalog.loadCategories();
+    expect(catalog.categoryTree.hasBranches, isFalse);
+    expect(
+      [for (final category in catalog.categoryTree.roots) category.id],
+      ['movie', 'tv'],
+    );
+  });
+
+  test('legacy groups preserve distinct IDs that have the same label', () {
+    final tree = CategoryTree(const [
+      CatalogCategory('first', '同名', group: 'A'),
+      CatalogCategory('second', '同名', group: 'A'),
+      CatalogCategory('first', '重复 ID', group: 'B'),
+    ]);
+    expect(tree.hasBranches, isFalse);
+    expect(tree.roots.map((item) => item.id), ['first', 'second']);
+    expect(tree.byId('first')?.group, 'A');
+  });
+
+  test('tree keeps same-name parents and repairs invalid branches', () {
+    final tree = CategoryTree(const [
+      CatalogCategory('a', '热门'),
+      CatalogCategory('b', '热门'),
+      CatalogCategory('child', '子类', parent: 'b'),
+      CatalogCategory('cycle-a', 'A', parent: 'cycle-b'),
+      CatalogCategory('cycle-b', 'B', parent: 'cycle-a'),
+      CatalogCategory('descendant', 'C', parent: 'cycle-b'),
+      CatalogCategory('self', '自引用', parent: 'self'),
+      CatalogCategory('missing', '缺父级', parent: 'gone'),
+    ]);
+    expect(tree.roots.map((item) => item.id), [
+      'a',
+      'b',
+      'cycle-a',
+      'cycle-b',
+      'self',
+      'missing',
+    ]);
+    expect(tree.pathTo('child').map((item) => item.id), ['b', 'child']);
+    expect(tree.rootIdOf('descendant'), 'cycle-b');
+    expect(tree.categories, hasLength(8));
+  });
+
+  test('leaf descendants collect selectable leaves at every depth', () {
+    final tree = CategoryTree(const [
+      CatalogCategory('root', '全部影片'),
+      CatalogCategory('movie', '电影', parent: 'root'),
+      CatalogCategory('romance', '爱情', parent: 'movie'),
+      CatalogCategory('action', '动作', parent: 'movie'),
+      CatalogCategory('tv', '电视剧', parent: 'root'),
+      CatalogCategory('costume', '古装', parent: 'tv'),
+      CatalogCategory('anime', '动漫'),
+      CatalogCategory('detective', '悬疑'),
+    ]);
+    expect(tree.leafDescendantsOf(null).map((item) => item.id), [
+      'romance',
+      'action',
+      'costume',
+    ]);
+    expect(tree.leafDescendantsOf('root').map((item) => item.id), [
+      'romance',
+      'action',
+      'costume',
+    ]);
+    expect(tree.leafDescendantsOf('movie').map((item) => item.id), [
+      'romance',
+      'action',
+    ]);
+    expect(tree.leafDescendantsOf('anime'), isEmpty);
+  });
+
+  test('large category trees keep deep entries and parents declared last', () {
+    final tree = CategoryTree([
+      for (var i = 0; i < 550; i++)
+        CatalogCategory('id-$i', '分类 $i', parent: 'id-${i + 1}'),
+      const CatalogCategory('id-550', '顶层'),
+    ]);
+    expect(tree.categories, hasLength(551));
+    expect(tree.roots.single.id, 'id-550');
+    expect(tree.rootIdOf('id-0'), 'id-550');
+    expect(tree.pathTo('id-0'), hasLength(551));
   });
 
   test('search pages only where the source searches by page', () async {

@@ -111,7 +111,7 @@ func (manager *nativeDownloads) outputPathLocked(record nativeDownloadRecord) st
 }
 
 func (manager *nativeDownloads) resumeState(record nativeDownloadRecord) string {
-	if record.File != "" && manager.rawFilesValid(record) {
+	if !record.RestartPending && record.File != "" && manager.rawFilesValid(record) {
 		return "converting"
 	}
 	return "queued"
@@ -155,7 +155,8 @@ func (manager *nativeDownloads) beginConversion(id string) (nativeDownloadConver
 		return nativeDownloadConversion{}, errors.New("该集正在处理")
 	}
 	if !manager.rawFilesValid(*record) {
-		record.State, record.Error = "failed", "下载文件不完整，点击重试重新下载"
+		record.State, record.Error = "failed", "下载文件不完整，点击继续下载"
+		record.FailureCount = min(nativeDownloadRestartAfter, record.FailureCount+1)
 		_ = manager.saveLocked()
 		return nativeDownloadConversion{}, errors.New(record.Error)
 	}
@@ -195,7 +196,8 @@ func (manager *nativeDownloads) finishConversion(id, result string, durationMS i
 	}
 	if result == "failed" {
 		_ = os.Remove(temporary)
-		record.State, record.Error = "failed", "转换失败，点击重试"
+		record.State, record.Error = "failed", "转换失败，点击继续下载"
+		record.FailureCount = min(nativeDownloadRestartAfter, record.FailureCount+1)
 		return manager.saveLocked()
 	}
 	output := manager.outputPathLocked(*record)
@@ -217,6 +219,7 @@ func (manager *nativeDownloads) finishConversion(id, result string, durationMS i
 	}
 	previous := *record
 	record.State, record.Error, record.Output = "completed", "", output
+	record.FailureCount = 0
 	record.File, record.Key = "", ""
 	record.Bytes, record.Total = info.Size(), info.Size()
 	if durationMS > 0 && durationMS <= DanmakuMaxDurationMS {

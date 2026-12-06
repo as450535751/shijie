@@ -101,6 +101,24 @@ class _DownloadsPageState extends State<DownloadsPage>
     ).repository.controlDownloads(job.active ? 'pause' : 'resume', id: job.id),
   );
 
+  Future<void> _restart(DownloadJob job) async {
+    if (_busy ||
+        !await confirmRemoval(
+          context,
+          title: tr('重新下载第 {0} 集？', [job.episode.number]),
+          message: tr('已下载的部分会删除，下载将从头开始。'),
+          action: tr('重新下载'),
+        ) ||
+        !mounted) {
+      return;
+    }
+    await _run(
+      () => AppScope.of(
+        context,
+      ).repository.controlDownloads('restart', id: job.id),
+    );
+  }
+
   void _controlAll(String command, List<DownloadJob> jobs) => _run(() async {
     final repository = AppScope.of(context).repository;
     final result = await controlDownloadJobs(repository, command, [
@@ -696,6 +714,7 @@ class _DownloadsPageState extends State<DownloadsPage>
                 onSelect: () =>
                     setState(() => _selection = {view.pending[index - 1].id}),
                 onControl: () => _control(view.pending[index - 1]),
+                onRestart: () => _restart(view.pending[index - 1]),
               ),
             ),
     );
@@ -824,6 +843,7 @@ class _JobRow extends StatelessWidget {
     required this.onToggle,
     required this.onSelect,
     required this.onControl,
+    required this.onRestart,
   });
   final DownloadJob job;
   final double? conversion;
@@ -832,6 +852,7 @@ class _JobRow extends StatelessWidget {
   final VoidCallback onToggle;
   final VoidCallback onSelect;
   final VoidCallback onControl;
+  final VoidCallback onRestart;
 
   @override
   Widget build(BuildContext context) {
@@ -957,23 +978,25 @@ class _JobRow extends StatelessWidget {
                     FocusRing(
                       radius: 20,
                       child: IconButton.filledTonal(
-                        tooltip: failed
-                            ? tr('重试')
-                            : job.active
-                            ? tr('暂停')
-                            : tr('继续'),
+                        tooltip: job.active ? tr('暂停') : tr('继续下载'),
                         onPressed: busy ? null : onControl,
                         icon: ToggleIconSwitcher(
                           child: Icon(
                             key: ValueKey((failed, job.active)),
                             failed
-                                ? Icons.refresh_rounded
+                                ? Icons.play_arrow_rounded
                                 : job.active
                                 ? Icons.pause_rounded
                                 : Icons.play_arrow_rounded,
                           ),
                         ),
                       ),
+                    ),
+                  if (selected == null && job.canRestart)
+                    IconButton(
+                      tooltip: tr('重新下载'),
+                      onPressed: busy ? null : onRestart,
+                      icon: const Icon(Icons.restart_alt_rounded),
                     ),
                 ],
               ),

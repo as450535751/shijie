@@ -1,13 +1,17 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:duanju_app/core_bridge.dart';
 import 'package:duanju_app/diary_service.dart';
 import 'package:duanju_app/download_converter.dart';
+import 'package:duanju_app/download_export.dart';
 import 'package:duanju_app/download_overview.dart';
 import 'package:duanju_app/download_preferences.dart';
 import 'package:duanju_app/media_pipeline.dart';
 import 'package:duanju_app/models.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as path;
 
 import 'support/fakes.dart';
 
@@ -18,6 +22,18 @@ class _ConvertingRepository extends FakeRepository {
   final cachedDanmaku = <(String, int)>[];
   final failingBegins = <String>{};
   bool failDanmakuCache = false;
+  String? localFile;
+
+  @override
+  Future<PlaybackPlan?> localPlayback(Drama drama, Episode episode) async {
+    final file = localFile;
+    return file != null &&
+            jobs!.any(
+              (job) => job.episode.number == episode.number && job.completed,
+            )
+        ? PlaybackPlan(url: file, local: true)
+        : null;
+  }
 
   @override
   Future<DownloadConversion> beginConversion(String id) async {
@@ -226,20 +242,98 @@ void main() {
     expect(executor.runs, isEmpty);
   });
 
-  test('caches danmaku after conversion when enabled and ignores failures', () async {
-    final repository = _ConvertingRepository()
-      ..jobs = [downloadJob(show, 1, state: 'converting')]
-      ..failDanmakuCache = true;
-    final executor = _Executor();
-    await start(repository, executor);
+  test(
+    'caches danmaku after conversion when enabled and ignores failures',
+    () async {
+      final repository = _ConvertingRepository()
+        ..jobs = [downloadJob(show, 1, state: 'converting')]
+        ..failDanmakuCache = true;
+      final executor = _Executor();
+      await start(repository, executor);
 
-    executor.finish();
-    await pumpEventQueue();
-    expect(repository.finished, ['hongguo:a:1|done']);
-    expect(repository.finishedDurations['hongguo:a:1'], 12000);
-    expect(repository.cachedDanmaku, [('hongguo:a:1', 12000)]);
-    expect(DiaryService.entries.last, contains('剧甲 第 1 集弹幕缓存失败'));
-  });
+      executor.finish();
+      await pumpEventQueue();
+      expect(repository.finished, ['hongguo:a:1|done']);
+      expect(repository.finishedDurations['hongguo:a:1'], 12000);
+      expect(repository.cachedDanmaku, [('hongguo:a:1', 12000)]);
+      expect(DiaryService.entries.last, contains('剧甲 第 1 集弹幕缓存失败'));
+    },
+  );
+
+  test(
+    'Windows auto export runs on conversion completion and keeps downloads',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final root = await Directory.systemTemp.createTemp('shijie-auto-export-');
+      addTearDown(() => root.delete(recursive: true));
+      final source = await File(
+        path.join(root.path, 'media.mp4'),
+      ).writeAsString('MP4');
+      final destination = await Directory(
+        path.join(root.path, 'exports'),
+      ).create();
+      final existing = downloadJob(show, 1);
+      final finishing = downloadJob(show, 2, state: 'converting');
+      final failing = downloadJob(show, 3, state: 'converting', created: 1);
+      final repository = _ConvertingRepository()
+        ..jobs = [existing, finishing, failing]
+        ..localFile = source.path;
+      final executor = _Executor();
+      final (overview, _) = await start(repository, executor);
+      await overview.store.setWindowsAutoExport(
+        true,
+        directory: destination.path,
+      );
+      await overview.store.setDeleteAfterAutoExport(true);
+
+      final saved = File(
+        path.join(
+          destination.path,
+          exportFileName(show.title, 2, show.episodes),
+        ),
+      );
+      expect(await destination.list().isEmpty, isTrue);
+      executor.finish();
+      for (var attempt = 0; attempt < 100 && !await saved.exists(); attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(await saved.readAsString(), 'MP4');
+      expect(await source.exists(), isTrue);
+      expect(
+        repository.jobs!.where((job) => job.completed).map((job) => job.id),
+        [existing.id, finishing.id],
+      );
+      expect(
+        await File(
+          path.join(
+            destination.path,
+            exportFileName(show.title, 1, show.episodes),
+          ),
+        ).exists(),
+        isFalse,
+      );
+
+      final unavailable = path.join(root.path, 'missing');
+      await overview.store.setWindowsAutoExport(true, directory: unavailable);
+      executor.finish();
+      const failure = '剧甲 第 3 集导出失败';
+      for (
+        var attempt = 0;
+        attempt < 100 &&
+            !DiaryService.entries.any((entry) => entry.contains(failure));
+        attempt++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(DiaryService.entries.last, contains(failure));
+      expect(repository.jobs!.every((job) => job.completed), isTrue);
+      expect(repository.controls, isEmpty);
+      expect(await source.exists(), isTrue);
+      expect(await Directory(unavailable).exists(), isFalse);
+    },
+    skip: !Platform.isWindows,
+  );
 
   test('skips danmaku cache when preference is disabled', () async {
     final repository = _ConvertingRepository()

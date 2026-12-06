@@ -29,14 +29,24 @@ const baseCategories = [
 
 const typeIdOf = { movie: "1", tv: "2", anime: "3", show: "23", doc: "24" };
 
-// 类型筛选表（与站点一致，用于 sources 面板以外的直连分类）
-// 这里只用来给发现页提供可点分类，取前几项够用
+// 分类二级分组：站点 index.php/ds_api/vod 的 type 是频道，class/area 是两个筛选维度。
+// 综艺(4 项) 与纪录片(7 项) 后者够五项，前者并进纪录片组，避免发现页出现短分组。
+const groupOf = { movie: "电影", tv: "电视剧", anime: "漫剧", show: "综艺纪录", doc: "综艺纪录" };
+
+// 类型筛选：逐项用 ds_api POST 实测过 total 与分页首条；total 不足 10 条的不做成分类
+// （用户下拉一次就到底），实测 0 条的「魔幻」「综艺-搞笑」已剔除。
 const genreOf = {
   movie: ["喜剧", "爱情", "恐怖", "动作", "科幻", "剧情", "犯罪", "奇幻", "悬疑", "惊悚", "冒险"],
-  tv: ["古装", "战争", "青春偶像", "喜剧", "爱情", "家庭", "犯罪", "动作", "奇幻", "剧情", "悬疑"],
-  anime: ["搞笑", "热血", "催泪", "推理", "校园", "战斗", "日常", "恋爱", "冒险", "魔幻"],
-  show: ["真人秀", "搞笑", "音乐", "冒险", "脱口秀"],
-  doc: ["人物", "军事", "历史", "文化", "探索", "科技", "自然"],
+  tv: ["古装", "战争", "喜剧", "爱情", "家庭", "犯罪", "动作", "奇幻", "剧情", "悬疑"],
+  anime: ["搞笑", "热血", "推理", "校园", "战斗", "日常", "恋爱", "冒险"],
+  show: ["真人秀", "音乐", "冒险", "脱口秀"],
+  doc: ["人物", "历史", "探索", "自然"],
+};
+
+// 地区筛选（ds_api 的 area 参数）：站点以地区分剧，日/韩/泰剧与美片是主要入口
+const areaOf = {
+  movie: [["美国", "美国电影"], ["日本", "日本电影"], ["韩国", "韩国电影"], ["大陆", "大陆电影"]],
+  tv: [["日本", "日剧"], ["韩国", "韩剧"], ["泰国", "泰剧"], ["欧美", "欧美剧"]],
 };
 
 // ========== 【工具】 ==========
@@ -215,7 +225,7 @@ function dramaOfApi(item, categoryName) {
     sourceId: sourceId,
     title: title,
     name: title,
-    intro: truncate(stripTags(item.vod_blurb), 400) || undefined,
+    intro: isIntroPlaceholder(item.vod_blurb) ? undefined : (truncate(stripTags(item.vod_blurb), 160) || undefined),
     cover: coverOf(item.vod_pic) || undefined,
     categoryName: categoryName || "",
     score: item.vod_douban_score ? String(item.vod_douban_score) : undefined,
@@ -282,6 +292,36 @@ function listOfHtml(html, categoryName) {
     });
   }
   return out;
+}
+
+// 站点的「暂无简介」占位串要当空值处理，否则详情页会显示一行「暂无简介」
+const introPlaceholderRe = /^(暂无简介|暂无介绍|暂无概要|暂无|无简介|N\/A|-+)/i;
+
+function isIntroPlaceholder(text) {
+  return introPlaceholderRe.test(clean(text));
+}
+
+// 正文没有简介块时的三条兜底（meta description / og / JSON-LD）
+function metaDescription(html) {
+  const source = String(html || "");
+  const patterns = [
+    /<meta[^>]+name="description"[^>]+content="([^"]*)"/i,
+    /<meta[^>]+property="og:description"[^>]+content="([^"]*)"/i,
+    /"description"\s*:\s*"([^"]{6,})"/i,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(source);
+    if (!match) continue;
+    const value = stripTags(htmlUnescape(match[1]));
+    if (!isIntroPlaceholder(value) && value.length >= 6) return value;
+  }
+  return "";
+}
+
+function pickIntro(raw, html) {
+  const value = clean(raw);
+  if (!isIntroPlaceholder(value)) return value;
+  return metaDescription(html);
 }
 
 // ========== 【解析：播放配置】 ==========
@@ -462,6 +502,8 @@ function chaptersOf(tree, sourceId) {
   const boxes = collect(tree, (node) => hasClass(node, "anthology-list-box"));
   const chapters = [];
   const used = {};
+  // 只有多线路才在 title 前挂线路名 + 「 · 」；单线路不加前缀，否则选集面板会多一层分组
+  const grouped = boxes.length > 1;
 
   for (let i = 0; i < boxes.length; i++) {
     const links = collect(boxes[i], (node) =>
@@ -483,7 +525,7 @@ function chaptersOf(tree, sourceId) {
       chapters.push({
         id: host.chapterId(sourceId, "L" + (i + 1) + "E" + (j + 1)),
         source: host.source,
-        title: lineName + " · " + label,
+        title: grouped ? lineName + " · " + label : label,
         currentEpisode: j + 1,
         pageUrl: absolute(attr(link, "href")),
         referer: site + "/voddetail/" + sourceId + ".html",
@@ -523,10 +565,15 @@ module.exports = {
         try { return JSON.parse(cached); } catch (error) { /* 忽略 */ }
       }
     }
-    const items = baseCategories.slice();
+    const items = [];
     for (const base of baseCategories) {
+      const group = groupOf[base.id] || base.name;
+      items.push({ id: base.id, name: base.name, group: group });
       for (const genre of genreOf[base.id] || []) {
-        items.push({ id: base.id + "-" + genre, name: genre });
+        items.push({ id: base.id + "-" + genre, name: genre, group: group });
+      }
+      for (const area of areaOf[base.id] || []) {
+        items.push({ id: base.id + "-area-" + area[0], name: area[1], group: group });
       }
     }
     try { host.cacheSet("categories", JSON.stringify(items), 12 * 3600 * 1000); }
@@ -539,7 +586,11 @@ module.exports = {
     const selected = clean(category) || "movie";
     const parts = selected.split("-");
     const channel = parts[0];
-    const genre = parts.length > 1 ? parts.slice(1).join("-") : "";
+    // movie-area-美国 走地区筛选，movie-喜剧 走类型筛选
+    let area = "";
+    let genre = "";
+    if (parts[1] === "area") area = parts.slice(2).join("-");
+    else genre = parts.length > 1 ? parts.slice(1).join("-") : "";
 
     const tid = typeIdOf[channel];
     if (!tid) throw new Error(siteName + "没有分类 " + selected);
@@ -547,11 +598,13 @@ module.exports = {
 
     const form = "type=" + tid +
       "&class=" + encodeURIComponent(genre) +
-      "&area=&year=&lang=&letter=&by=time&page=" + current;
+      "&area=" + encodeURIComponent(area) +
+      "&year=&lang=&letter=&by=time&page=" + current;
     const data = fetchList(form, selected + "-" + current);
 
     const nameOf = baseCategories.filter((item) => item.id === channel)[0];
-    const categoryName = (nameOf ? nameOf.name : "") + (genre !== "" ? "/" + genre : "");
+    const filterName = genre !== "" ? genre : area;
+    const categoryName = (nameOf ? nameOf.name : "") + (filterName !== "" ? "/" + filterName : "");
     const items = listOfApi(data, categoryName);
 
     const totalPages = Number(data.pagecount) || 0;
@@ -608,7 +661,7 @@ module.exports = {
       sourceId: id,
       title: meta.title || id,
       name: meta.title || id,
-      intro: truncate(meta.intro, 400) || undefined,
+      intro: truncate(pickIntro(meta.intro, html), 600) || undefined,
       cover: meta.cover || undefined,
       categoryName: meta.kind || "",
       score: meta.score || undefined,

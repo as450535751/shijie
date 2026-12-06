@@ -1,12 +1,51 @@
 import 'package:duanju_app/desktop_player_bindings.dart';
 import 'package:duanju_app/local_store.dart';
 import 'package:duanju_app/playback_preferences.dart';
+import 'package:duanju_app/playback_session.dart';
+import 'package:duanju_app/ui/player/exploration_player_controls.dart';
+import 'package:duanju_app/ui/player/player_input.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fakes.dart';
+
+class _WheelSession extends Fake implements PlaybackSession {
+  @override
+  bool locked = false;
+
+  @override
+  bool loading = false;
+}
+
+class _RecordingPlayerInput extends PlayerInputController {
+  _RecordingPlayerInput({
+    PlaybackSession? playback,
+    DesktopPlayerBindings? shortcuts,
+  }) : bindings =
+           shortcuts ??
+           const DesktopPlayerBindings().setSlot(
+             PlayerInputAction.playPause,
+             1,
+             const PlayerInputBinding.key(
+               PlayerKeyBinding(LogicalKeyboardKey.keyP),
+             ),
+           ),
+       super(
+         session: () => playback ?? (throw StateError('unused')),
+         scope: PlayerInputScope.video,
+       );
+
+  final calls = <PlayerInputAction>[];
+
+  @override
+  final DesktopPlayerBindings bindings;
+
+  @override
+  void invoke(PlayerInputAction action) => calls.add(action);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -22,6 +61,118 @@ void main() {
   const mouseMiddle = PlayerInputBinding.pointer(
     PlayerPointerInput.mouseMiddle,
   );
+
+  testWidgets('hardware shortcuts honor both slots without intercepting text', (
+    tester,
+  ) async {
+    final input = _RecordingPlayerInput();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DesktopPlayerShortcuts(
+            controller: input,
+            child: DesktopPlayerShortcuts(
+              controller: input,
+              child: const TextField(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+    expect(input.calls, [
+      PlayerInputAction.playPause,
+      PlayerInputAction.playPause,
+    ]);
+
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+    expect(input.calls, hasLength(2));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+    expect(input.calls, hasLength(2));
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+  testWidgets('exploration wheel and mouse drag perform separate actions', (
+    tester,
+  ) async {
+    final playback = _WheelSession();
+    final input = _RecordingPlayerInput(
+      playback: playback,
+      shortcuts: defaults.setSlot(
+        PlayerInputAction.previousEpisode,
+        1,
+        wheelUp,
+      ),
+    );
+    final pages = PageController(initialPage: 1);
+    addTearDown(pages.dispose);
+
+    Future<void> mount({required bool volumeWheel}) => tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => PageView.builder(
+            controller: pages,
+            scrollDirection: Axis.vertical,
+            scrollBehavior: explorationScrollBehavior(context),
+            itemCount: 3,
+            itemBuilder: (context, index) => PlayerPointerRegion(
+              controller: input,
+              volumeWheel: volumeWheel,
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ),
+    );
+    void scroll(Offset delta) => tester.binding.handlePointerEvent(
+      PointerScrollEvent(position: const Offset(100, 100), scrollDelta: delta),
+    );
+
+    await mount(volumeWheel: true);
+    scroll(const Offset(50, 0));
+    expect(input.calls, isEmpty);
+    scroll(const Offset(0, 50));
+    scroll(const Offset(0, 50));
+    scroll(const Offset(0, -50));
+    playback.locked = true;
+    scroll(const Offset(0, -50));
+    await tester.pumpAndSettle();
+    expect(pages.page, 1);
+    expect(input.calls, [
+      PlayerInputAction.volumeDown,
+      PlayerInputAction.volumeDown,
+      PlayerInputAction.volumeUp,
+    ]);
+
+    playback.locked = false;
+    await tester.dragFrom(
+      const Offset(400, 500),
+      const Offset(0, -400),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(pages.page, 2);
+    await tester.dragFrom(
+      const Offset(400, 100),
+      const Offset(0, 400),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(pages.page, 1);
+    expect(input.calls, hasLength(3));
+
+    await mount(volumeWheel: false);
+    scroll(const Offset(0, -50));
+    expect(input.calls.last, PlayerInputAction.previousEpisode);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 
   test('defaults match unified two-slot layout', () {
     final preferences = PlaybackPreferences.fromJson({});

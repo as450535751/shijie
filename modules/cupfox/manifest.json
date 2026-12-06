@@ -2,13 +2,17 @@
   "id": "cupfox",
   "name": "茶杯狐狸",
   "version": "1.0.0",
-  "description": "影视站点源：分类浏览、搜索、多分集在线播放（苹果CMS 接口）",
+  "description": "影视站点源：分类浏览、搜索、多分集在线播放（苹果CMS 接口，含清晰度识别）",
   "runtime": "js",
   "api": 1,
   "adult": false,
   "hosts": [
     "www.cupfox7.com",
-    "cupfox7.com"
+    "cupfox7.com",
+    "*.ffzy-bofang.com",
+    "*.ffzy-plays.com",
+    "*.ffzy-plays50.com",
+    "*.ffzy-play9.com"
   ],
   "capabilities": [
     "search"
@@ -19,7 +23,11 @@
   ],
   "hostSuffixes": [
     ".cupfox7.com",
-    "cupfox7.com"
+    "cupfox7.com",
+    "ffzy-bofang.com",
+    "ffzy-plays.com",
+    "ffzy-plays50.com",
+    "ffzy-play9.com"
   ],
   "baseUrl": "https://www.cupfox7.com",
   "allowEmptyCatalog": true

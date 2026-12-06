@@ -95,6 +95,65 @@ func (p *jsProvider) LiveMedia(ctx context.Context, room string) (LiveMedia, err
 	return media, p.call(ctx, "liveMedia", &media, roomObject)
 }
 
+func (p *jsProvider) LiveDirectory(ctx context.Context, request LiveDirectoryRequest) (*LiveDirectoryPage, error) {
+	function, key := "liveRoomsPage", request.Category
+	switch {
+	case request.Anchors:
+		function, key = "liveSearchAnchors", request.Query
+	case request.Query != "":
+		function, key = "liveSearchRooms", request.Query
+	case request.Recommended:
+		function = "liveRecommendRooms"
+	}
+	var page *LiveDirectoryPage
+	args := []any{key, request.Page, request.PageSize, request.Cursor}
+	if request.Recommended {
+		args = args[1:]
+	}
+	err := p.call(ctx, "?"+function, &page, args...)
+	return page, err
+}
+
+func liveRoomArgument(room string) map[string]string {
+	return map[string]string{"id": room}
+}
+
+func (p *jsProvider) LiveStatus(ctx context.Context, room string) (*bool, error) {
+	var status *bool
+	err := p.call(ctx, "?liveStatus", &status, liveRoomArgument(room))
+	return status, err
+}
+
+func (p *jsProvider) LiveQualities(ctx context.Context, room string) ([]LiveQuality, error) {
+	var qualities []LiveQuality
+	err := p.call(ctx, "?liveQualities", &qualities, liveRoomArgument(room))
+	return qualities, err
+}
+
+func (p *jsProvider) LiveMediaByQuality(ctx context.Context, room, quality string) (*LiveMedia, error) {
+	var media *LiveMedia
+	err := p.call(ctx, "?liveMediaByQuality", &media, liveRoomArgument(room), quality)
+	return media, err
+}
+
+func (p *jsProvider) LiveMediaForRecovery(ctx context.Context, room, quality string) (*LiveMedia, error) {
+	var media *LiveMedia
+	err := p.call(ctx, "?liveMediaForRecovery", &media, liveRoomArgument(room), quality)
+	return media, err
+}
+
+func (p *jsProvider) LiveSuperChats(ctx context.Context, room string) ([]LiveSuperChat, error) {
+	var items []LiveSuperChat
+	err := p.call(ctx, "?liveSuperChats", &items, liveRoomArgument(room))
+	return items, err
+}
+
+func (p *jsProvider) LiveRoomDetailForRecording(ctx context.Context, room, quality string) (*LiveMedia, error) {
+	var media *LiveMedia
+	err := p.call(ctx, "?liveRoomDetailForRecording", &media, liveRoomArgument(room), quality)
+	return media, err
+}
+
 func (p *jsProvider) Devices(ctx context.Context, register bool) (bool, error) {
 	var ready bool
 	return ready, p.call(ctx, "devices", &ready, register)
@@ -120,6 +179,27 @@ func (p *jsProvider) Seasons(ctx context.Context, sourceID string) ([]Season, er
 func (p *jsProvider) CoverAddress(ctx context.Context, drama LibraryDrama, sourceID string) (string, error) {
 	var address string
 	return address, p.call(ctx, "coverAddress", &address, drama, sourceID)
+}
+
+func (p *jsProvider) imageTransform(ctx context.Context, kind, address string) (*nativeImageTransform, error) {
+	ctx, cancel := context.WithTimeout(ctx, moduleQuickTimeout)
+	defer cancel()
+	var transform *nativeImageTransform
+	if err := p.call(ctx, "imageTransform", &transform, kind, address); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errInvalidImageTransform
+	}
+	return transform, nil
+}
+
+func (p *jsProvider) imageTransformRevision() [32]byte {
+	return p.module.revision
+}
+
+func (p *jsProvider) allowsImageAddress(address *url.URL) bool {
+	return ValidNativeCoverURL(address) && p.module.allowsHost(address.Hostname())
 }
 
 func (p *jsProvider) NeedsExtraMetadata(drama LibraryDrama) bool {

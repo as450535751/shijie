@@ -15,14 +15,17 @@ import '../../desktop_player_bindings.dart';
 import '../app_scope.dart';
 import '../detail/season_strip.dart';
 import '../downloads/download_actions.dart';
+import '../search/player_search.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import '../widgets/contained_slider.dart';
+import '../widgets/episode_layout_button.dart';
 import '../widgets/motion/motion_widgets.dart';
 import 'cast_page.dart';
 import 'danmaku_overlay.dart';
 import '../widgets/follow_button.dart';
 import 'episode_grid.dart';
+import 'exploration_player_controls.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
@@ -46,12 +49,16 @@ class LandscapePlayerPage extends StatefulWidget {
     this.onFullscreen,
     this.onMiniWindow,
     this.followSensor = true,
+    this.exploration,
+    this.onExitLandscape,
   });
   final LocalStore store;
   final PlaybackHandle handle;
   final VoidCallback? onFullscreen;
   final bool followSensor;
   final VoidCallback? onMiniWindow;
+  final ExplorationPlayerControls? exploration;
+  final VoidCallback? onExitLandscape;
 
   @override
   State<LandscapePlayerPage> createState() => _LandscapePlayerPageState();
@@ -81,10 +88,12 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   bool? _full;
   bool _visible = true;
   bool _selecting = false;
+  bool _episodesSingleColumn = false;
   bool _holding = false;
   bool _dragging = false;
   double? _seekValue;
   double? _seekTarget;
+  SeekDragHaptic? _seekHaptic;
   int _streak = 0;
   int _streakTaps = 0;
   _Panel? _panel;
@@ -95,11 +104,17 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   PlaybackSession get _session => widget.handle.session;
 
+  bool get _isFull =>
+      widget.exploration != null ||
+      MediaQuery.orientationOf(context) == Orientation.landscape;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.onFullscreen == null && widget.followSensor) {
+    if (widget.exploration == null &&
+        widget.onFullscreen == null &&
+        widget.followSensor) {
       // 自动横屏已经把方向锁成横屏时不要覆盖成 auto ——
       // 这个页面在锁屏后会立刻被创建，此时设 auto 会把刚锁好的横屏
       // 撤销，表现为「进入横屏后又弹回非全屏」。
@@ -121,7 +136,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final full = MediaQuery.orientationOf(context) == Orientation.landscape;
+    final full = _isFull;
     if (full == _full) return;
     _full = full;
     _panel = null;
@@ -156,7 +171,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     _previewTimer?.cancel();
     _tabs.dispose();
     if (_holding) _session.endBoost();
-    if (widget.onFullscreen == null) {
+    if (widget.exploration == null && widget.onFullscreen == null) {
       if (_full == true && desktopPlatform) {
         unawaited(setWindowFullScreen(false));
       }
@@ -364,13 +379,19 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     setState(() => _holding = false);
   }
 
-  void _rotate(bool full) => unawaited(
-    desktopPlatform
-        ? setWindowFullScreen(!full)
-        : AppDevice.setPlayerOrientation(
-            full ? PlayerOrientation.portrait : PlayerOrientation.landscape,
-          ),
-  );
+  void _rotate(bool full) {
+    if (widget.onExitLandscape case final exit? when full) {
+      exit();
+      return;
+    }
+    unawaited(
+      desktopPlatform
+          ? setWindowFullScreen(!full)
+          : AppDevice.setPlayerOrientation(
+              full ? PlayerOrientation.portrait : PlayerOrientation.landscape,
+            ),
+    );
+  }
 
   void _back(bool full) {
     if (_session.locked) {
@@ -380,7 +401,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     if (_panel != null) {
       setState(() => _panel = null);
       _scheduleHide();
-    } else if (full) {
+    } else if (full && widget.exploration == null) {
       _rotate(true);
     } else if (_selecting) {
       _select(false);
@@ -443,7 +464,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   @override
   Widget build(BuildContext context) {
-    final full = MediaQuery.orientationOf(context) == Orientation.landscape;
+    final full = _isFull;
     final theme = Theme.of(context);
     final dark = playerTheme(context);
     final video = Theme(
@@ -451,11 +472,14 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       child: Builder(builder: (context) => _video(context, full)),
     );
     return DesktopPlayerShortcuts(
-      store: widget.store,
       controller: _inputs,
       repeatSeek: false,
       child: PopScope(
-        canPop: !full && !_selecting && _panel == null && !_session.locked,
+        canPop:
+            (!full || widget.exploration != null) &&
+            !_selecting &&
+            _panel == null &&
+            !_session.locked,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) _back(full);
         },
@@ -493,6 +517,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     return PlayerPointerRegion(
       controller: _inputs,
       enabled: _panel == null,
+      volumeWheel: widget.exploration != null,
       child: _videoBody(context, full),
     );
   }
@@ -501,15 +526,22 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     session: () => _session,
     scope: PlayerInputScope.video,
     onHint: _say,
-    onFullscreen:
-        widget.onFullscreen ??
-        () => _rotate(
-          MediaQuery.sizeOf(context).width > MediaQuery.sizeOf(context).height,
-        ),
+    onFullscreen: () {
+      final onFullscreen =
+          widget.exploration?.onOrientation ?? widget.onFullscreen;
+      if (onFullscreen != null) {
+        onFullscreen();
+      } else {
+        _rotate(_isFull);
+      }
+    },
   );
 
   Widget _videoBody(BuildContext context, bool full) {
     final session = _session;
+    final exploration = widget.exploration;
+    final loadingCover = exploration?.loadingCover;
+    final hideVideo = exploration?.hideVideo == true;
     final locked = session.locked;
     final visible = !locked && (_visible || _pinned);
     final sidePanel = switch (_panel) {
@@ -521,23 +553,49 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     return Stack(
       fit: StackFit.expand,
       children: [
-        PlayerVideo(
-          key: ValueKey(session.player),
-          handle: widget.handle,
-          player: session.player,
-          fit: session.videoFit,
-        ),
-        DanmakuOverlay(
-          controller: session.danmaku,
-          video: session.videoSize,
-          fit: session.videoFit,
-          style: session.danmakuStyle,
-        ),
+        if (!hideVideo || loadingCover != null)
+          Offstage(
+            key: const ValueKey('video'),
+            offstage: hideVideo && loadingCover == null,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                PlayerVideo(
+                  key: ValueKey(session.player),
+                  handle: widget.handle,
+                  player: session.player,
+                  fit: session.videoFit,
+                ),
+                if (!hideVideo)
+                  DanmakuOverlay(
+                    controller: session.danmaku,
+                    video: session.videoSize,
+                    fit: session.videoFit,
+                    style: session.danmakuStyle,
+                  ),
+              ],
+            ),
+          ),
+        if (exploration != null)
+          FadePresence(
+            duration: Motion.medium,
+            fadeIn: false,
+            child: loadingCover,
+          ),
         SwipeControls(
           session: session,
           enabled: full && !locked,
-          levels: session.store.playbackPreferences.swipeLevels,
-          episodes: session.store.playbackPreferences.swipeEpisodes,
+          levels:
+              exploration == null &&
+              session.store.playbackPreferences.swipeLevels,
+          episodes: exploration == null
+              ? session.store.playbackPreferences.swipeEpisodes
+              : !exploration.following,
+          mouseEpisodes:
+              desktopPlatform &&
+              exploration != null &&
+              _panel == null &&
+              session.ready,
           child: LayoutBuilder(
             builder: (context, constraints) => GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -552,7 +610,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         ),
         FadePresence(
           duration: Motion.medium,
-          child: session.ready && session.stalled
+          child: loadingCover == null && session.ready && session.stalled
               ? const IgnorePointer(
                   child: Center(child: CircularProgressIndicator()),
                 )
@@ -560,7 +618,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         ),
         FadePresence(
           duration: Motion.medium,
-          child: session.loading ? PlaybackLoading(session: session) : null,
+          child: loadingCover == null && session.loading
+              ? PlaybackLoading(session: session)
+              : null,
         ),
         FadePresence(
           duration: Motion.medium,
@@ -628,7 +688,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           top: 0,
           right: 0,
           bottom: 0,
-          width: 360,
+          width: exploration == null
+              ? 360
+              : math.min(360.0, MediaQuery.sizeOf(context).width),
           child: FadePresence(
             // A fresh key on every show keeps reopen-during-fade from reusing
             // the closing panel's state, matching the old unmount behavior.
@@ -730,10 +792,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
               _icon(
                 Icons.arrow_back_rounded,
                 tr('返回'),
-                () => unawaited(Navigator.maybePop(context)),
+                () => unawaited(widget.handle.maybePop(context)),
               ),
               if (PlayerHomeButton.available(context))
-                const PlayerHomeButton(size: 44),
+                PlayerHomeButton(
+                  size: 44,
+                  saveProgress: _session.flushProgressOnExit,
+                ),
               const Spacer(),
               if (widget.onMiniWindow case final onMiniWindow?)
                 _icon(
@@ -789,14 +854,50 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   Widget _fullControls(BuildContext context) {
     final session = _session;
+    final exploration = widget.exploration;
+    final exploreSwipe = exploration?.following == true ? exploration : null;
     final preferences = session.store.playbackPreferences;
     final padding = MediaQuery.viewPaddingOf(context);
     final left = math.max(padding.left, 20.0);
     final right = math.max(padding.right, 20.0);
     final top = math.max(padding.top, 8.0);
     final bottom = math.max(padding.bottom, 8.0);
+    final compact =
+        exploration != null &&
+        MediaQuery.sizeOf(context).width - left - right < 560;
     const shadow = [Shadow(color: Color(0x66000000), blurRadius: 2)];
     final ready = session.ready;
+    final transport = [
+      _playButton(size: 48, iconSize: 30),
+      const SizedBox(width: 4),
+      _icon(
+        Icons.skip_previous_rounded,
+        tr(exploreSwipe == null ? '上一集' : '上一部'),
+        exploreSwipe != null
+            ? exploreSwipe.canGoBack
+                  ? () => exploreSwipe.onStep(-1)
+                  : null
+            : session.hasPrevious
+            ? () => unawaited(session.previous())
+            : null,
+        iconSize: 28,
+      ),
+      _icon(
+        Icons.skip_next_rounded,
+        tr(exploreSwipe == null ? '下一集' : '下一部'),
+        exploreSwipe != null
+            ? () => exploreSwipe.onStep(1)
+            : session.hasNext
+            ? () => unawaited(session.next())
+            : null,
+        iconSize: 28,
+      ),
+      _icon(
+        session.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+        session.muted ? '取消静音' : '静音',
+        session.toggleMute,
+      ),
+    ];
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -827,9 +928,17 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           height: 56,
           child: Row(
             children: [
-              _icon(Icons.arrow_back_rounded, tr('退出全屏'), () => _rotate(true)),
-              if (PlayerHomeButton.available(context))
-                const PlayerHomeButton(size: 44),
+              if (exploration == null)
+                _icon(Icons.arrow_back_rounded, tr('退出全屏'), () => _rotate(true))
+              else ...[
+                _icon(Icons.arrow_back_rounded, tr('返回'), exploration.onBack),
+                _icon(Icons.home_rounded, tr('返回主页'), exploration.onHome),
+              ],
+              if (exploration == null && PlayerHomeButton.available(context))
+                PlayerHomeButton(
+                  size: 44,
+                  saveProgress: _session.flushProgressOnExit,
+                ),
               const SizedBox(width: 4),
               Expanded(
                 child: Column(
@@ -847,15 +956,32 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                         shadows: shadow,
                       ),
                     ),
-                    Text(
-                      session.episode.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: .78),
-                        fontSize: 12,
-                        shadows: shadow,
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 8,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            session.episode.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: .78),
+                              fontSize: 12,
+                              shadows: shadow,
+                            ),
+                          ),
+                        ),
+                        if (!compact &&
+                            exploration != null &&
+                            (exploration.onGroup != null ||
+                                exploration.groupName.isNotEmpty))
+                          Flexible(
+                            child: ExplorationGroupButton(
+                              controls: exploration,
+                            ),
+                          ),
+                      ],
                     ),
                   ],
                 ),
@@ -869,7 +995,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 extent: 44,
               ),
               const SizedBox(width: 8),
-              if (preferences.showNetworkSpeed) ...[
+              if (!compact && preferences.showNetworkSpeed) ...[
                 NetworkSpeedText(
                   session: session,
                   style: TextStyle(
@@ -880,11 +1006,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 ),
                 const SizedBox(width: 12),
               ],
-              if (_battery case final battery?) ...[
-                _batteryMark(battery),
+              if (!compact && _battery != null) ...[
+                _batteryMark(_battery!),
                 const SizedBox(width: 12),
               ],
-              if (preferences.showClock)
+              if (!compact && preferences.showClock)
                 Text(
                   '${_two(_now.hour)}:${_two(_now.minute)}',
                   style: const TextStyle(
@@ -913,43 +1039,63 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         Positioned(
           left: left + 8,
           right: right + 8,
-          bottom: bottom + 52,
+          bottom: bottom + (compact ? 96 : 52),
           height: 28,
           child: _progress(context, thumb: 8),
         ),
+        if (compact &&
+            (exploration.onGroup != null || exploration.groupName.isNotEmpty))
+          Positioned(
+            left: left + 8,
+            right: right,
+            top: top + 50,
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: ExplorationGroupButton(controls: exploration),
+            ),
+          ),
+        if (compact)
+          Positioned(
+            left: left,
+            right: right,
+            bottom: bottom + 48,
+            height: 48,
+            child: Row(
+              children: [
+                ...transport,
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(fit: BoxFit.scaleDown, child: _clock(13)),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Positioned(
           left: left,
           right: right,
           bottom: bottom,
-          height: 52,
+          height: compact ? 48 : 52,
           child: Row(
+            mainAxisAlignment: compact
+                ? MainAxisAlignment.spaceBetween
+                : MainAxisAlignment.start,
             children: [
-              _playButton(size: 48, iconSize: 30),
-              const SizedBox(width: 4),
-              _icon(
-                Icons.skip_previous_rounded,
-                tr('上一集'),
-                session.hasPrevious
-                    ? () => unawaited(session.previous())
-                    : null,
-                iconSize: 28,
-              ),
-              _icon(
-                Icons.skip_next_rounded,
-                tr('下一集'),
-                session.hasNext ? () => unawaited(session.next()) : null,
-                iconSize: 28,
-              ),
-              _icon(
-                session.muted
-                    ? Icons.volume_off_rounded
-                    : Icons.volume_up_rounded,
-                session.muted ? '取消静音' : '静音',
-                session.toggleMute,
-              ),
-              const Spacer(),
-              _clock(13),
-              const Spacer(),
+              if (!compact) ...[
+                ...transport,
+                const Spacer(),
+                _clock(13),
+                const Spacer(),
+              ],
+              if (exploration?.onFollow case final onFollow?)
+                _icon(
+                  exploration!.following
+                      ? Icons.explore_outlined
+                      : Icons.queue_play_next_rounded,
+                  tr(exploration.following ? '继续观看' : '返回探索'),
+                  onFollow,
+                ),
               _icon(
                 Icons.playlist_play_rounded,
                 tr('选集'),
@@ -988,9 +1134,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 ),
               ),
               _icon(
-                Icons.fullscreen_exit_rounded,
-                tr('退出全屏'),
-                () => _rotate(true),
+                exploration == null
+                    ? Icons.fullscreen_exit_rounded
+                    : Icons.screen_rotation_alt_rounded,
+                tr(exploration == null ? '退出全屏' : '切换竖屏'),
+                exploration?.onOrientation ?? () => _rotate(true),
               ),
             ],
           ),
@@ -1186,7 +1334,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         activeTrackColor: colors.primary,
         thumbColor: colors.primary,
         inactiveTrackColor: Colors.white.withValues(alpha: .25),
-        secondaryActiveTrackColor: Colors.white.withValues(alpha: .4),
+        secondaryActiveTrackColor: Colors.white.withValues(alpha: .6),
         thumbShape: RoundSliderThumbShape(enabledThumbRadius: thumb),
         overlayShape: SliderComponentShape.noOverlay,
         trackShape: const RoundedRectSliderTrackShape(),
@@ -1195,9 +1343,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         slider: Slider(
           value: position,
           max: max,
-          secondaryTrackValue: state.buffer.inMilliseconds.toDouble().clamp(
-            0.0,
-            max,
+          secondaryTrackValue: bufferedTrackEnd(
+            state,
+            displayedPosition: position,
           ),
           semanticFormatterCallback: (value) =>
               formatClock(Duration(milliseconds: value.round())),
@@ -1206,6 +1354,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                   _seekTimer?.cancel();
                   _seekTarget = null;
                   _hideTimer?.cancel();
+                  _seekHaptic = SeekDragHaptic(
+                    enabled: session.store.playbackPreferences.seekDragHaptic,
+                  );
                   setState(() {
                     _dragging = true;
                     _seekValue = value;
@@ -1216,11 +1367,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           onChanged: seekable
               ? (value) {
                   setState(() => _seekValue = value);
+                  _seekHaptic?.update(value, max);
                   _schedulePreview();
                 }
               : null,
           onChangeEnd: (value) {
             _dragging = false;
+            _seekHaptic = null;
             _stopPreview();
             if (seekable) {
               _seekTarget = value;
@@ -1245,11 +1398,27 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     builder: (context) {
       final state = _session.player.state;
       final duration = state.duration.inMilliseconds;
-      return LinearProgressIndicator(
-        value: duration > 0 ? state.position.inMilliseconds / duration : 0,
-        minHeight: 2,
-        color: Theme.of(context).colorScheme.primary,
-        backgroundColor: Colors.white.withValues(alpha: .2),
+      final played = duration > 0
+          ? (state.position.inMilliseconds / duration).clamp(0.0, 1.0)
+          : 0.0;
+      final bufferedEnd = bufferedTrackEnd(state);
+      return Stack(
+        fit: StackFit.expand,
+        alignment: Alignment.centerLeft,
+        children: [
+          ColoredBox(color: Colors.white.withValues(alpha: .2)),
+          if (bufferedEnd != null)
+            FractionallySizedBox(
+              alignment: Alignment.centerLeft,
+              widthFactor: bufferedEnd / duration,
+              child: ColoredBox(color: Colors.white.withValues(alpha: .6)),
+            ),
+          FractionallySizedBox(
+            alignment: Alignment.centerLeft,
+            widthFactor: played,
+            child: ColoredBox(color: Theme.of(context).colorScheme.primary),
+          ),
+        ],
       );
     },
   );
@@ -1406,6 +1575,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                     ),
                   ),
                 ),
+                if (episodes) _episodeLayoutButton(),
                 IconButton(
                   onPressed: _closePanel,
                   icon: const Icon(Icons.close_rounded),
@@ -1421,11 +1591,12 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                       selecting: false,
                       selected: const {},
                       touch: true,
+                      singleColumn: _episodesSingleColumn,
                       onSelectionChanged: () {},
                       onPick: (index) {
                         _closePanel();
                         if (index != session.index) {
-                          unawaited(session.play(index));
+                          unawaited(session.pickEpisode(index));
                         }
                       },
                     )
@@ -1636,6 +1807,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 ),
               ),
             ),
+            IconButton(
+              tooltip: tr('搜索'),
+              color: colors.onSurfaceVariant,
+              onPressed: () =>
+                  openPlayerSearch(context, session, alternateSource: true),
+              icon: const Icon(Icons.search_rounded),
+            ),
             Transform.translate(
               offset: const Offset(8, 0),
               child: FollowIcon(
@@ -1689,6 +1867,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     }
   }
 
+  Widget _episodeLayoutButton() => EpisodeLayoutButton(
+    singleColumn: _episodesSingleColumn,
+    onPressed: () => setState(() {
+      _episodesSingleColumn = !_episodesSingleColumn;
+    }),
+  );
+
   Widget _episodes(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final session = _session;
@@ -1714,6 +1899,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
               ),
             ),
+            if (!_selecting) _episodeLayoutButton(),
             if (_canDownload && !_selecting)
               IconButton(
                 onPressed: () => _select(true),
@@ -1726,17 +1912,18 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     );
     return Column(
       children: [
+        header,
         Expanded(
           child: EpisodeGrid(
-            header: header,
             episodes: episodes,
             current: session.index,
             selecting: _selecting,
             selected: _selected,
             touch: true,
+            singleColumn: _episodesSingleColumn,
             onSelectionChanged: () => setState(() {}),
             onPick: (index) {
-              if (index != session.index) unawaited(session.play(index));
+              if (index != session.index) unawaited(session.pickEpisode(index));
             },
           ),
         ),

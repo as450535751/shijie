@@ -9,7 +9,17 @@ import 'danmaku_models.dart';
 import 'models.dart';
 import 'playback_preferences.dart';
 
-class DanmakuController extends ChangeNotifier {
+abstract interface class DanmakuTimeline implements Listenable {
+  List<DanmakuItem> get items;
+  bool get visible;
+  bool get moving;
+  int get positionMs;
+  double get rate;
+  int get motionRevision;
+  int get dataRevision;
+}
+
+class DanmakuController extends ChangeNotifier implements DanmakuTimeline {
   DanmakuController(this.repository, {DateTime Function()? now})
     : _now = now ?? DateTime.now;
 
@@ -27,11 +37,16 @@ class DanmakuController extends ChangeNotifier {
   bool _playing = false;
   bool _buffering = false;
   bool _seeking = false;
+  @override
   int positionMs = 0;
   int durationMs = 0;
+  @override
   double rate = 1;
+  @override
   int motionRevision = 0;
+  @override
   int dataRevision = 0;
+  @override
   List<DanmakuItem> items = const [];
   DanmakuMerge _merge = DanmakuMerge.ten;
   List<String> _words = const [];
@@ -44,6 +59,7 @@ class DanmakuController extends ChangeNotifier {
 
   bool get supported =>
       _plan != null && _plan!.session.isNotEmpty && _plan!.danmakuId.isNotEmpty;
+  @override
   bool get visible =>
       !_closed &&
       supported &&
@@ -53,6 +69,7 @@ class DanmakuController extends ChangeNotifier {
       !_seeking &&
       durationMs > 0 &&
       positionMs < durationMs;
+  @override
   bool get moving => visible && _playing && !_buffering;
   bool get loading => _pendingStart != null;
   bool get canRetry => visible && _failures.isNotEmpty;

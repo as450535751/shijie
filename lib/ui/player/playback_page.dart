@@ -7,9 +7,7 @@ import 'package:media_kit/media_kit.dart';
 
 import '../../app_language.dart';
 import '../../app_device.dart';
-import '../../core_bridge.dart';
 import '../../local_store.dart';
-import '../../models.dart';
 import '../../picture_in_picture.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
@@ -34,6 +32,17 @@ class PlaybackPage extends StatefulWidget {
 class _PlaybackPageState extends State<PlaybackPage> {
   final _padFullscreen = ValueNotifier(false);
   bool _windowFullscreen = false;
+  bool _manualLandscape = false;
+
+  void _setManualLandscape(bool value) {
+    setState(() => _manualLandscape = value);
+    unawaited(
+      value
+          ? AppDevice.setPlayerOrientation(PlayerOrientation.autoLandscape)
+          : AppDevice.setPlayerOrientation(PlayerOrientation.lockedPortrait),
+    );
+  }
+
   final _pageScope = FocusScopeNode(debugLabel: 'playbackPage');
   final _pip = PictureInPicture.instance;
   late bool _wideVideo = _measure();
@@ -47,8 +56,6 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Player? _bound;
   StreamSubscription<bool>? _playing;
   NavigatorState? _navigator;
-  bool _tvFormFactor = false;
-  bool _downloadSettled = false;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -77,8 +84,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _navigator ??= Navigator.of(context);
-    _tvFormFactor = AppScope.formFactorOf(context) == FormFactor.television;
+    _navigator = Navigator.of(context);
   }
 
   @override
@@ -92,6 +98,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     unawaited(_playing?.cancel());
     _pageScope.dispose();
     if (_padFullscreen.value) _applyPadFullscreen(false);
+    if (_manualLandscape) unawaited(AppDevice.releaseOrientation());
     _padFullscreen.dispose();
     unawaited(AppDevice.resetBrightness());
     widget.handle.dispose();
@@ -99,92 +106,56 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   void _settleDownloadOnExit() {
-    if (_downloadSettled) return;
-    _downloadSettled = true;
-    final session = _session;
-    final jobId = session.downloadJobId;
-    final duration = session.lastKnownDuration;
-    if (jobId == null || jobId.isEmpty) return;
-    unawaited(
-      _settleDownload(jobId, duration, session.repository, _tvFormFactor),
-    );
+    unawaited(_session.flushProgressOnExit());
+    final decision = _session.leave();
+    if (decision != null) unawaited(_settleDownload(decision, _navigator));
   }
 
   Future<void> _settleDownload(
-    String jobId,
-    Duration duration,
-    AppRepository repository,
-    bool television,
+    PlaybackCacheDecision decision,
+    NavigatorState? navigator,
   ) async {
-    DownloadJob? job;
+    var kept = false;
     try {
-      final jobs = await repository.downloads();
-      for (final candidate in jobs) {
-        if (candidate.id == jobId) {
-          job = candidate;
-          break;
-        }
-      }
-    } catch (_) {
-      return;
-    }
-    if (job == null) return;
-    if (job.completed && duration > const Duration(minutes: 10)) {
-      _promptKeep(job, repository, television);
-      return;
-    }
-    try {
-      await repository.controlDownloads('remove', id: jobId);
-    } catch (_) {}
-  }
-
-  void _promptKeep(DownloadJob job, AppRepository repository, bool television) {
-    final navigator = _navigator;
-    if (navigator == null || !navigator.mounted) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final state = await decision.hold();
+      if (state == null || navigator == null) return;
+      await WidgetsBinding.instance.endOfFrame;
+      if (!navigator.mounted || !decision.allowed) return;
       final overlay = navigator.overlay;
-      if (!navigator.mounted || overlay == null || !overlay.mounted) return;
-      if (television) {
-        final messenger = ScaffoldMessenger.maybeOf(overlay.context);
-        messenger?.showSnackBar(
-          SnackBar(
-            content: const Text('本集已完整缓存到下载，是否保留？'),
-            action: SnackBarAction(
-              label: '删除',
-              onPressed: () => unawaited(
-                repository
-                    .controlDownloads('remove', id: job.id)
-                    .catchError((Object _) {}),
-              ),
-            ),
-          ),
-        );
-        return;
-      }
-      showDialog<void>(
+      if (overlay == null || !overlay.mounted) return;
+      final complete = state == PlaybackCacheState.complete;
+      final keep = await showDialog<bool>(
         context: overlay.context,
+        useRootNavigator: false,
         builder: (context) => AlertDialog(
-          title: const Text('本集已完整缓存到下载，是否保留？'),
+          title: Text(tr(complete ? '本集已缓存完成，是否保存？' : '本集尚未缓存完成，是否继续后台下载？')),
           actions: [
             TextButton(
-              onPressed: () {
-                Navigator.pop(context);
-                unawaited(
-                  repository
-                      .controlDownloads('remove', id: job.id)
-                      .catchError((Object _) {}),
-                );
-              },
-              child: const Text('删除'),
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(tr('删除')),
             ),
             FilledButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('保留'),
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(tr(complete ? '保存' : '后台下载')),
             ),
           ],
         ),
       );
-    });
+      if (keep == true && decision.allowed) {
+        await decision.keep();
+        kept = true;
+      }
+    } catch (error) {
+      final overlay = navigator?.mounted == true ? navigator?.overlay : null;
+      if (overlay != null && overlay.mounted && decision.allowed) {
+        ScaffoldMessenger.maybeOf(
+          overlay.context,
+        )?.showSnackBar(SnackBar(content: Text(tr('播放缓存操作失败，请稍后重试'))));
+      }
+    } finally {
+      if (!kept) await decision.discard().catchError((Object _) {});
+    }
   }
 
   void _changed() {
@@ -227,7 +198,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
   /// 返回不能自动横屏的原因；null 表示可以执行。
   String? _autoLandscapeBlocked() {
-    if (_autoLandscapeApplied) return 'done';
+    if (_autoLandscapeApplied || _manualLandscape) return 'done';
     if (!mounted) return 'unmounted';
     if (!widget.store.playbackPreferences.autoLandscapeForWide) {
       return 'disabled';
@@ -332,8 +303,17 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Future<void> _close() async {
-    await _restore();
-    if (mounted) Navigator.pop(context);
+    final progress = _session.flushProgressOnExit();
+    final decision = _session.leave();
+    final navigator = _navigator;
+    try {
+      await Future.wait([progress, _restore()]);
+    } finally {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
+      }
+      if (decision != null) unawaited(_settleDownload(decision, navigator));
+    }
   }
 
   void _padFullscreenChanged() {
@@ -371,38 +351,43 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ? _pip.systemWindowActive
         : _pip.shown || _pip.leaving && live.size != _media?.size;
     if (!shown || _media == null) _media = live;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        FocusScope(
-          autofocus: true,
-          descendantsAreFocusable: !ios || !shown,
-          child: Offstage(
-            offstage: shown,
-            child: MediaQuery(
-              data: _media!,
-              child: Builder(builder: _page),
-            ),
-          ),
-        ),
-        if (ios && shown)
-          Scaffold(
-            body: Center(
-              child: OutlinedButton(
-                onPressed: () => unawaited(_enterMini()),
-                child: Text(tr('返回播放器')),
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _settleDownloadOnExit();
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          FocusScope(
+            autofocus: true,
+            descendantsAreFocusable: !ios || !shown,
+            child: Offstage(
+              offstage: shown,
+              child: MediaQuery(
+                data: _media!,
+                child: Builder(builder: _page),
               ),
             ),
-          )
-        else if (shown)
-          _pip.window
-              ? MiniWindowView(
-                  handle: widget.handle,
-                  onRestore: () => unawaited(_restore()),
-                  onClose: () => unawaited(_close()),
-                )
-              : PictureInPictureView(handle: widget.handle),
-      ],
+          ),
+          if (ios && shown)
+            Scaffold(
+              body: Center(
+                child: OutlinedButton(
+                  onPressed: () => unawaited(_enterMini()),
+                  child: Text(tr('返回播放器')),
+                ),
+              ),
+            )
+          else if (shown)
+            _pip.window
+                ? MiniWindowView(
+                    handle: widget.handle,
+                    onRestore: () => unawaited(_restore()),
+                    onClose: () => unawaited(_close()),
+                  )
+                : PictureInPictureView(handle: widget.handle),
+        ],
+      ),
     );
   }
 
@@ -451,6 +436,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
         FormFactor.television => TelevisionPlayerPage(handle: widget.handle),
       };
     }
+    if (_manualLandscape && form != FormFactor.television) {
+      return LandscapePlayerPage(
+        store: widget.store,
+        handle: widget.handle,
+        followSensor: false,
+        onExitLandscape: () => _setManualLandscape(false),
+        onMiniWindow: mini,
+      );
+    }
     final portraitStyle = widget.store.playbackPreferences.portraitStyleForWide;
     return switch (form) {
       FormFactor.pad || FormFactor.window => _padPage(context, mini),
@@ -467,11 +461,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
       FormFactor.phone => PortraitPlayerPage(
         store: widget.store,
         handle: widget.handle,
-        onFullscreen: _wideVideo
-            ? () => unawaited(
-                AppDevice.setPlayerOrientation(PlayerOrientation.landscape),
-              )
-            : null,
+        onFullscreen: () => _setManualLandscape(true),
         onMiniWindow: mini,
       ),
       FormFactor.television => TelevisionPlayerPage(handle: widget.handle),
@@ -499,7 +489,9 @@ class _PlaybackPageState extends State<PlaybackPage> {
         : PortraitPlayerPage(
             store: widget.store,
             handle: widget.handle,
-            onFullscreen: _wideVideo ? () => _padFullscreen.value = true : null,
+            onFullscreen: desktopPlatform
+                ? () => _padFullscreen.value = true
+                : () => _setManualLandscape(true),
             onShortcutFullscreen: desktopPlatform
                 ? () => _padFullscreen.value = true
                 : null,

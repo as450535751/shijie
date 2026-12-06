@@ -5,7 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
+import '../../catalog_sort.dart';
 import '../../core_bridge.dart';
+import '../../download_collections.dart';
+import '../downloads/downloaded_drama_page.dart'
+    show openDownloadedDramaPlayback;
+import '../../drama_details.dart';
 import '../../drama_feed.dart';
 import '../../local_store.dart';
 import '../../models.dart';
@@ -23,16 +28,46 @@ import '../widgets/motion/motion_widgets.dart';
 import '../widgets/search_field.dart';
 import '../widgets/status_view.dart';
 
+Future<void> openTitleSearch(
+  BuildContext context,
+  LocalStore store,
+  Drama drama, {
+  bool alternateSource = true,
+  DetailResume? resume,
+  bool autoplay = false,
+}) => openPage<void>(
+  context,
+  (_) => SearchPage(
+    store: store,
+    source: SourceSite.byId(drama.source),
+    query: drama.title,
+    chooseSource: true,
+    startAggregate: alternateSource,
+    resume: resume,
+    autoplayResult: autoplay,
+  ),
+);
+
 class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
     required this.store,
     required this.source,
     this.query = '',
+    this.startLocal = false,
+    this.chooseSource = false,
+    this.startAggregate = false,
+    this.resume,
+    this.autoplayResult = false,
   });
   final LocalStore store;
   final SourceSite source;
   final String query;
+  final bool startLocal;
+  final bool chooseSource;
+  final bool startAggregate;
+  final DetailResume? resume;
+  final bool autoplayResult;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -42,10 +77,14 @@ class _SearchPageState extends State<SearchPage> {
   late final _controller = TextEditingController(text: widget.query);
   final _focus = FocusNode();
   late AppRepository _repository;
-  late SourceCatalog _catalog;
+  late SourceSite _source = widget.source;
   DramaFeed? _results;
   String _submitted = '';
-  bool _aggregate = false;
+  late bool _aggregate =
+      widget.startAggregate || (widget.chooseSource && !_source.onlineSearch);
+  bool _exact = false;
+  bool _local = false;
+  List<DownloadedDrama> _localDownloads = const [];
 
   /// 按分组搜索：只用选中分组里的站源。
   bool _groupMode = false;
@@ -56,6 +95,10 @@ class _SearchPageState extends State<SearchPage> {
   int _aggTotal = 0;
   List<Drama> _aggItems = const [];
   final Map<String, String> _aggErrors = {};
+  Completer<void>? _aggregateCancel;
+  final _aggNext = <String, int>{};
+  final _aggFailedPage = <String, int>{};
+  final _aggPending = <String>{};
   String _aggSourceFilter = '';
   List<String> _suggestions = const [];
   Timer? _debounce;
@@ -70,30 +113,33 @@ class _SearchPageState extends State<SearchPage> {
     ];
     if (widget.source.onlineSearch &&
         widget.source.id != 'quark' &&
+        widget.store.allowsSource(widget.source.id) &&
         !list.any((site) => site.id == widget.source.id)) {
       list.insert(0, widget.source);
     }
     return list;
   }
 
-  /// 全部自定义分组名，按出现顺序。
-  List<String> get _groups {
-    final names = <String>[];
-    for (final site in widget.store.sources) {
-      final name = widget.store.sourceGroupOf(site.id).trim();
-      if (name.isNotEmpty && !names.contains(name)) names.add(name);
-    }
-    return names;
+  String _groupOf(SourceSite site) {
+    final custom = widget.store.sourceGroupOf(site.id).trim();
+    if (custom.isNotEmpty) return custom;
+    final label = site.groupLabel.trim();
+    return label.isNotEmpty ? label : site.group.trim();
   }
 
-  /// 当前分组里可搜索的站源。
-  List<SourceSite> get _groupSources {
-    if (_groupFilter.isEmpty) return _searchableSources;
-    return [
-      for (final site in _searchableSources)
-        if (widget.store.sourceGroupOf(site.id).trim() == _groupFilter) site,
-    ];
-  }
+  List<String> get _groups => _searchableSources
+      .map(_groupOf)
+      .where((name) => name.isNotEmpty)
+      .toSet()
+      .toList();
+
+  List<SourceSite> get _groupSources => [
+    for (final site in _searchableSources)
+      if (_groupFilter.isEmpty || _groupOf(site) == _groupFilter) site,
+  ];
+
+  bool _containsTitle(Drama drama) =>
+      drama.title.toLowerCase().contains(_submitted.toLowerCase());
 
   @override
   void didChangeDependencies() {
@@ -101,8 +147,11 @@ class _SearchPageState extends State<SearchPage> {
     if (_ready) return;
     _ready = true;
     _repository = AppScope.of(context).repository;
-    _catalog = SourceCatalog(_repository, widget.source);
-    if (widget.query.trim().isNotEmpty) _submit(widget.query);
+    if (widget.startLocal || !widget.store.canBrowse) {
+      unawaited(_setLocalMode());
+    } else if (widget.query.trim().isNotEmpty) {
+      _submit(widget.query);
+    }
   }
 
   @override
@@ -111,6 +160,7 @@ class _SearchPageState extends State<SearchPage> {
     _suggestion++;
     _searchGen++;
     unawaited(_repository.cancelSuggestions());
+    _cancelAggregate();
     _results?.dispose();
     _controller.dispose();
     _focus.dispose();
@@ -130,10 +180,16 @@ class _SearchPageState extends State<SearchPage> {
     _debounce?.cancel();
     _suggestion++;
     _searchGen++;
+    _cancelAggregate();
     unawaited(widget.store.rememberSearch(query).catchError((Object _) {}));
     _results?.dispose();
     _results = null;
+    if (_local) {
+      setState(() => _submitted = query);
+      return;
+    }
     if (_aggregate || _groupMode) {
+      final cancellation = _aggregateCancel = Completer<void>();
       final sources = _groupMode ? _groupSources : _searchableSources;
       setState(() {
         _submitted = query;
@@ -146,12 +202,15 @@ class _SearchPageState extends State<SearchPage> {
         _aggLoading = sources.isNotEmpty;
       });
       if (sources.isNotEmpty) {
-        unawaited(_runAggregate(query, sources, _searchGen));
+        unawaited(
+          _runAggregate(query, sources, _searchGen, cancellation.future),
+        );
       }
       return;
     }
+    final catalog = SourceCatalog(_repository, _source);
     final results = _results = DramaFeed(
-      load: (page, _) => _catalog.search(query, page: page),
+      load: (page, _) => catalog.search(query, page: page),
     )..addListener(() => setState(() {}));
     unawaited(results.reload());
     setState(() {
@@ -166,68 +225,188 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
+  void _cancelAggregate() {
+    _aggregateCancel?.complete();
+    _aggregateCancel = null;
+    _aggNext.clear();
+    _aggFailedPage.clear();
+    _aggPending.clear();
+  }
+
   Future<void> _runAggregate(
     String query,
     List<SourceSite> sources,
     int gen,
+    Future<void> cancelled,
   ) async {
     var cursor = 0;
-    final seen = <String>{};
-    final workerCount = math.min(6, sources.length);
     Future<void> worker() async {
-      while (cursor < sources.length) {
-        if (!mounted || gen != _searchGen) return;
-        final site = sources[cursor++];
-        try {
-          final page = await _repository.catalog(
-            site.id,
-            query: query,
-            page: 1,
-          );
-          if (!mounted || gen != _searchGen) return;
-          final added = <Drama>[];
-          for (final item in page.items) {
-            final key = '${item.source}:${item.id}';
-            if (seen.add(key)) {
-              added.add(item);
-            }
-          }
-          setState(() {
-            _aggDone++;
-            if (added.isNotEmpty) {
-              _aggItems = [..._aggItems, ...added];
-            }
-          });
-        } catch (error) {
-          if (!mounted || gen != _searchGen) return;
-          setState(() {
-            _aggDone++;
-            _aggErrors[site.id] = '$error';
-          });
-        }
+      while (mounted && gen == _searchGen && cursor < sources.length) {
+        await _fetchAggregate(sources[cursor++].id, 1, query, gen, cancelled);
+        if (mounted && gen == _searchGen) setState(() => _aggDone++);
       }
     }
 
-    await Future.wait([for (var i = 0; i < workerCount; i++) worker()]);
-    if (!mounted || gen != _searchGen) return;
-    setState(() => _aggLoading = false);
+    await Future.wait([
+      for (var i = 0; i < math.min(6, sources.length); i++) worker(),
+    ]);
+    if (mounted && gen == _searchGen) setState(() => _aggLoading = false);
   }
 
-  void _setGroupMode(bool enabled) {
-    if (_groupMode == enabled) return;
+  Future<void> _fetchAggregate(
+    String source,
+    int page,
+    String query,
+    int gen,
+    Future<void> cancelled,
+  ) async {
+    if (!_aggPending.add(source)) return;
+    setState(() {});
+    try {
+      final result = await _repository.searchCatalogPage(
+        source,
+        query,
+        page,
+        cancelled,
+      );
+      if (!mounted || gen != _searchGen) return;
+      final seen = {for (final item in _aggItems) (item.source, item.id)};
+      final added = [
+        for (final item in result.items)
+          if (seen.add((item.source, item.id))) item,
+      ];
+      setState(() {
+        _aggItems = [..._aggItems, ...added];
+        if (result.warning.isEmpty) {
+          _aggErrors.remove(source);
+          _aggFailedPage.remove(source);
+        } else {
+          _aggErrors[source] = result.warning;
+          _aggFailedPage[source] = page;
+        }
+        if (result.hasMore) {
+          _aggNext[source] = page + 1;
+        } else {
+          _aggNext.remove(source);
+        }
+      });
+    } catch (error) {
+      if (!mounted || gen != _searchGen) return;
+      setState(() {
+        _aggErrors[source] = '$error';
+        _aggFailedPage[source] = page;
+      });
+    } finally {
+      if (mounted && gen == _searchGen) {
+        setState(() => _aggPending.remove(source));
+      }
+    }
+  }
+
+  void _loadAggregatePage(String source) {
+    final cancellation = _aggregateCancel;
+    final page = _aggFailedPage[source] ?? _aggNext[source];
+    if (page != null && cancellation != null) {
+      unawaited(
+        _fetchAggregate(
+          source,
+          page,
+          _submitted,
+          _searchGen,
+          cancellation.future,
+        ),
+      );
+    }
+  }
+
+  Widget _aggregateActions(String filter) {
+    final pageTargets = _aggNext.keys
+        .where(
+          (id) =>
+              (filter.isEmpty || id == filter) &&
+              !_aggFailedPage.containsKey(id),
+        )
+        .toList();
+    final failed = _aggFailedPage.keys.where(
+      (id) => filter.isEmpty || id == filter,
+    );
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        for (final source in pageTargets)
+          FilledButton.tonal(
+            onPressed: _aggPending.contains(source)
+                ? null
+                : () => _loadAggregatePage(source),
+            child: Text(
+              _aggPending.contains(source)
+                  ? tr('正在加载…')
+                  : filter.isNotEmpty || pageTargets.length == 1
+                  ? tr('加载更多')
+                  : tr('加载更多 · {0}', [SourceSite.byId(source).name]),
+            ),
+          ),
+        for (final source in failed)
+          Tooltip(
+            message: _aggErrors[source] ?? '',
+            child: OutlinedButton(
+              onPressed: _aggPending.contains(source)
+                  ? null
+                  : () => _loadAggregatePage(source),
+              child: Text('重试 ${SourceSite.byId(source).name}'),
+            ),
+          ),
+      ],
+    );
+  }
+
+  void _setOnlineMode({bool aggregate = false, bool group = false}) {
+    if (!_local && _aggregate == aggregate && _groupMode == group) return;
     setState(() {
-      _groupMode = enabled;
-      if (!enabled) _groupFilter = '';
-      if (enabled) _aggregate = false;
+      _local = false;
+      _aggregate = aggregate;
+      _groupMode = group;
+      _groupFilter = group ? (_groups.firstOrNull ?? '') : '';
     });
-    if (_submitted.isNotEmpty) _submit(_submitted);
+    if (_controller.text.trim().isNotEmpty) _submit(_controller.text);
   }
 
-  void _setAggregate(bool aggregate) {
-    if (_aggregate == aggregate) return;
-    setState(() => _aggregate = aggregate);
-    if (_submitted.isNotEmpty) {
-      _submit(_submitted);
+  void _chooseOnlineSource(SourceSite source) {
+    if (!_local && !_aggregate && !_groupMode && _source.id == source.id) {
+      return;
+    }
+    setState(() {
+      _source = source;
+      _local = _aggregate = _groupMode = false;
+      _groupFilter = '';
+    });
+    if (_controller.text.trim().isNotEmpty) _submit(_controller.text);
+  }
+
+  Future<void> _setLocalMode() async {
+    if (_local) return;
+    _debounce?.cancel();
+    _searchGen++;
+    _suggestion++;
+    _cancelAggregate();
+    _results?.dispose();
+    _results = null;
+    setState(() {
+      _local = true;
+      _submitted = _controller.text.trim();
+      _suggestions = const [];
+      _localDownloads = const [];
+    });
+    final epoch = widget.store.profileEpoch;
+    if (!widget.store.canDownload || !_repository.supportsDownloads) return;
+    try {
+      final downloads = downloadedDramas(await _repository.downloads());
+      if (mounted && _local && epoch == widget.store.profileEpoch) {
+        setState(() => _localDownloads = downloads);
+      }
+    } catch (_) {
+      // Favorites and history remain searchable if downloads are unavailable.
     }
   }
 
@@ -235,13 +414,17 @@ class _SearchPageState extends State<SearchPage> {
     _debounce?.cancel();
     final query = text.trim();
     final generation = ++_suggestion;
-    if (!widget.source.searchSuggestions || query.isEmpty) {
+    if (_local) {
+      setState(() => _submitted = query);
+      return;
+    }
+    if (!_source.searchSuggestions || query.isEmpty) {
       setState(() => _suggestions = const []);
       return;
     }
     _debounce = Timer(const Duration(milliseconds: 250), () async {
       try {
-        final items = await _repository.suggestions(widget.source.id, query);
+        final items = await _repository.suggestions(_source.id, query);
         if (mounted && generation == _suggestion) {
           setState(() => _suggestions = items);
         }
@@ -249,21 +432,35 @@ class _SearchPageState extends State<SearchPage> {
     });
   }
 
-  void _open(Drama drama) => openPage<void>(
-    context,
-    (_) => DetailPage(store: widget.store, drama: drama),
-  );
+  void _open(Drama drama) {
+    String titleKey(String title) =>
+        title.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+    final alternate =
+        drama.source != widget.source.id &&
+        titleKey(drama.title) == titleKey(widget.query);
+    openPage<void>(
+      context,
+      (_) => DetailPage(
+        store: widget.store,
+        drama: drama,
+        initialResume: alternate ? widget.resume : null,
+        autoplay: alternate && widget.autoplayResult && !_local,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final searchable = _searchableSources;
     final canAggregate = searchable.length > 1;
     final grouped = _groupMode && _groupFilter.isNotEmpty;
-    final hint = grouped
+    final hint = _local
+        ? '搜索追剧、历史和已下载'
+        : grouped
         ? '在「$_groupFilter」分组 ${_groupSources.length} 个站源中搜索'
         : _aggregate && canAggregate
         ? '在全网 ${searchable.length} 个站源中聚合搜索'
-        : '在 ${widget.source.name} 中搜索';
+        : '在 ${_source.name} 中搜索';
     final field = SearchField(
       hint: hint,
       controller: _controller,
@@ -272,11 +469,30 @@ class _SearchPageState extends State<SearchPage> {
       onChanged: _changed,
       onSubmitted: _submit,
       letterKeyboard: widget.store.televisionKeyboard,
-      matches: widget.source.searchSuggestions && !_aggregate && !_groupMode
-          ? (query) => _repository.suggestions(widget.source.id, query)
+      matches:
+          _source.searchSuggestions && !_local && !_aggregate && !_groupMode
+          ? (query) => _repository.suggestions(_source.id, query)
           : null,
     );
-    final modeBar = canAggregate ? _modeBar(context, searchable.length) : null;
+    final colors = Theme.of(context).colorScheme;
+    final searchBar = Row(
+      spacing: 4,
+      children: [
+        Expanded(child: field),
+        IconButton(
+          tooltip: tr('精确搜索'),
+          isSelected: _exact,
+          icon: const Icon(Icons.filter_alt_outlined, size: 22),
+          selectedIcon: const Icon(Icons.filter_alt_rounded, size: 22),
+          style: IconButton.styleFrom(
+            foregroundColor: _exact ? colors.primary : colors.onSurfaceVariant,
+            backgroundColor: _exact ? colors.primaryContainer : null,
+          ),
+          onPressed: () => setState(() => _exact = !_exact),
+        ),
+      ],
+    );
+    final modeBar = _modeBar(context, searchable);
     if (AppScope.of(context).television) {
       return Scaffold(
         body: Column(
@@ -288,18 +504,17 @@ class _SearchPageState extends State<SearchPage> {
                 televisionInset,
                 0,
               ),
-              child: field,
+              child: searchBar,
             ),
-            if (modeBar != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  televisionInset,
-                  10,
-                  televisionInset,
-                  0,
-                ),
-                child: modeBar,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                televisionInset,
+                10,
+                televisionInset,
+                0,
               ),
+              child: modeBar,
+            ),
             Expanded(child: FadeSwitcher(child: _body(context))),
           ],
         ),
@@ -308,23 +523,25 @@ class _SearchPageState extends State<SearchPage> {
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
-        title: Padding(padding: const EdgeInsets.only(right: 16), child: field),
+        title: Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: searchBar,
+        ),
       ),
       body: SafeArea(
         top: false,
         bottom: false,
         child: Column(
           children: [
-            if (modeBar != null)
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  AppScope.formFactorOf(context) == FormFactor.phone ? 16 : 24,
-                  6,
-                  AppScope.formFactorOf(context) == FormFactor.phone ? 16 : 24,
-                  2,
-                ),
-                child: modeBar,
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                AppScope.formFactorOf(context) == FormFactor.phone ? 16 : 24,
+                6,
+                AppScope.formFactorOf(context) == FormFactor.phone ? 16 : 24,
+                2,
               ),
+              child: modeBar,
+            ),
             Expanded(child: FadeSwitcher(child: _body(context))),
           ],
         ),
@@ -332,7 +549,8 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
-  Widget _modeBar(BuildContext context, int total) {
+  Widget _modeBar(BuildContext context, List<SourceSite> searchable) {
+    final total = searchable.length;
     final colors = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     Widget pill(String label, bool selected, VoidCallback onTap) => FocusRing(
@@ -369,24 +587,61 @@ class _SearchPageState extends State<SearchPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
           children: [
-            pill('当前站源', !_aggregate && !_groupMode, () {
-              _setGroupMode(false);
-              _setAggregate(false);
-            }),
-            const SizedBox(width: 8),
-            pill('全网聚合 ($total)', _aggregate && !_groupMode, () {
-              _setGroupMode(false);
-              _setAggregate(true);
-            }),
-            if (groups.isNotEmpty) ...[
-              const SizedBox(width: 8),
-              pill('按分组', _groupMode, () => _setGroupMode(true)),
-            ],
+            if (widget.store.canBrowse && widget.chooseSource && total > 0)
+              PopupMenuButton<SourceSite>(
+                tooltip: tr('选择站源'),
+                initialValue: !_local && !_aggregate && !_groupMode
+                    ? _source
+                    : null,
+                onSelected: _chooseOnlineSource,
+                itemBuilder: (context) => [
+                  for (final site in searchable)
+                    PopupMenuItem(value: site, child: Text(site.name)),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 7,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        !_local && !_aggregate && !_groupMode
+                            ? _source.name
+                            : tr('选择站源'),
+                      ),
+                      const Icon(Icons.arrow_drop_down_rounded, size: 18),
+                    ],
+                  ),
+                ),
+              )
+            else if (widget.store.canBrowse && !widget.chooseSource)
+              pill(
+                '当前站源',
+                !_local && !_aggregate && !_groupMode,
+                _setOnlineMode,
+              ),
+            if (widget.store.canBrowse && total > 1)
+              pill(
+                '全网聚合 ($total)',
+                !_local && _aggregate,
+                () => _setOnlineMode(aggregate: true),
+              ),
+            if (widget.store.canBrowse && groups.isNotEmpty)
+              pill(
+                '按分组',
+                !_local && _groupMode,
+                () => _setOnlineMode(group: true),
+              ),
+            pill('本地', _local, _setLocalMode),
           ],
         ),
-        if (_groupMode && groups.isNotEmpty)
+        if (!_local && _groupMode && groups.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 10),
             child: SizedBox(
@@ -417,7 +672,104 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
+  Widget _localBody() => ListenableBuilder(
+    key: const ValueKey('local-search'),
+    listenable: widget.store,
+    builder: (context, _) {
+      final favorites = {
+        for (final item in widget.store.favorites) item.id: item,
+      };
+      final history = {
+        for (final item in widget.store.history) item.drama.id: item.drama,
+      };
+      final downloads = {
+        if (widget.store.canDownload)
+          for (final item in _localDownloads)
+            if (widget.store.allowsSource(item.drama.source))
+              item.drama.id: item,
+      };
+      final all = {
+        ...favorites,
+        ...history,
+        for (final item in downloads.values) item.drama.id: item.drama,
+      };
+      final filtered = all.values
+          .where(
+            (item) => _exact
+                ? _containsTitle(item)
+                : matchesTitle(item.title, _submitted),
+          )
+          .toList();
+      if (filtered.isEmpty) {
+        return StatusView(
+          title: _submitted.isEmpty ? '还没有本地记录' : '没有匹配的本地记录',
+          icon: Icons.search_off_rounded,
+        );
+      }
+      return ListView.builder(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        itemCount: filtered.length,
+        itemBuilder: (context, index) {
+          final drama = filtered[index];
+          final downloaded = downloads[drama.id];
+          final notes = [
+            if (favorites.containsKey(drama.id)) '追剧',
+            if (history.containsKey(drama.id)) '观看历史',
+            if (downloaded != null) '已下载 ${downloaded.episodes.length} 集',
+          ];
+          return TileFocus(
+            builder: (node) => ListTile(
+              focusNode: node,
+              title: Text(drama.title),
+              subtitle: Text(
+                [SourceSite.byId(drama.source).name, ...notes].join(' · '),
+              ),
+              leading: Icon(
+                downloaded == null
+                    ? Icons.video_library_outlined
+                    : Icons.download_done,
+              ),
+              onTap: downloaded == null
+                  ? () => _open(drama)
+                  : () => _chooseDownloaded(downloaded),
+              trailing: downloaded == null
+                  ? null
+                  : IconButton(
+                      tooltip: '查看剧集详情',
+                      onPressed: () => _open(drama),
+                      icon: const Icon(Icons.info_outline),
+                    ),
+            ),
+          );
+        },
+      );
+    },
+  );
+
+  Future<void> _chooseDownloaded(DownloadedDrama item) async {
+    final index = await showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(item.drama.title),
+        children: [
+          for (final (index, job) in item.episodes.indexed)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, index),
+              child: Text('第 ${job.episode.number} 集'),
+            ),
+        ],
+      ),
+    );
+    if (index != null &&
+        mounted &&
+        widget.store.canDownload &&
+        widget.store.allowsSource(item.drama.source)) {
+      await openDownloadedDramaPlayback(context, widget.store, item, index);
+    }
+  }
+
   Widget _body(BuildContext context) {
+    if (_local) return _localBody();
     final television = AppScope.of(context).television;
     if (_suggestions.isNotEmpty && _controller.text.trim() != _submitted) {
       return ListView(
@@ -455,14 +807,17 @@ class _SearchPageState extends State<SearchPage> {
         child: _recent(context),
       );
     }
-    if (results.items.isEmpty) {
-      if (results.loading) {
+    final items = _exact
+        ? results.items.where(_containsTitle).toList()
+        : results.items;
+    if (items.isEmpty) {
+      if (results.loading || results.loadingMore) {
         return StatusView.loading(key: ValueKey('loading'), title: tr('正在搜索'));
       }
       if (results.error.isNotEmpty) {
         final isChallenge =
             WebViewBridge.supported &&
-            WebViewBridge.isChallengeError(results.error);
+            WebViewBridge.isChallengeError(results.failure, results.error);
         return StatusView(
           key: const ValueKey('error'),
           title: isChallenge ? '需要完成人机验证' : '搜索失败',
@@ -475,15 +830,20 @@ class _SearchPageState extends State<SearchPage> {
             if (isChallenge) {
               final ok = await WebViewBridge.verifySource(
                 _repository,
-                widget.source.id,
+                _source.id,
+                origin: results.failure?.origin ?? '',
               );
               if (!mounted) return;
               if (ok) {
-                results.reload();
+                results.reload(force: true);
               }
               return;
             }
-            results.reload();
+            if (results.hasMore) {
+              await results.loadMore();
+            } else {
+              await results.reload();
+            }
           },
           secondaryAction: '网络代理',
           onSecondaryAction: () async {
@@ -494,9 +854,13 @@ class _SearchPageState extends State<SearchPage> {
       }
       return StatusView(
         key: const ValueKey('empty'),
-        title: tr('没有找到「{0}」', [_submitted]),
-        message: tr('换个关键词试试'),
+        title: results.hasMore
+            ? tr('当前页没有匹配结果')
+            : tr('没有找到「{0}」', [_submitted]),
+        message: results.hasMore ? null : tr('换个关键词试试'),
         icon: Icons.search_off_rounded,
+        action: results.hasMore ? tr('加载更多') : null,
+        onAction: results.hasMore ? results.loadMore : null,
       );
     }
     final inset = television
@@ -521,7 +885,7 @@ class _SearchPageState extends State<SearchPage> {
                 ),
                 sliver: DramaSliverGrid(
                   width: constraints.maxWidth - inset * 2,
-                  items: results.items,
+                  items: items,
                   watchedOf: (drama) => widget.store.watched(drama.id) != null,
                   autofocus: television,
                   onOpen: _open,
@@ -546,21 +910,31 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _aggregateBody(BuildContext context) {
     final television = AppScope.of(context).television;
-    if (_aggItems.isEmpty) {
+    final items = _exact ? _aggItems.where(_containsTitle).toList() : _aggItems;
+    if (items.isEmpty) {
       if (_aggLoading) {
         return StatusView.loading(
           key: const ValueKey('agg-loading'),
           title: '正在全网聚合搜索（$_aggDone / $_aggTotal）',
         );
       }
-      if (_aggTotal > 0 && _aggErrors.length == _aggTotal) {
-        return StatusView(
-          key: const ValueKey('agg-error'),
-          title: '全网搜索失败',
-          message: '所有可搜索站源均请求失败，请检查网络或切换当前站源后重试',
-          icon: Icons.cloud_off_rounded,
-          action: '重试',
-          onAction: () => _submit(_submitted),
+      if (_aggFailedPage.isNotEmpty || _aggNext.isNotEmpty) {
+        return Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _aggFailedPage.isEmpty
+                      ? tr('当前页没有匹配结果')
+                      : tr('部分站源返回失败，可以单独重试'),
+                ),
+                const SizedBox(height: 12),
+                _aggregateActions(''),
+              ],
+            ),
+          ),
         );
       }
       return StatusView(
@@ -571,21 +945,20 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
     final counts = <String, int>{};
-    for (final item in _aggItems) {
+    for (final item in items) {
       counts[item.source] = (counts[item.source] ?? 0) + 1;
     }
-    final sourceOrder = counts.keys.toList()
-      ..sort((a, b) => counts[b]!.compareTo(counts[a]!));
-    final activeFilter =
-        _aggSourceFilter.isNotEmpty && counts.containsKey(_aggSourceFilter)
+    final sourceOrder = {
+      ...counts.keys,
+      ..._aggNext.keys,
+      ..._aggFailedPage.keys,
+    }.toList()..sort((a, b) => (counts[b] ?? 0).compareTo(counts[a] ?? 0));
+    final activeFilter = sourceOrder.contains(_aggSourceFilter)
         ? _aggSourceFilter
         : '';
     final displayed = activeFilter.isEmpty
-        ? _aggItems
-        : [
-            for (final item in _aggItems)
-              if (item.source == activeFilter) item,
-          ];
+        ? items
+        : items.where((item) => item.source == activeFilter).toList();
     final inset = television
         ? televisionInset
         : AppScope.formFactorOf(context) == FormFactor.phone
@@ -613,8 +986,8 @@ class _SearchPageState extends State<SearchPage> {
                   Expanded(
                     child: Text(
                       _aggLoading
-                          ? '正在搜索 $_aggDone / $_aggTotal 个站源，已找到 ${_aggItems.length} 条'
-                          : '已完成 $_aggDone 个站源搜索，共找到 ${_aggItems.length} 条结果',
+                          ? '正在搜索 $_aggDone / $_aggTotal 个站源，已找到 ${items.length} 条'
+                          : '已完成 $_aggDone 个站源搜索，共找到 ${items.length} 条结果',
                       style: text.bodySmall?.copyWith(
                         color: colors.onSurfaceVariant,
                       ),
@@ -635,7 +1008,7 @@ class _SearchPageState extends State<SearchPage> {
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: ChoiceChip(
-                        label: Text('全部 (${_aggItems.length})'),
+                        label: Text('全部 (${items.length})'),
                         selected: activeFilter.isEmpty,
                         onSelected: (_) =>
                             setState(() => _aggSourceFilter = ''),
@@ -646,7 +1019,7 @@ class _SearchPageState extends State<SearchPage> {
                         padding: const EdgeInsets.only(right: 8),
                         child: ChoiceChip(
                           label: Text(
-                            '${SourceSite.byId(sourceId).name} (${counts[sourceId]})',
+                            '${SourceSite.byId(sourceId).name} (${counts[sourceId] ?? 0})',
                           ),
                           selected: activeFilter == sourceId,
                           onSelected: (_) =>
@@ -677,6 +1050,12 @@ class _SearchPageState extends State<SearchPage> {
               onMore: (drama) => quickFollow(context, widget.store, drama),
             ),
           ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(inset, 4, inset, 20),
+              child: _aggregateActions(activeFilter),
+            ),
+          ),
         ],
       ),
     );
@@ -699,7 +1078,7 @@ class _SearchPageState extends State<SearchPage> {
             ? '在「$_groupFilter」分组中搜索'
             : _aggregate && total > 1
             ? '在全网 $total 个站源中聚合搜索'
-            : '在 ${widget.source.name} 中搜索',
+            : '在 ${_source.name} 中搜索',
         message: '输入剧名或关键词',
         icon: Icons.search_rounded,
       );

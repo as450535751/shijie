@@ -8,6 +8,48 @@ import (
 	"testing"
 )
 
+func TestDetailMetadataPreservesCatalogPostersOnDisk(t *testing.T) {
+	const poster = "https://images.example.invalid/catalog.jpg"
+	const detailPoster = "https://images.example.invalid/detail.jpg"
+	const id = "fixture:1"
+	listed := LibraryDrama{ID: id, Source: "fixture", Cover: poster}
+	for _, detailCover := range []string{"", "https://images.example.invalid/cover-placeholder.png", detailPoster} {
+		root := t.TempDir()
+		detail := LibraryDrama{ID: id, Source: "fixture", Title: "Detail", Cover: detailCover}
+		missing := LibraryDrama{ID: id, Source: "fixture"}
+		got := mergeNativeDetailMetadata(listed, detail)
+		if got.Cover != poster || got.Title != detail.Title {
+			t.Fatalf("merge with %q preserved the wrong fields: %+v", detailCover, got)
+		}
+		engine := &nativeEngine{
+			directory: root, cacheDirectory: root,
+			catalogs: map[string][]LibraryDrama{"fixture": {listed}, "fixture|missing": {missing}},
+		}
+		if err := engine.saveDetailMetadata(detail); err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(filepath.Join(root, "catalogs.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var disk nativeCatalogDisk
+		if err := json.Unmarshal(body, &disk); err != nil {
+			t.Fatal(err)
+		}
+		stored := disk.Catalogs["fixture"][0]
+		if stored.Cover != poster || stored.Title != detail.Title {
+			t.Fatalf("catalog cache stored wrong metadata: %+v", stored)
+		}
+		want := ""
+		if detailCover == detailPoster {
+			want = detailPoster
+		}
+		if got := disk.Catalogs["fixture|missing"][0].Cover; got != want {
+			t.Fatalf("missing poster fallback = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestMoveLegacyNativeCache(t *testing.T) {
 	directory, cache := t.TempDir(), t.TempDir()
 	write := func(root, name, body string) {

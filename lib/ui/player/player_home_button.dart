@@ -5,7 +5,12 @@ import '../../app_language.dart';
 import '../app_scope.dart';
 
 class PlayerHomeButton extends StatelessWidget {
-  const PlayerHomeButton({super.key, this.size = 48});
+  const PlayerHomeButton({
+    super.key,
+    required this.saveProgress,
+    this.size = 48,
+  });
+  final Future<void> Function() saveProgress;
   final double size;
 
   static bool available(BuildContext context) =>
@@ -14,10 +19,14 @@ class PlayerHomeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => IconButton(
-    onPressed: () => Navigator.of(
-      context,
-      rootNavigator: true,
-    ).popUntil((route) => route.isFirst),
+    onPressed: () async {
+      final route = ModalRoute.of(context);
+      final navigator = Navigator.of(context, rootNavigator: true);
+      await saveProgress();
+      if (navigator.mounted && route?.isCurrent == true) {
+        navigator.popUntil((route) => route.isFirst);
+      }
+    },
     icon: const Icon(Icons.home_rounded),
     color: Colors.white,
     tooltip: tr('返回主页'),

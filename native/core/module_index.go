@@ -271,18 +271,11 @@ func (engine *nativeEngine) indexedModulePackage(ctx context.Context, id string,
 		}
 		return zipModuleFiles(modules[id].raw, modules[id].code)
 	}
-	// 模块可能来自自定义仓库，也可能来自官方索引。两边都要找：
-	// 只看一边的话，另一边的模块就装不上（列表能显示但下载 404）。
-	custom := ""
-	if len(mirrorURL) > 0 {
-		custom = strings.TrimSpace(mirrorURL[0])
-	}
-	sources := []string{custom}
-	if custom != "" {
-		sources = append(sources, "")
+	if len(mirrorURL) == 0 {
+		mirrorURL = []string{""}
 	}
 	var lastErr error
-	for _, source := range sources {
+	for _, source := range mirrorURL {
 		entries, mirror, err := engine.moduleIndex(ctx, source)
 		if err != nil {
 			lastErr = err

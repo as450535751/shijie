@@ -7,15 +7,41 @@ import 'desktop_player_bindings.dart';
 
 const playbackSpeeds = [.5, .75, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0];
 const boostSpeeds = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0];
+const defaultAutoFollowEpisodes = 3;
+const defaultAutoFollowSeconds = 60;
+const defaultMinimumWatchHistorySeconds = 10;
+const maxAutoFollowEpisodes = 1000;
+const maxWatchThresholdSeconds = 86400;
+
+int _watchThreshold(
+  Object? value, {
+  required int fallback,
+  required int minimum,
+  required int maximum,
+}) => value is int ? value.clamp(minimum, maximum) : fallback;
 
 /// 双击快进/快退的可选秒数。
 const seekStepOptions = [3, 5, 10, 15, 20, 30, 60, 120];
 
 /// 横向滑动一整屏快进/快退的跨度（毫秒），档位从慢到快。
-const swipeSeekSpans = [120000, 180000, 240000, 360000, 480000, 600000, 720000];
-const defaultSwipeSeekSpan = 240000;
+const swipeSeekSpans = [
+  120000,
+  180000,
+  240000,
+  360000,
+  480000,
+  600000,
+  720000,
+  900000,
+  1200000,
+  1800000,
+  2700000,
+  3600000,
+];
+const defaultSwipeSeekSpan = 600000;
 
-String swipeSeekSpanLabel(int ms) => '${ms ~/ 1000} 秒/屏';
+String swipeSeekSpanLabel(int ms) =>
+    ms % 60000 == 0 ? '${ms ~/ 60000} 分钟/屏' : '${ms ~/ 1000} 秒/屏';
 const defaultDanmakuColor = 0;
 const danmakuColors = [
   defaultDanmakuColor,
@@ -143,6 +169,13 @@ class PlaybackPreferences {
     this.boostSpeed = 2,
     this.quality = 0,
     this.autoAdvance = true,
+    this.recommendOnDiscoveryCompletion = false,
+    this.returnToDiscoveryOnCompletion = true,
+    this.autoFollow = false,
+    this.autoFollowEpisodes = defaultAutoFollowEpisodes,
+    this.autoFollowSeconds = defaultAutoFollowSeconds,
+    this.limitWatchHistory = true,
+    this.minimumWatchHistorySeconds = defaultMinimumWatchHistorySeconds,
     this.autoSwitchRoute = true,
     this.danmaku = true,
     this.danmakuScale = 1,
@@ -159,10 +192,12 @@ class PlaybackPreferences {
     this.androidEngine = AndroidPlayerEngine.exoplayer,
     this.televisionDecoder = TelevisionDecoder.optimized,
     this.preopen,
+    this.preloadNextEpisode = false,
     this.doubleTapSeek = true,
     this.seekStep = 10,
     this.swipeSeekSpan = defaultSwipeSeekSpan,
     this.swipeSeekHaptic = true,
+    this.seekDragHaptic = true,
     this.autoLandscapeForWide = false,
     this.swipeLevels = true,
     this.swipeEpisodes = false,
@@ -189,6 +224,13 @@ class PlaybackPreferences {
   final double speed;
   final int quality;
   final bool autoAdvance;
+  final bool recommendOnDiscoveryCompletion;
+  final bool returnToDiscoveryOnCompletion;
+  final bool autoFollow;
+  final int autoFollowEpisodes;
+  final int autoFollowSeconds;
+  final bool limitWatchHistory;
+  final int minimumWatchHistorySeconds;
 
   /// 播放失败时自动换到下一路线重试。
   /// 与「自动换清晰度」互补：那是同一线路内换源，这是换线路。
@@ -212,6 +254,7 @@ class PlaybackPreferences {
   final AndroidPlayerEngine androidEngine;
   final TelevisionDecoder televisionDecoder;
   final bool? preopen;
+  final bool preloadNextEpisode;
   final bool doubleTapSeek;
 
   /// 双击左右两侧快进/快退的秒数。
@@ -222,6 +265,9 @@ class PlaybackPreferences {
 
   /// 滑动快进时是否按刻度轻震。
   final bool swipeSeekHaptic;
+
+  /// 拖动进度条调节进度时是否按刻度轻震。
+  final bool seekDragHaptic;
 
   /// 横屏视频一进入播放就自动切到锁定横屏。与 portraitStyleForWide 互斥。
   final bool autoLandscapeForWide;
@@ -252,6 +298,13 @@ class PlaybackPreferences {
     double? speed,
     int? quality,
     bool? autoAdvance,
+    bool? recommendOnDiscoveryCompletion,
+    bool? returnToDiscoveryOnCompletion,
+    bool? autoFollow,
+    int? autoFollowEpisodes,
+    int? autoFollowSeconds,
+    bool? limitWatchHistory,
+    int? minimumWatchHistorySeconds,
     bool? autoSwitchRoute,
     bool? danmaku,
     double? danmakuScale,
@@ -269,10 +322,12 @@ class PlaybackPreferences {
     AndroidPlayerEngine? androidEngine,
     TelevisionDecoder? televisionDecoder,
     bool? preopen,
+    bool? preloadNextEpisode,
     bool? doubleTapSeek,
     int? seekStep,
     int? swipeSeekSpan,
     bool? swipeSeekHaptic,
+    bool? seekDragHaptic,
     bool? autoLandscapeForWide,
     bool? swipeLevels,
     bool? swipeEpisodes,
@@ -298,6 +353,16 @@ class PlaybackPreferences {
     speed: speed ?? this.speed,
     quality: quality ?? this.quality,
     autoAdvance: autoAdvance ?? this.autoAdvance,
+    recommendOnDiscoveryCompletion:
+        recommendOnDiscoveryCompletion ?? this.recommendOnDiscoveryCompletion,
+    returnToDiscoveryOnCompletion:
+        returnToDiscoveryOnCompletion ?? this.returnToDiscoveryOnCompletion,
+    autoFollow: autoFollow ?? this.autoFollow,
+    autoFollowEpisodes: autoFollowEpisodes ?? this.autoFollowEpisodes,
+    autoFollowSeconds: autoFollowSeconds ?? this.autoFollowSeconds,
+    limitWatchHistory: limitWatchHistory ?? this.limitWatchHistory,
+    minimumWatchHistorySeconds:
+        minimumWatchHistorySeconds ?? this.minimumWatchHistorySeconds,
     autoSwitchRoute: autoSwitchRoute ?? this.autoSwitchRoute,
     danmaku: danmaku ?? this.danmaku,
     danmakuScale: danmakuScale ?? this.danmakuScale,
@@ -315,10 +380,14 @@ class PlaybackPreferences {
     androidEngine: androidEngine ?? this.androidEngine,
     televisionDecoder: televisionDecoder ?? this.televisionDecoder,
     preopen: preopen ?? this.preopen,
+    preloadNextEpisode:
+        (preopen ?? this.preopen) != false &&
+        (preloadNextEpisode ?? this.preloadNextEpisode),
     doubleTapSeek: doubleTapSeek ?? this.doubleTapSeek,
     seekStep: seekStep ?? this.seekStep,
     swipeSeekSpan: swipeSeekSpan ?? this.swipeSeekSpan,
     swipeSeekHaptic: swipeSeekHaptic ?? this.swipeSeekHaptic,
+    seekDragHaptic: seekDragHaptic ?? this.seekDragHaptic,
     autoLandscapeForWide: autoLandscapeForWide ?? this.autoLandscapeForWide,
     swipeLevels: swipeLevels ?? this.swipeLevels,
     swipeEpisodes: swipeEpisodes ?? this.swipeEpisodes,
@@ -346,6 +415,13 @@ class PlaybackPreferences {
     'speed': speed,
     'quality': quality,
     'autoAdvance': autoAdvance,
+    'recommendOnDiscoveryCompletion': recommendOnDiscoveryCompletion,
+    'returnToDiscoveryOnCompletion': returnToDiscoveryOnCompletion,
+    'autoFollow': autoFollow,
+    'autoFollowEpisodes': autoFollowEpisodes,
+    'autoFollowSeconds': autoFollowSeconds,
+    'limitWatchHistory': limitWatchHistory,
+    'minimumWatchHistorySeconds': minimumWatchHistorySeconds,
     'autoSwitchRoute': autoSwitchRoute,
     'danmaku': danmaku,
     'danmakuScale': danmakuScale,
@@ -364,10 +440,12 @@ class PlaybackPreferences {
       'androidEngine': androidEngine.name,
     'televisionDecoder': televisionDecoder.name,
     if (preopen != null) 'preopen': preopen,
+    'preloadNextEpisode': preloadNextEpisode && preopen != false,
     'doubleTapSeek': doubleTapSeek,
     'seekStep': seekStep,
     'swipeSeekSpan': swipeSeekSpan,
     'swipeSeekHaptic': swipeSeekHaptic,
+    'seekDragHaptic': seekDragHaptic,
     'autoLandscapeForWide': autoLandscapeForWide,
     'swipeLevels': swipeLevels,
     'swipeEpisodes': swipeEpisodes,
@@ -408,6 +486,30 @@ class PlaybackPreferences {
       boostSpeed: boostSpeeds.contains(boostSpeed) ? boostSpeed : 2,
       quality: quality,
       autoAdvance: autoAdvance,
+      recommendOnDiscoveryCompletion:
+          value['recommendOnDiscoveryCompletion'] as bool? ?? false,
+      returnToDiscoveryOnCompletion:
+          value['returnToDiscoveryOnCompletion'] as bool? ?? true,
+      autoFollow: value['autoFollow'] == true,
+      autoFollowEpisodes: _watchThreshold(
+        value['autoFollowEpisodes'],
+        fallback: defaultAutoFollowEpisodes,
+        minimum: 0,
+        maximum: maxAutoFollowEpisodes,
+      ),
+      autoFollowSeconds: _watchThreshold(
+        value['autoFollowSeconds'],
+        fallback: defaultAutoFollowSeconds,
+        minimum: 0,
+        maximum: maxWatchThresholdSeconds,
+      ),
+      limitWatchHistory: value['limitWatchHistory'] != false,
+      minimumWatchHistorySeconds: _watchThreshold(
+        value['minimumWatchHistorySeconds'],
+        fallback: defaultMinimumWatchHistorySeconds,
+        minimum: 1,
+        maximum: maxWatchThresholdSeconds,
+      ),
       danmaku: danmaku,
       danmakuScale: danmakuScale.clamp(danmakuScaleMin, danmakuScaleMax),
       danmakuColor: danmakuColors.contains(danmakuColor)
@@ -446,6 +548,8 @@ class PlaybackPreferences {
           : TelevisionDecoder.values.asNameMap()[value['televisionDecoder']] ??
                 TelevisionDecoder.optimized,
       preopen: value['preopen'] as bool?,
+      preloadNextEpisode:
+          value['preopen'] != false && value['preloadNextEpisode'] == true,
       doubleTapSeek: value['doubleTapSeek'] as bool? ?? true,
       seekStep: seekStepOptions.contains((value['seekStep'] as num?)?.toInt())
           ? (value['seekStep'] as num).toInt()
@@ -455,6 +559,7 @@ class PlaybackPreferences {
           ? (value['swipeSeekSpan'] as num).toInt()
           : defaultSwipeSeekSpan,
       swipeSeekHaptic: value['swipeSeekHaptic'] as bool? ?? true,
+      seekDragHaptic: value['seekDragHaptic'] as bool? ?? true,
       autoLandscapeForWide: value['autoLandscapeForWide'] as bool? ?? false,
       swipeLevels: value['swipeLevels'] as bool? ?? true,
       swipeEpisodes: value['swipeEpisodes'] as bool? ?? false,

@@ -54,7 +54,7 @@ func nativeAuthorizeInput(input nativeInput) error {
 		if !found || !nativeSourceAvailable(board.Source) {
 			return errNativeBuildSource
 		}
-	case "catalog", "cached", "categories", "liveCategories", "liveRooms", "liveMedia":
+	case "catalog", "catalogNumberedPage", "cached", "categories", "liveCategories", "liveRooms", "liveDirectory", "liveRoomOptions", "liveMedia", "liveImage":
 		if !nativeSourceAvailable(input.Source) {
 			return errNativeBuildSource
 		}

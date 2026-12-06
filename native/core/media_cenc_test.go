@@ -165,10 +165,9 @@ func TestStreamCENCQueryAndPrefetch(t *testing.T) {
 		t.Fatalf("unexpected decrypted url: %q", plan.DecryptedURL)
 	}
 
-	engine.mu.Lock()
-	streamToken := engine.playbacks[plan.Session].streamSession
-	engine.mu.Unlock()
-	stream.nativePrefetch(context.Background(), streamToken, plan.URL, 0)
+	if _, err := engine.warmPlayback(context.Background(), plan.Session, 8, 0, 8, 2); err != nil {
+		t.Fatal(err)
+	}
 
 	rawResp, err := http.Get(plan.URL)
 	if err != nil {

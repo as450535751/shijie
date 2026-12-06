@@ -2,16 +2,18 @@ package core
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,22 +27,29 @@ type Config struct {
 }
 
 type Downloader struct {
-	rankings          rankingCache
-	cfg               Config
-	client            *http.Client
-	reserveMu         sync.Mutex
-	reserveNext       uint64
-	reservations      map[uint64]func()
-	providerMu        sync.Mutex
-	providerHosts     map[string]string
-	providersMu       sync.Mutex
-	providers         map[string]Provider
-	providerRevisions map[string]uint64
-	limiter           *requestLimiter
-	proxyRouter       *proxyRouter
-	directOnce        sync.Once
-	direct            *http.Client
-	diagnostics       *diagnosticLog
+	rankings           rankingCache
+	cfg                Config
+	client             *http.Client
+	reserveMu          sync.Mutex
+	reserveNext        uint64
+	reservations       map[uint64]func()
+	providerMu         sync.Mutex
+	providerHosts      map[string]string
+	providersMu        sync.Mutex
+	providers          map[string]Provider
+	providerRevisions  map[string]uint64
+	limiter            *requestLimiter
+	proxyRouter        *proxyRouter
+	directOnce         sync.Once
+	direct             *http.Client
+	siteGrantOnce      sync.Once
+	siteGrant          *http.Client
+	diagnostics        *diagnosticLog
+	disableHLSAdFilter atomic.Bool
+}
+
+func (d *Downloader) filterHLSAdsEnabled() bool {
+	return d == nil || !d.disableHLSAdFilter.Load()
 }
 
 func DefaultConfig() Config { return Config{MaxPagesPerSort: 50, PageSize: 30, Retries: 2} }
@@ -55,6 +64,7 @@ type LibraryDrama struct {
 	Cover          string   `json:"cover"`
 	Episodes       int      `json:"episodes"`
 	Category       string   `json:"category"`
+	Subtitle       string   `json:"subtitle,omitempty"`
 	VIP            *bool    `json:"vip"`
 	Heat           string   `json:"heat,omitempty"`
 	Views          string   `json:"views,omitempty"`
@@ -71,69 +81,86 @@ type nativeInput struct {
 	Settings        nativeResourceSettings  `json:"settings"`
 	JobIDs          []string                `json:"jobIds"`
 	PlaybackSession string                  `json:"playbackSession"`
+	ResolveOnly     bool                    `json:"resolveOnly"`
+	Background      bool                    `json:"background"`
+	Foreground      bool                    `json:"foreground"`
+	TargetSeconds   float64                 `json:"targetSeconds"`
 	StartMS         int64                   `json:"startMs"`
 	DurationMS      int64                   `json:"durationMs"`
 	Board           string                  `json:"board"`
 	Entries         []nativeDownloadEpisode `json:"entries"`
-	JobID           string                  `json:"jobId"`
-	Command         string                  `json:"command"`
-	Action          string                  `json:"action"`
-	Directory       string                  `json:"directory"`
-	Cache           string                  `json:"cache"`
-	Downloads       string                  `json:"downloads"`
-	Source          string                  `json:"source"`
-	Mirror          string                  `json:"mirror"`
-	Page            int                     `json:"page"`
-	Query           string                  `json:"query"`
-	Category        string                  `json:"category"`
-	Cursor          string                  `json:"cursor"`
-	Room            string                  `json:"room"`
+	DownloadOrigin  string                  `json:"downloadOrigin"`
+	CacheOwner      string                  `json:"cacheOwner"`
+	cachedMedia     *ProviderMedia
+	AutoWifiOnly    bool     `json:"autoWifiOnly"`
+	AutoWindow      string   `json:"autoWindow"`
+	OnWifi          bool     `json:"onWifi"`
+	Charging        bool     `json:"charging"`
+	JobID           string   `json:"jobId"`
+	Command         string   `json:"command"`
+	Action          string   `json:"action"`
+	Directory       string   `json:"directory"`
+	Cache           string   `json:"cache"`
+	Downloads       string   `json:"downloads"`
+	Source          string   `json:"source"`
+	Mirror          *string  `json:"mirror"`
+	Page            int      `json:"page"`
+	Query           string   `json:"query"`
+	Category        string   `json:"category"`
+	Cursor          string   `json:"cursor"`
+	Room            string   `json:"room"`
+	PageSize        int      `json:"pageSize"`
+	LiveQuality     string   `json:"liveQuality"`
+	AllowedSources  []string `json:"allowedSources"`
 
-	Extend          map[string]string       `json:"extend"`
-	Drama           LibraryDrama            `json:"drama"`
-	Chapter         Chapter                 `json:"chapter"`
-	Index           int                     `json:"index"`
-	Quality         int                     `json:"quality"`
-	Session         string                  `json:"session"`
-	Sequence        int64                   `json:"sequence"`
-	Force           bool                    `json:"force"`
-	Bundled         bool                    `json:"bundled"`
-	Version         string                  `json:"version"`
-	Since           string                  `json:"since"`
-	Account         json.RawMessage         `json:"account"`
-	Device          string                  `json:"device"`
-	File            string                  `json:"file"`
-	URL             string                  `json:"url"`
-	Token           string                  `json:"token"`
-	Code            string                  `json:"code"`
-	Manifest        string                  `json:"manifest"`
+	Extend    map[string]string `json:"extend"`
+	Drama     LibraryDrama      `json:"drama"`
+	Chapter   Chapter           `json:"chapter"`
+	Index     int               `json:"index"`
+	Quality   int               `json:"quality"`
+	Session   string            `json:"session"`
+	Sequence  int64             `json:"sequence"`
+	Force     bool              `json:"force"`
+	Thumbnail bool              `json:"thumbnail"`
+	Bundled   bool              `json:"bundled"`
+	Version   string            `json:"version"`
+	Since     string            `json:"since"`
+	Account   json.RawMessage   `json:"account"`
+	Device    string            `json:"device"`
+	File      string            `json:"file"`
+	URL       string            `json:"url"`
+	Token     string            `json:"token"`
+	Code      string            `json:"code"`
+	Manifest  string            `json:"manifest"`
 }
 
 type nativeCatalogResult struct {
-	Items       []LibraryDrama `json:"items"`
-	HasMore     bool           `json:"hasMore"`
-	Page        int            `json:"page"`
-	Warning     string         `json:"warning,omitempty"`
-	LocalSearch bool           `json:"localSearch"`
-	Fresh       bool           `json:"fresh"`
+	Items       []LibraryDrama     `json:"items"`
+	HasMore     bool               `json:"hasMore"`
+	Page        int                `json:"page"`
+	Warning     string             `json:"warning,omitempty"`
+	LocalSearch bool               `json:"localSearch"`
+	Fresh       bool               `json:"fresh"`
+	Pagination  *CatalogPagination `json:"pagination,omitempty"`
 	saveError   error
 }
 
 type nativePlan struct {
-	ExpiresAt       int64             `json:"expiresAt,omitempty"`
-	PrefetchedBytes int64             `json:"prefetchedBytes,omitempty"`
-	DanmakuID       string            `json:"danmakuId,omitempty"`
-	DanmakuLocal    bool              `json:"danmakuLocal,omitempty"`
-	Local           bool              `json:"local"`
-	URL             string            `json:"url"`
-	DecryptedURL    string            `json:"decryptedUrl,omitempty"`
-	Headers         map[string]string `json:"headers"`
-	Key             string            `json:"decryptionKey,omitempty"`
-	Quality         int               `json:"quality"`
-	Qualities       []int             `json:"qualities"`
-	Session         string            `json:"session,omitempty"`
-	RouteIndex      int               `json:"routeIndex"`
-	RouteCount      int               `json:"routeCount"`
+	ExpiresAt         int64             `json:"expiresAt,omitempty"`
+	PrefetchedBytes   int64             `json:"prefetchedBytes,omitempty"`
+	PrefetchedSeconds float64           `json:"prefetchedSeconds,omitempty"`
+	DanmakuID         string            `json:"danmakuId,omitempty"`
+	DanmakuLocal      bool              `json:"danmakuLocal,omitempty"`
+	Local             bool              `json:"local"`
+	URL               string            `json:"url"`
+	DecryptedURL      string            `json:"decryptedUrl,omitempty"`
+	Headers           map[string]string `json:"headers"`
+	Key               string            `json:"decryptionKey,omitempty"`
+	Quality           int               `json:"quality"`
+	Qualities         []int             `json:"qualities"`
+	Session           string            `json:"session,omitempty"`
+	RouteIndex        int               `json:"routeIndex"`
+	RouteCount        int               `json:"routeCount"`
 }
 
 type nativeEngine struct {
@@ -148,12 +175,15 @@ type nativeEngine struct {
 	work                map[string]bool
 	downloads           *nativeDownloads
 	downloader          *Downloader
+	health              moduleHealthStore
 	directory           string
 	cacheDirectory      string
 	defaultDownloads    string
 	mu                  sync.Mutex
+	installIDMu         sync.Mutex
 	catalogs            map[string][]LibraryDrama
 	catalogStates       map[string]nativeCatalogState
+	numberedCatalogs    map[nativeNumberedCatalogKey]nativeNumberedCatalogEntry
 	categoryOptions     map[string][]Category
 	categoryVersions    map[string]string
 	providerStates      map[string]json.RawMessage
@@ -164,6 +194,8 @@ type nativeEngine struct {
 	stream              *nativeStreamServer
 	cast                nativeCast
 	playbacks           map[string]nativePlaybackChoice
+	playbackRanges      sync.Map
+	playbackRangeHolds  sync.Map
 	playbackMu          sync.Mutex
 	playbackSequence    int64
 	playbackCancel      context.CancelFunc
@@ -223,7 +255,7 @@ func NativeNormalize(drama Drama) LibraryDrama {
 	source, sourceID, _ := SplitProviderDramaID(drama.ID)
 	return LibraryDrama{MetadataSchema: 1, ID: drama.ID, Source: source, SourceID: sourceID, Title: drama.DisplayTitle(),
 		Description: FirstNonEmpty(drama.Desc, drama.Intro), Cover: cover, Episodes: episodes,
-		Category: nativeDramaCategory(drama), VIP: drama.VIP,
+		Category: nativeDramaCategory(drama), Subtitle: FirstNonEmpty(drama.Subtitle, drama.Remark), VIP: drama.VIP,
 		Heat: drama.Heat, Views: drama.Views, OnlineDate: ProviderReleaseDate(drama.OnlineDate), Score: NativeDramaScore(drama.Score),
 		Tags: append([]string(nil), drama.Tags...), ReleaseStatus: drama.ReleaseStatus, Badge: drama.Badge}
 }
@@ -271,14 +303,18 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 		limiter: newRequestLimiter(3, 0), diagnostics: newDiagnosticLog(directory)}
 	router.record = d.recordDiagnostic
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	transport.TLSClientConfig = baseTLSConfig()
 	transport.MaxIdleConnsPerHost = 8
 	transport.ResponseHeaderTimeout = 20 * time.Second
+	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
 	transport.Proxy = router.proxy
-	cdn := newCDNTransport(transport, newDNSResolver(transport))
+	resolver := newDNSResolver(transport)
+	cdn := newCDNTransport(transport, resolver)
+	cdn.record = d.recordDiagnostic
+	loadNetworkDNSState(filepath.Join(directory, "network-dns.json"), resolver)
 	browser := newHuangguoBrowserTransport(cdn, d)
 	// HTTP/3（QUIC）优先，失败自动回退 TCP；不支持 QUIC 的主机只探测一次。
-	httpTransport := newHTTP3Fallback(browser)
+	httpTransport := newHTTP3Fallback(browser, cdn)
 	d.client = &http.Client{Transport: httpTransport, Timeout: 45 * time.Second,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
@@ -294,6 +330,7 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 		engine.defaultDownloads = filepath.Clean(downloads)
 	}
 	d.loadModules()
+	go engine.persistDNS(resolver)
 	engine.loadResourceSettings()
 	d.loadRankingCache()
 	engine.loadCatalogCache()
@@ -302,13 +339,42 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	return engine, nil
 }
 
+func (engine *nativeEngine) prewarmNetwork(sources []string) {
+	network, ok := engine.downloader.client.Transport.(*http3FallbackTransport)
+	if !ok {
+		return
+	}
+	seen := map[string]bool{}
+	for _, source := range sources {
+		if len(seen) >= 3 {
+			break
+		}
+		address, err := url.Parse(engine.downloader.BaseURL(source))
+		if err != nil || address.Scheme != "https" || !isPublicDNSName(address.Hostname()) ||
+			address.User != nil || seen[address.Host] {
+			continue
+		}
+		seen[address.Host] = true
+		address.Path, address.RawPath, address.RawQuery, address.Fragment, address.ForceQuery = "/", "", "", "", false
+		go network.cdn.prewarm(network.tcp, source, address.String())
+	}
+}
+
+func (engine *nativeEngine) persistDNS(resolver *dnsResolver) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		saveNetworkDNSState(filepath.Join(engine.directory, "network-dns.json"), resolver)
+	}
+}
+
 func NativeRequest(raw string) (result string) {
 	defer func() {
 		if recover() != nil {
 			result = `{"ok":false,"error":"本地核心处理失败，请重试"}`
 		}
 	}()
-	var input nativeInput
+	input := nativeInput{Settings: defaultResourceSettings()}
 	if len(raw) > 1<<20 || json.Unmarshal([]byte(raw), &input) != nil {
 		return `{"ok":false,"error":"请求格式无效"}`
 	}
@@ -322,9 +388,16 @@ func NativeRequest(raw string) (result string) {
 		if errors.Is(err, ErrSourceLogin) {
 			envelope["code"] = "source_login"
 		}
+		var failure sourceResponseError
+		if errors.As(err, &failure) && failure.code != "" {
+			envelope["code"] = failure.code
+			envelope["status"] = failure.status
+			if failure.code == sourceChallengeCode {
+				envelope["origin"] = failure.origin
+			}
+		}
 		var backoff *RequestBackoff
 		if errors.As(err, &backoff) {
-			envelope["code"] = "source_blocked"
 			envelope["retryAt"] = backoff.until
 		}
 	} else {
@@ -350,6 +423,7 @@ func nativeDispatch(input nativeInput) (any, error) {
 				return nil, err
 			}
 			nativeState.engine = engine
+			startPlatformNetworkMonitor(engine.downloader)
 		}
 		engine := nativeState.engine
 		nativeState.Unlock()
@@ -370,12 +444,27 @@ func nativeDispatch(input nativeInput) (any, error) {
 		duration = 2 * time.Minute
 	} else if input.Action == "danmaku" {
 		duration = 10 * time.Second
-	} else if input.Action == "preload" {
+	} else if input.Action == "preload" || input.Action == "warmPlayback" {
 		duration = 15 * time.Second
+		if input.Action == "preload" && input.Foreground && input.ResolveOnly {
+			duration = 30 * time.Second
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
-	if input.Action == "danmaku" || input.Action == "preload" || input.Session != "" && (input.Action == "catalog" || input.Action == "categories" || input.Action == "suggestions" || input.Action == "recommendations" || input.Action == "metadata") {
+	trackedRead := input.Action == "danmaku" || input.Action == "preload"
+	switch input.Action {
+	case "warmPlayback":
+		trackedRead = input.Session != "" || input.Sequence != 0
+	case "catalog", "catalogNumberedPage", "categories", "detail":
+		trackedRead = input.Session != ""
+		if input.Background {
+			ctx = context.WithValue(ctx, lowPriorityRequestKey{}, true)
+		}
+	case "suggestions", "recommendations", "metadata", "cover":
+		trackedRead = input.Session != ""
+	}
+	if trackedRead {
 		work, finish, err := engine.beginRead(ctx, input)
 		if err != nil {
 			return nil, err
@@ -392,6 +481,15 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return true, engine.downloader.diagnostics.write(diagnosticEvent{
 			Event: "video.decoder", Level: "info", Message: message,
 		})
+	case "networkChanged":
+		if network, ok := engine.downloader.client.Transport.(*http3FallbackTransport); ok {
+			network.networkChanged()
+			_ = os.Remove(filepath.Join(engine.directory, "network-dns.json"))
+		}
+		return true, nil
+	case "prewarmNetwork":
+		engine.prewarmNetwork(input.AllowedSources)
+		return true, nil
 	case "updateSystemProxy":
 		return true, engine.updateSystemProxy(input.SystemProxy)
 	case "resourceSettings":
@@ -402,6 +500,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.downloads.controlBatch(ctx, input.JobIDs, input.Command)
 	case "preload":
 		return engine.nativePreload(ctx, input)
+	case "warmPlayback":
+		return engine.nativeWarmPlayback(ctx, input.PlaybackSession, input.TargetSeconds)
+	case "pinPlayback":
+		return true, engine.nativePinPlayback(input.PlaybackSession)
 	case "danmaku":
 		return engine.nativeDanmaku(ctx, input)
 	case "cancelRead":
@@ -453,33 +555,43 @@ func nativeDispatch(input nativeInput) (any, error) {
 		}
 		res["sources"] = engine.sourceList()
 		return res, nil
-	case "webViewBridge":
-		return engine.setWebViewBridge(input.Index, input.URL, input.Source, input.Token, input.Device), nil
 	case "spiderBridge":
 		return engine.setSpiderBridge(input.Index), nil
+	case "renderBridge":
+		return setRenderBridge(input.Index, input.Token)
 	case "sourceChallengeUrl":
-		return map[string]any{"url": engine.sourceChallengeURL(input.Source)}, nil
+		return map[string]any{"url": engine.sourceChallengeURL(input.Source, input.URL)}, nil
 	case "setSourceNetworkMode":
 		return engine.setSourceNetworkMode(input.Source, input.URL)
 	case "moduleIndex":
-		// input.URL 非空时读自定义仓库的索引文件。
-		// 记住它：后续按索引安装模块要从同一个仓库取文件。
+		if input.Command == "repository" {
+			mirror := strings.TrimSpace(input.URL)
+			if mirror == "" {
+				return engine.moduleStore(ctx)
+			}
+			entries, _, err := engine.moduleIndex(ctx, mirror)
+			return map[string]any{"items": entries}, err
+		}
 		engine.setIndexMirror(input.URL)
 		return engine.moduleStore(ctx, input.URL)
 	case "prepareModule":
-		// input.URL 同时用于「自定义仓库索引」与「直接下载地址」，
-		// 走索引安装时它代表索引所在仓库
-		mirror := strings.TrimSpace(input.Mirror)
-		if mirror == "" {
-			mirror = engine.indexMirror()
+		mirrors := []string{""}
+		if input.Mirror != nil {
+			mirrors[0] = strings.TrimSpace(*input.Mirror)
+		} else if mirror := engine.indexMirror(); mirror != "" {
+			mirrors = []string{mirror, ""}
 		}
-		return engine.prepareModule(ctx, input.File, input.URL, input.Source, input.Bundled, mirror)
+		return engine.prepareModule(ctx, input.File, input.URL, input.Source, input.Bundled, mirrors...)
 	case "installModule":
 		return engine.installModule(input.Token)
 	case "uninstallModule":
 		return engine.uninstallModule(input.Source)
+	case "moduleDiagnostics":
+		return engine.moduleDiagnostics(input.Source, input.Command)
 	case "moduleRead":
 		return engine.moduleRead(input.Source)
+	case "moduleRestore":
+		return engine.moduleRestore(input.Source)
 	case "moduleWrite":
 		return engine.moduleWrite(input.Source, input.Code, input.Manifest)
 	case "updateBundledModules":
@@ -523,7 +635,16 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return map[string]int{"count": count}, err
 	case "downloads":
 		return engine.downloads.snapshotSince(input.Since)
+	case "automaticDownloadConditions":
+		engine.downloads.updateAutomaticConditions(input.OnWifi, input.Charging)
+		return true, nil
+	case "playbackCache":
+		return engine.nativePlaybackCache(ctx, input)
 	case "enqueueDownloads":
+		input.CacheOwner = ""
+		if input.DownloadOrigin == nativePlaybackCacheOrigin {
+			input.DownloadOrigin = ""
+		}
 		added, err := engine.downloads.enqueueContext(ctx, input)
 		return map[string]int{"added": added}, err
 	case "controlDownloads":
@@ -542,6 +663,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return plan, err
 	case "catalog":
 		return engine.nativeCatalog(ctx, input)
+	case "catalogNumberedPage":
+		return engine.nativeNumberedCatalog(ctx, input)
 	case "cached":
 		if !ValidNativeCategory(canonicalProviderSource(input.Source), input.Category) {
 			return nil, errors.New("内容分类无效")
@@ -555,19 +678,30 @@ func nativeDispatch(input nativeInput) (any, error) {
 		items, err := engine.nativeFilters(ctx, input.Source)
 		return map[string]any{"items": items}, err
 	case "cover":
-		return engine.loadCover(ctx, input.Drama, input.Force)
+		return engine.loadCover(ctx, input.Drama, input.Force, input.Thumbnail)
 	case "prepareCover":
 		return engine.prepareCover(ctx, input.Drama)
 	case "detail":
 		return engine.nativeDetail(ctx, input.Drama)
 	case "comments":
 		return engine.nativeComments(ctx, input.Drama, input.Cursor)
+	case "liveImage":
+		return engine.loadLiveImage(ctx, input.Source, input.Command, input.URL)
 	case "liveCategories":
 		return engine.nativeLiveCategories(ctx, input.Source)
 	case "liveRooms":
 		return engine.nativeLiveRooms(ctx, input.Source, input.Category)
-	case "liveMedia":
-		return engine.nativeLiveMedia(ctx, input.Source, input.Room)
+	case "liveDirectory", "liveRoomOptions", "liveMedia":
+		return engine.nativeLiveCommand(ctx, input)
+	case "moduleHealth":
+		return map[string]any{"items": engine.health.snapshot(engine.directory, input.AllowedSources)}, nil
+	case "probeModule":
+		return engine.probeModule(ctx, input.Source, true)
+	case "probeModules":
+		engine.probeModules(input.AllowedSources)
+		return map[string]bool{"ok": true}, nil
+	case "searchElsewhere":
+		return engine.nativeAlternateDetail(ctx, input)
 	case "seasons":
 		return engine.nativeSeasons(ctx, input.Drama)
 	case "metadata":
@@ -646,6 +780,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	d := engine.downloader
 	result := nativeCatalogResult{Items: []LibraryDrama{}, Page: page}
 	registered, hasProvider := d.provider(source)
+	started := time.Now()
 	if searcher, ok := providerAs[WarningSearcher](registered); ok && query != "" {
 		items, more, warning, err := searcher.SearchWithWarning(ctx, page, query)
 		if err != nil {
@@ -655,6 +790,9 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			result.Items = append(result.Items, NativeNormalize(drama))
 		}
 		result.Warning, result.HasMore = warning, more
+		if warning == "" {
+			engine.recordCatalogSuccess(source, started)
+		}
 		return result, nil
 	}
 	if searcher, ok := providerAs[Searcher](registered); ok && query != "" {
@@ -666,6 +804,7 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			result.Items = append(result.Items, NativeNormalize(drama))
 		}
 		result.HasMore = more
+		engine.recordCatalogSuccess(source, started)
 		return result, nil
 	}
 	if query != "" {
@@ -712,7 +851,8 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			ctx = context.WithValue(ctx, LibraryMoreKey{}, true)
 		}
 	}
-	items, result.HasMore, err = registered.CatalogPage(ctx, page, category)
+	started = time.Now()
+	items, result.HasMore, result.Pagination, err = engine.readCatalogPage(ctx, source, category, page, registered)
 	if err != nil && len(items) == 0 {
 		return result, err
 	}
@@ -722,13 +862,9 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 	if err != nil {
 		result.Warning = PublicError(err).Error()
 	}
-	seen := map[string]bool{}
-	for _, drama := range items {
-		if drama.ID == "" || seen[drama.ID] {
-			continue
-		}
-		seen[drama.ID] = true
-		result.Items = append(result.Items, NativeNormalize(drama))
+	result.Items = normalizeCatalogItems(items)
+	if err == nil {
+		engine.recordCatalogSuccess(source, started)
 	}
 	engine.saveCatalogCache(cacheKey, &result)
 	return result, nil
@@ -744,11 +880,18 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama LibraryDrama
 		return nil, errors.New("请选择有效站源")
 	}
 	raw, chapters, err := p.Detail(ctx, sourceID)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	if _, isTVBox := p.(*tvboxProvider); isTVBox && (err != nil || len(chapters) == 0) {
 		// 订阅里的 jar 站源多半是聚合站：列表条目只是"去别处搜这个词"的占位符，
 		// detailContent 返回空。用片名到其它站源搜一遍，命中就换成真实站源。
-		if altSource, altID, altRaw, altChapters, ok := engine.nativeSearchElsewhere(ctx, drama.Title, source); ok {
+		altSource, altID, altRaw, altChapters, ok := engine.nativeSearchElsewhere(ctx, drama.Title, source)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if ok {
 			raw, chapters, err = altRaw, altChapters, nil
 			source, sourceID = altSource, altID
 		} else if err != nil || len(chapters) == 0 {
@@ -762,11 +905,14 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama LibraryDrama
 		return nil, errors.New("该剧暂时没有可播放的分集")
 	}
 	if raw.ID == drama.ID {
-		drama = MergeNativeDrama(drama, NativeNormalize(raw))
+		drama = mergeNativeDetailMetadata(drama, NativeNormalize(raw))
 	}
 	drama.Source, drama.SourceID, drama.Episodes = source, sourceID, len(chapters)
 	if p.Descriptor().KeepDetailEpisodes {
 		drama.Episodes = max(drama.Episodes, NativeNormalize(raw).Episodes)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	warning := ""
 	if err := engine.saveDetailMetadata(drama); err != nil {
@@ -830,8 +976,8 @@ func (engine *nativeEngine) nativeLiveRooms(ctx context.Context, source, categor
 	return map[string]any{"items": items}, nil
 }
 
-func (engine *nativeEngine) nativeLiveMedia(ctx context.Context, source, room string) (any, error) {
-	p, ok := engine.downloader.provider(source)
+func (engine *nativeEngine) nativeLiveCommand(ctx context.Context, input nativeInput) (any, error) {
+	p, ok := engine.downloader.provider(input.Source)
 	if !ok {
 		return nil, errors.New("请选择有效站源")
 	}
@@ -839,24 +985,135 @@ func (engine *nativeEngine) nativeLiveMedia(ctx context.Context, source, room st
 	if !ok {
 		return nil, errors.New("当前站源不支持直播")
 	}
-	return live.LiveMedia(ctx, room)
+	switch input.Action {
+	case "liveDirectory":
+		request := LiveDirectoryRequest{
+			Category: input.Category, Query: strings.TrimSpace(input.Query),
+			Page: max(1, input.Page), PageSize: min(100, max(1, input.PageSize)),
+			Cursor: input.Cursor, Recommended: input.Command == "recommended",
+			Anchors: input.Command == "anchors",
+		}
+		if pager, ok := p.(LiveDirectoryProvider); ok {
+			page, err := pager.LiveDirectory(ctx, request)
+			if page != nil || err != nil {
+				return page, err
+			}
+		}
+		if request.Query != "" || request.Recommended || request.Anchors {
+			return map[string]bool{"supported": false}, nil
+		}
+		if request.Page > 1 || request.Cursor != "" {
+			return LiveDirectoryPage{}, nil
+		}
+		rooms, err := live.LiveRooms(ctx, request.Category)
+		return LiveDirectoryPage{Rooms: rooms}, err
+	case "liveRoomOptions":
+		if input.Command == "superChats" {
+			var items []LiveSuperChat
+			if provider, ok := p.(LiveSuperChatProvider); ok {
+				var err error
+				items, err = provider.LiveSuperChats(ctx, input.Room)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if len(items) > 50 {
+				items = items[len(items)-50:]
+			}
+			return map[string]any{"supported": items != nil, "items": items}, nil
+		}
+		if input.Command == "status" {
+			var status *bool
+			if provider, ok := p.(LiveStatusProvider); ok {
+				var err error
+				status, err = provider.LiveStatus(ctx, input.Room)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return map[string]any{"liveStatus": status}, nil
+		}
+		var qualities []LiveQuality
+		if provider, ok := p.(LiveQualityProvider); ok {
+			var err error
+			qualities, err = provider.LiveQualities(ctx, input.Room)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return map[string]any{"qualities": qualities}, nil
+	}
+	if input.Command == "recording" {
+		var media *LiveMedia
+		if provider, ok := p.(LiveRecordingProvider); ok {
+			var err error
+			media, err = provider.LiveRoomDetailForRecording(ctx, input.Room, input.LiveQuality)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return map[string]any{"media": media}, nil
+	}
+	if input.Command == "recover" {
+		if provider, ok := p.(LiveRecoveryProvider); ok {
+			media, err := provider.LiveMediaForRecovery(ctx, input.Room, input.LiveQuality)
+			if media != nil || err != nil {
+				return media, err
+			}
+		}
+	}
+	if input.LiveQuality != "" {
+		if provider, ok := p.(LiveQualityProvider); ok {
+			media, err := provider.LiveMediaByQuality(ctx, input.Room, input.LiveQuality)
+			if media != nil || err != nil {
+				return media, err
+			}
+		}
+	}
+	return live.LiveMedia(ctx, input.Room)
+}
+
+type nativeAlternateResult struct {
+	Source   string       `json:"source"`
+	SourceID string       `json:"sourceId"`
+	Drama    LibraryDrama `json:"drama"`
+	Chapters []Chapter    `json:"chapters"`
+}
+
+func (engine *nativeEngine) nativeAlternateDetail(ctx context.Context, input nativeInput) (any, error) {
+	if len(input.AllowedSources) == 0 {
+		return map[string]any{}, nil
+	}
+	source, id, raw, chapters, ok := engine.nativeSearchElsewhere(ctx, input.Query, input.Source, input.AllowedSources...)
+	if !ok {
+		return map[string]any{}, nil
+	}
+	drama := NativeNormalize(raw)
+	drama.Source, drama.SourceID, drama.Episodes = source, id, len(chapters)
+	result := nativeAlternateResult{Source: source, SourceID: id, Drama: drama, Chapters: chapters}
+	return map[string]any{"items": []nativeAlternateResult{result}}, nil
 }
 
 // nativeSearchElsewhere 用片名去其它站源找一部能播的剧，给聚合型订阅源兜底。
-func (engine *nativeEngine) nativeSearchElsewhere(ctx context.Context, title, skipSource string) (string, string, Drama, []Chapter, bool) {
+func (engine *nativeEngine) nativeSearchElsewhere(ctx context.Context, title, skipSource string, allowed ...string) (string, string, Drama, []Chapter, bool) {
 	title = strings.TrimSpace(title)
-	if title == "" {
+	want := NativeSearchText(title)
+	if want == "" {
 		return "", "", Drama{}, nil, false
 	}
-	want := NativeSearchText(title)
 	// 兜底搜索最多花 15 秒，别让一次点开详情卡住整个界面。
 	searchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	for _, descriptor := range registeredDescriptors() {
+	descriptors := registeredDescriptors()
+	if len(allowed) > 0 {
+		engine.health.snapshot(engine.directory, nil)
+		descriptors = engine.health.order(descriptors, allowed)
+	}
+	for _, descriptor := range descriptors {
 		if searchCtx.Err() != nil {
 			break
 		}
-		if descriptor.ID == skipSource || descriptor.Group == "tvbox" {
+		if descriptor.ID == canonicalProviderSource(skipSource) || descriptor.Group == "tvbox" {
 			continue
 		}
 		p, ok := engine.downloader.provider(descriptor.ID)
@@ -867,21 +1124,38 @@ func (engine *nativeEngine) nativeSearchElsewhere(ctx context.Context, title, sk
 		if !ok {
 			continue
 		}
-		items, _, err := searcher.Search(searchCtx, 1, title)
+		providerCtx := searchCtx
+		cancelProvider := func() {}
+		if len(allowed) > 0 {
+			providerCtx, cancelProvider = context.WithTimeout(searchCtx, 4*time.Second)
+		}
+		items, _, err := searcher.Search(providerCtx, 1, title)
+		cancelProvider()
 		if err != nil || len(items) == 0 {
 			continue
 		}
 		for _, item := range items {
-			if !strings.Contains(NativeSearchText(item.Title), want) {
+			candidate := NativeSearchText(item.Title)
+			if (len(allowed) > 0 && candidate != want) ||
+				(len(allowed) == 0 && !strings.Contains(candidate, want)) {
 				continue
 			}
-			_, sourceID, valid := SplitProviderDramaID(item.ID)
-			if !valid {
+			itemSource, sourceID, valid := SplitProviderDramaID(item.ID)
+			if !valid || (len(allowed) > 0 && itemSource != descriptor.ID) {
 				continue
 			}
-			raw, chapters, err := p.Detail(searchCtx, sourceID)
+			detailCtx := searchCtx
+			cancelDetail := func() {}
+			if len(allowed) > 0 {
+				detailCtx, cancelDetail = context.WithTimeout(searchCtx, 4*time.Second)
+			}
+			raw, chapters, err := p.Detail(detailCtx, sourceID)
+			cancelDetail()
 			if err != nil || len(chapters) == 0 {
 				continue
+			}
+			if raw.ID == "" {
+				raw.ID = item.ID
 			}
 			return descriptor.ID, sourceID, raw, chapters, true
 		}
@@ -908,6 +1182,7 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 	}
 	choice := nativePlaybackChoices(media, input.Quality)
 	choice.source = SourceFromDramaID(task.DramaID)
+	choice.dramaID, choice.episodeIndex = task.DramaID, task.Index
 	if p, ok := engine.downloader.provider(choice.source); ok {
 		if danmaku, ok := providerAs[DanmakuProvider](p); ok {
 			if series, video, valid := danmaku.DanmakuIDs(task); valid {

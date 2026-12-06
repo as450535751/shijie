@@ -23,6 +23,7 @@ class _FakeWebDavServer {
   int _rev = 0;
   int getRequests = 0;
   int putRequests = 0;
+  String? concurrentWrite;
 
   String get baseUrl => 'http://127.0.0.1:${_server.port}/dav/';
 
@@ -84,7 +85,8 @@ class _FakeWebDavServer {
           await request.response.close();
           return;
         }
-        if (request.headers.value(HttpHeaders.ifNoneMatchHeader) == entry.etag) {
+        if (request.headers.value(HttpHeaders.ifNoneMatchHeader) ==
+            entry.etag) {
           request.response
             ..statusCode = HttpStatus.notModified
             ..headers.set(HttpHeaders.etagHeader, entry.etag);
@@ -107,6 +109,20 @@ class _FakeWebDavServer {
           return;
         }
         final content = await utf8.decoder.bind(request).join();
+        if (concurrentWrite case final other?) {
+          concurrentWrite = null;
+          files[reqPath] = (content: other, etag: '"v${++_rev}"');
+        }
+        final current = files[reqPath];
+        final expected = request.headers.value(HttpHeaders.ifMatchHeader);
+        final create =
+            request.headers.value(HttpHeaders.ifNoneMatchHeader) == '*';
+        if ((expected != null && expected != current?.etag) ||
+            (create && current != null)) {
+          request.response.statusCode = HttpStatus.preconditionFailed;
+          await request.response.close();
+          return;
+        }
         final etag = '"v${++_rev}"';
         files[reqPath] = (content: content, etag: etag);
         request.response
@@ -126,123 +142,175 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = null;
 
-  test('WebDavClient tests connection, creates nested folder, uploads and handles 304', () async {
+  test(
+    'WebDavClient tests connection, creates nested folder, uploads and handles 304',
+    () async {
+      final server = await _FakeWebDavServer.start();
+      addTearDown(server.close);
+
+      final config = WebDavConfig(
+        url: server.baseUrl,
+        directory: 'guoapp/sub',
+        username: 'alice',
+        password: 'secret',
+      );
+      final client = WebDavClient(config);
+
+      await client.testConnection();
+      expect(server.collections, contains('/dav/guoapp/'));
+      expect(server.collections, contains('/dav/guoapp/sub/'));
+
+      final missing = await client.download('sync-default.json');
+      expect(missing.notFound, isTrue);
+
+      final etag = await client.upload('sync-default.json', '{"hello":1}');
+      expect(etag, isNotNull);
+
+      final downloaded = await client.download('sync-default.json');
+      expect(downloaded.content, '{"hello":1}');
+      expect(downloaded.etag, etag);
+
+      final cached = await client.download(
+        'sync-default.json',
+        ifNoneMatch: etag,
+      );
+      expect(cached.notModified, isTrue);
+
+      final wrongPass = WebDavClient(config.copyWith(password: 'wrong'));
+      await expectLater(
+        wrongPass.testConnection(),
+        throwsA(
+          isA<WebDavException>().having((e) => e.statusCode, 'status', 401),
+        ),
+      );
+    },
+  );
+
+  test(
+    'two devices bidirectionally merge follows, unfollows, states and watch history',
+    () async {
+      final server = await _FakeWebDavServer.start();
+      addTearDown(server.close);
+
+      final storeA = await _newStore();
+      final storeB = await _newStore();
+
+      final config = WebDavConfig(
+        url: server.baseUrl,
+        directory: 'guoapp',
+        username: 'alice',
+        password: 'secret',
+        autoSync: false,
+      );
+      final syncA = WebDavSyncController(storeA);
+      final syncB = WebDavSyncController(storeB);
+      addTearDown(() {
+        syncA.dispose();
+        syncB.dispose();
+      });
+
+      await syncA.saveConfig(config);
+      await syncB.saveConfig(config);
+
+      final drama1 = drama('1', title: '第一部', episodes: 50);
+      final drama2 = drama('2', title: '第二部', episodes: 40);
+      final drama3 = drama('3', title: '第三部', episodes: 60);
+
+      await storeA.toggleFavorite(drama1);
+      await storeA.toggleFavorite(drama2);
+      await storeA.saveWatch(
+        WatchEntry(
+          drama: drama1,
+          episode: 3,
+          position: 25,
+          duration: 100,
+          updatedAt: DateTime.utc(2026, 11, 30, 10, 0),
+        ),
+      );
+
+      final firstUpload = await syncA.syncNow();
+      expect(firstUpload.uploaded, isTrue);
+      expect(firstUpload.downloaded, isFalse);
+
+      final bPull = await syncB.syncNow();
+      expect(bPull.downloaded, isTrue);
+      expect(storeB.favorites.map((d) => d.id).toSet(), {drama1.id, drama2.id});
+      expect(storeB.watched(drama1.id)?.episode, 3);
+      expect(storeB.watched(drama1.id)?.position, 25);
+
+      await storeB.toggleFavorite(drama2);
+      await storeB.toggleFavorite(drama3);
+      await storeB.refreshDrama(drama('1', title: '第一部', episodes: 58));
+      await storeB.markUpdatesRead(drama1.id);
+      await storeB.saveWatch(
+        WatchEntry(
+          drama: drama1,
+          episode: 6,
+          position: 40,
+          duration: 100,
+          updatedAt: DateTime.utc(2026, 11, 30, 11, 0),
+        ),
+      );
+
+      await syncB.syncNow();
+
+      final aMerge = await syncA.syncNow();
+      expect(aMerge.downloaded, isTrue);
+      expect(storeA.favorites.map((d) => d.id).toSet(), {drama1.id, drama3.id});
+      expect(storeA.isFavorite(drama2.id), isFalse);
+      expect(storeA.watched(drama1.id)?.episode, 6);
+      expect(storeA.watched(drama1.id)?.position, 40);
+      expect(storeA.following(drama1.id)?.knownEpisodes, 58);
+      expect(storeA.following(drama1.id)?.readEpisodes, 58);
+
+      final backupJson = await storeA.exportBackup();
+      expect(backupJson, isNot(contains('secret')));
+      expect(backupJson, isNot(contains(server.baseUrl)));
+    },
+  );
+
+  test('a newer cloud resume position survives a concurrent upload', () async {
     final server = await _FakeWebDavServer.start();
     addTearDown(server.close);
-
+    final store = await _newStore();
+    final sync = WebDavSyncController(store);
+    addTearDown(sync.dispose);
     final config = WebDavConfig(
       url: server.baseUrl,
-      directory: 'guoapp/sub',
       username: 'alice',
       password: 'secret',
     );
-    final client = WebDavClient(config);
-
-    await client.testConnection();
-    expect(server.collections, contains('/dav/guoapp/'));
-    expect(server.collections, contains('/dav/guoapp/sub/'));
-
-    final missing = await client.download('sync-default.json');
-    expect(missing.notFound, isTrue);
-
-    final etag = await client.upload('sync-default.json', '{"hello":1}');
-    expect(etag, isNotNull);
-
-    final downloaded = await client.download('sync-default.json');
-    expect(downloaded.content, '{"hello":1}');
-    expect(downloaded.etag, etag);
-
-    final cached = await client.download(
-      'sync-default.json',
-      ifNoneMatch: etag,
+    await sync.saveConfig(config);
+    final show = drama('concurrent', episodes: 10);
+    final start = DateTime.utc(2026, 11, 30, 10);
+    final newer = WatchEntry(
+      drama: show,
+      episode: 3,
+      position: 1200,
+      duration: 1800,
+      updatedAt: start.add(const Duration(minutes: 1)),
     );
-    expect(cached.notModified, isTrue);
-
-    final wrongPass = WebDavClient(config.copyWith(password: 'wrong'));
-    await expectLater(
-      wrongPass.testConnection(),
-      throwsA(
-        isA<WebDavException>().having((e) => e.statusCode, 'status', 401),
-      ),
-    );
-  });
-
-  test('two devices bidirectionally merge follows, unfollows, states and watch history', () async {
-    final server = await _FakeWebDavServer.start();
-    addTearDown(server.close);
-
-    final storeA = await _newStore();
-    final storeB = await _newStore();
-
-    final config = WebDavConfig(
-      url: server.baseUrl,
-      directory: 'guoapp',
-      username: 'alice',
-      password: 'secret',
-      autoSync: false,
-    );
-    final syncA = WebDavSyncController(storeA);
-    final syncB = WebDavSyncController(storeB);
-    addTearDown(() {
-      syncA.dispose();
-      syncB.dispose();
-    });
-
-    await syncA.saveConfig(config);
-    await syncB.saveConfig(config);
-
-    final drama1 = drama('1', title: '第一部', episodes: 50);
-    final drama2 = drama('2', title: '第二部', episodes: 40);
-    final drama3 = drama('3', title: '第三部', episodes: 60);
-
-    await storeA.toggleFavorite(drama1);
-    await storeA.toggleFavorite(drama2);
-    await storeA.saveWatch(
+    await store.saveWatch(
       WatchEntry(
-        drama: drama1,
+        drama: show,
         episode: 3,
-        position: 25,
-        duration: 100,
-        updatedAt: DateTime.utc(2026, 11, 30, 10, 0),
+        position: 1180,
+        duration: 1800,
+        updatedAt: start,
       ),
     );
+    server.concurrentWrite = SyncSnapshot(
+      history: [newer],
+      favorites: const [],
+      followStates: const {},
+    ).encode();
 
-    final firstUpload = await syncA.syncNow();
-    expect(firstUpload.uploaded, isTrue);
-    expect(firstUpload.downloaded, isFalse);
-
-    final bPull = await syncB.syncNow();
-    expect(bPull.downloaded, isTrue);
-    expect(storeB.favorites.map((d) => d.id).toSet(), {drama1.id, drama2.id});
-    expect(storeB.watched(drama1.id)?.episode, 3);
-
-    await storeB.toggleFavorite(drama2);
-    await storeB.toggleFavorite(drama3);
-    await storeB.refreshDrama(drama('1', title: '第一部', episodes: 58));
-    await storeB.markUpdatesRead(drama1.id);
-    await storeB.saveWatch(
-      WatchEntry(
-        drama: drama1,
-        episode: 6,
-        position: 40,
-        duration: 100,
-        updatedAt: DateTime.utc(2026, 11, 30, 11, 0),
-      ),
-    );
-
-    await syncB.syncNow();
-
-    final aMerge = await syncA.syncNow();
-    expect(aMerge.downloaded, isTrue);
-    expect(storeA.favorites.map((d) => d.id).toSet(), {drama1.id, drama3.id});
-    expect(storeA.isFavorite(drama2.id), isFalse);
-    expect(storeA.watched(drama1.id)?.episode, 6);
-    expect(storeA.following(drama1.id)?.knownEpisodes, 58);
-    expect(storeA.following(drama1.id)?.readEpisodes, 58);
-
-    final backupJson = await storeA.exportBackup();
-    expect(backupJson, isNot(contains('secret')));
-    expect(backupJson, isNot(contains(server.baseUrl)));
+    final result = await sync.syncNow();
+    expect(result.downloaded, isTrue);
+    expect(store.watched(show.id)?.episode, 3);
+    expect(store.watched(show.id)?.position, 1200);
+    final remote = SyncSnapshot.decode(server.files.values.single.content);
+    expect(remote.history.single.position, 1200);
   });
 
   test('pushOverwrite and pullOverwrite replace target directly', () async {
@@ -271,12 +339,51 @@ void main() {
     final d1 = drama('1', title: '甲');
     final d2 = drama('2', title: '乙');
     await storeA.toggleFavorite(d1);
+    await storeA.rememberSearch('甜宠');
+    await storeA.rememberSearch('悬疑');
     await syncA.pushOverwrite();
 
     await storeB.toggleFavorite(d2);
+    await storeB.rememberSearch('古装');
     await syncB.pullOverwrite();
     expect(storeB.favorites.map((d) => d.id).toList(), [d1.id]);
+    expect(storeB.recentSearches, ['悬疑', '甜宠']);
+
+    await storeB.forgetSearch('甜宠');
+    await storeB.rememberSearch('重生');
+    await syncB.syncNow();
+    final mergedA = await syncA.syncNow();
+    expect(mergedA.downloaded, isTrue);
+    expect(storeA.recentSearches, ['重生', '悬疑']);
+
+    await storeA.clearRecentSearches();
+    await syncA.syncNow();
+    await syncB.syncNow();
+    expect(storeB.recentSearches, isEmpty);
   });
+
+  test(
+    'overwriting from an old cloud file preserves local search history',
+    () async {
+      final store = await _newStore();
+      await store.rememberSearch('本机搜索');
+      final old = SyncSnapshot.decode(
+        SyncSnapshot(
+          history: const [],
+          favorites: const [],
+          followStates: const {},
+          hasRecentSearches: false,
+        ).encode(),
+      );
+
+      await store.applySyncSnapshot(old, epoch: store.profileEpoch);
+      expect(store.recentSearches, ['本机搜索']);
+      expect(
+        (await store.exportSyncSnapshot()).meta.searchUpdatedAt,
+        contains(recentSearchKey('本机搜索')),
+      );
+    },
+  );
 
   test('auto sync debounces edits and flushes dirty state on pause', () async {
     final server = await _FakeWebDavServer.start();

@@ -9,21 +9,32 @@ import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../../diary_service.dart';
 import '../theme/app_theme.dart';
+import '../theme/operation_skin.dart';
 import 'cast_page.dart';
 import 'danmaku_settings.dart';
 import 'player_surface.dart';
 
-(Color, ThemeData)? _darkPlayerTheme;
+(Color, bool, ThemeData)? _darkPlayerTheme;
 
 ThemeData playerTheme(BuildContext context) {
   final theme = Theme.of(context);
   if (theme.brightness == Brightness.dark) return theme;
   final seed = theme.colorScheme.primary;
-  if (_darkPlayerTheme case (final cached, final dark) when cached == seed) {
+  final frosted = OperationSkin.isFrosted(theme);
+  if (_darkPlayerTheme case (
+    final cached,
+    final glass,
+    final dark,
+  ) when cached == seed && glass == frosted) {
     return dark;
   }
-  final dark = AppTheme.build(seed, Brightness.dark, television: false);
-  _darkPlayerTheme = (seed, dark);
+  final dark = AppTheme.build(
+    seed,
+    Brightness.dark,
+    television: false,
+    frostedSkin: frosted,
+  );
+  _darkPlayerTheme = (seed, frosted, dark);
   return dark;
 }
 
@@ -36,21 +47,22 @@ Future<void> showPlayerSheet(
 }) {
   final theme = dark ? playerTheme(context) : Theme.of(context);
   final height = MediaQuery.sizeOf(context).height * .6;
+  final frosted = OperationSkin.isFrosted(theme);
+  const radius = BorderRadius.vertical(top: Radius.circular(22));
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    barrierColor: barrierColor ?? Colors.black54,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-    ),
+    barrierColor: barrierColor ?? (frosted ? Colors.black38 : Colors.black54),
+    shape: const RoundedRectangleBorder(borderRadius: radius),
     clipBehavior: Clip.antiAlias,
-    backgroundColor: theme.colorScheme.surfaceContainerLow,
+    backgroundColor: frosted
+        ? Colors.transparent
+        : theme.colorScheme.surfaceContainerLow,
     constraints: fitContent
         ? BoxConstraints(maxWidth: 640, maxHeight: height)
         : BoxConstraints(maxWidth: 640, minHeight: height, maxHeight: height),
-    builder: (context) => Theme(
-      data: theme,
-      child: DefaultTextStyle.merge(
+    builder: (context) {
+      final panel = DefaultTextStyle.merge(
         style: TextStyle(color: theme.colorScheme.onSurface),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -70,8 +82,14 @@ Future<void> showPlayerSheet(
             Flexible(child: Builder(builder: builder)),
           ],
         ),
-      ),
-    ),
+      );
+      return Theme(
+        data: theme,
+        child: frosted
+            ? FrostedSurface(borderRadius: radius, child: panel)
+            : panel,
+      );
+    },
   );
 }
 
@@ -296,6 +314,35 @@ class PlaybackSettingsList extends StatelessWidget {
     return formatClock(point);
   }
 
+  Widget _creditTile({required bool intro}) {
+    final points = session.creditPoints;
+    final point = intro ? points.intro : points.outro;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(intro ? Icons.skip_next : Icons.outlined_flag),
+      title: Text(intro ? '片头结束' : '片尾开始'),
+      subtitle: Text(
+        point == null
+            ? '定位到分界处，点击记住当前进度'
+            : intro
+            ? '从开头起 ${formatClock(point)}'
+            : '距结尾 ${formatClock(point)}',
+      ),
+      onTap: session.canMarkCreditPoint
+          ? () => _change(() => session.markCreditPoint(intro: intro))
+          : null,
+      trailing: point == null
+          ? null
+          : IconButton(
+              tooltip: intro ? '清除片头时间' : '清除片尾时间',
+              icon: const Icon(Icons.clear),
+              onPressed: () => _change(
+                () => session.markCreditPoint(intro: intro, clear: true),
+              ),
+            ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
@@ -345,6 +392,30 @@ class PlaybackSettingsList extends StatelessWidget {
               onTap: session.ready ? () => _longScreenshot(context) : null,
             ),
           ],
+          if (session.canCachePlayback)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(tr('边下边播')),
+              value: session.preferences.downloadWhilePlaying,
+              onChanged: (value) =>
+                  _change(() => session.setDownloadWhilePlaying(value)),
+            ),
+          if (!session.audio)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text(tr('片头片尾')),
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(tr('自动跳过片头片尾')),
+                  value: session.autoSkipCredits,
+                  onChanged: (value) =>
+                      _change(() => session.setAutoSkipCredits(value)),
+                ),
+                _creditTile(intro: true),
+                _creditTile(intro: false),
+              ],
+            ),
           if (session.qualities.isNotEmpty) ...[
             const SizedBox(height: 18),
             Text('清晰度', style: label),

@@ -1,16 +1,23 @@
 {
   "id": "picartolive",
   "name": "Picarto 直播",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "runtime": "js",
   "api": 1,
   "adult": false,
-  "description": "Picarto 公开创作直播频道，过滤成人频道。",
-  "capabilities": ["live"],
+  "description": "Picarto 创作类公开直播，多分类、多页聚合在线频道。",
+  "capabilities": [
+    "live"
+  ],
   "group": "live",
   "groupName": "直播",
   "entryName": "Picarto 直播",
   "baseUrl": "https://picarto.tv",
   "allowEmptyCatalog": true,
-  "hosts": ["ptvintern.picarto.tv", "picarto.tv"]
+  "hosts": [
+    "picarto.tv",
+    "*.picarto.tv",
+    "ptvintern.picarto.tv",
+    "api.picarto.tv"
+  ]
 }

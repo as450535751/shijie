@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'android_exo_player.dart';
 import 'app_language.dart';
 import 'core_bridge.dart';
+import 'crash_reporter.dart';
 import 'app_device.dart';
 import 'danmaku_controller.dart';
 import 'danmaku_style.dart';
@@ -72,13 +73,17 @@ Size? videoDisplaySize(VideoParams parameters) {
       : Size(width.toDouble(), height.toDouble());
 }
 
+bool hasVideoTrack(Tracks tracks) => tracks.video.any(
+  (track) =>
+      track.id != 'auto' &&
+      track.id != 'no' &&
+      track.albumart != true &&
+      track.image != true,
+);
+
 bool audioOnly(Tracks tracks) {
   bool real(String id) => id != 'auto' && id != 'no';
-  return tracks.audio.any((track) => real(track.id)) &&
-      !tracks.video.any(
-        (track) =>
-            real(track.id) && track.albumart != true && track.image != true,
-      );
+  return tracks.audio.any((track) => real(track.id)) && !hasVideoTrack(tracks);
 }
 
 Tracks realTracks(Tracks tracks) => Tracks(
@@ -120,6 +125,70 @@ String _diagnosticPlaybackTarget(String? address) {
   return 'remote';
 }
 
+enum PlaybackCacheState { incomplete, complete }
+
+class PlaybackCacheDecision {
+  PlaybackCacheDecision._(
+    this.repository,
+    this.store,
+    this.drama,
+    this.episode,
+    PlaybackPlan plan,
+  ) : _epoch = store.profileEpoch {
+    _started = repository
+        .startPlaybackCache(drama, episode, plan, _owner)
+        .catchError((Object _) => false);
+  }
+
+  static int _sequence = 0;
+  final AppRepository repository;
+  final LocalStore store;
+  final Drama drama;
+  final Episode episode;
+  final int _epoch;
+  final String _owner =
+      '${DateTime.now().microsecondsSinceEpoch}-${++_sequence}';
+  late final Future<bool> _started;
+
+  bool get allowed =>
+      store.profileEpoch == _epoch &&
+      store.canDownload &&
+      store.allowsSource(drama.source);
+
+  Future<PlaybackCacheState?> hold() async {
+    if (!await _started) return null;
+    if (!allowed) {
+      await discard();
+      return null;
+    }
+    final state = await repository.controlPlaybackCache(
+      drama,
+      episode,
+      _owner,
+      'hold',
+    );
+    return switch (state) {
+      'complete' => PlaybackCacheState.complete,
+      'incomplete' => PlaybackCacheState.incomplete,
+      _ => null,
+    };
+  }
+
+  Future<void> keep() async {
+    if (!allowed) {
+      await discard();
+      return;
+    }
+    await repository.controlPlaybackCache(drama, episode, _owner, 'keep');
+  }
+
+  Future<void> discard() async {
+    if (await _started) {
+      await repository.controlPlaybackCache(drama, episode, _owner, 'discard');
+    }
+  }
+}
+
 class PlaybackSession extends ChangeNotifier {
   PlaybackSession({
     required this.repository,
@@ -127,18 +196,26 @@ class PlaybackSession extends ChangeNotifier {
     required this.detail,
     required this._player,
     this._standby,
+    this._createStandby,
+    this._disposePlayer,
     this._nativeFallback,
     required int index,
     double position = 0,
     bool autoplay = true,
-  }) : _engaged = autoplay,
+    this.onEpisodeCompleted,
+    bool exploration = false,
+    PlaybackPlan? initialPlan,
+    this.television = false,
+  }) : _engaged = autoplay || exploration,
+       _fromExploration = exploration,
+       _exploration = exploration,
        _index = index,
        _epoch = store.profileEpoch {
     final preferences = store.playbackPreferences;
     _speed = preferences.speed;
     _quality = preferences.quality;
     _danmakuEnabled = preferences.danmaku;
-    _videoFit = preferences.videoFit;
+    _videoFit = exploration ? VideoFit.auto : preferences.videoFit;
     _abLoop = preferences.abLoop;
     _equalizerPreset = preferences.equalizerPreset;
     _equalizerGains = List.of(preferences.equalizerGains);
@@ -180,7 +257,14 @@ class PlaybackSession extends ChangeNotifier {
         unawaited(_recover('position_stalled_20s'));
       }
     });
-    unawaited(play(index, position: position, playWhenReady: autoplay));
+    unawaited(
+      play(
+        index,
+        position: position,
+        playWhenReady: autoplay,
+        preparedPlan: initialPlan,
+      ),
+    );
   }
 
   void _bind() {
@@ -194,7 +278,7 @@ class PlaybackSession extends ChangeNotifier {
     if (natural != null) _naturalRatio = natural;
     _tracks = realTracks(player.state.tracks);
     _track = player.state.track;
-    if (audioOnly(player.state.tracks)) _audioDetected = true;
+    _audioDetected = audioOnly(player.state.tracks);
     _buffering(player.state.buffering);
     final stream = player.stream;
     final queue = _queuePlayer;
@@ -203,16 +287,33 @@ class PlaybackSession extends ChangeNotifier {
       stream.error.listen(_playerError),
       stream.completed.listen(_completed),
       stream.position.listen((position) {
+        final state = player.state;
+        if (!_closed &&
+            _openedIndex >= 0 &&
+            _openedIndex == _index &&
+            (position > Duration.zero || state.duration > Duration.zero)) {
+          _sampleWatchPosition(
+            position,
+            count: state.playing && !state.buffering,
+          );
+          if (state.duration > Duration.zero) {
+            _lastWatchDuration = state.duration;
+          }
+        }
         if (!_closed && _openedIndex == _index && position > Duration.zero) {
-          _resumePosition = position.inMilliseconds / 1000;
+          if (!_isUnexpectedPositionDrop(position)) {
+            _resumePosition = position.inMilliseconds / 1000;
+          }
           if (position >= const Duration(seconds: 2)) {
             unawaited(_logVideoOutput(player.state.videoParams));
           }
           final a = _abA;
           final b = _abB;
           if (_abLoop && a != null && b != null && b > a && position >= b) {
+            _lastWatchPosition = null;
             unawaited(player.seek(a));
           }
+          _maybeSkipCredits(position);
         }
         _sync();
       }),
@@ -231,11 +332,12 @@ class PlaybackSession extends ChangeNotifier {
         changes.listen((_) => _sync()),
       stream.tracks.listen((tracks) {
         _tracks = realTracks(tracks);
-        if (_audioDetected || !audioOnly(tracks)) {
-          _notify();
-          return;
-        }
-        _audioDetected = true;
+        final next = hasVideoTrack(tracks)
+            ? false
+            : audioOnly(tracks)
+            ? true
+            : _audioDetected;
+        _audioDetected = next;
         _notify();
       }),
       stream.track.listen((track) {
@@ -248,6 +350,7 @@ class PlaybackSession extends ChangeNotifier {
         _videoSize = size;
         final natural = videoAspectRatio(parameters);
         if (natural != null) _naturalRatio = natural;
+        _audioDetected = false;
         _notify();
         unawaited(_logVideoOutput(parameters));
       }),
@@ -309,6 +412,7 @@ class PlaybackSession extends ChangeNotifier {
           'local=${plan?.local ?? false} '
           'video=${info['videoCodec']} audio=${info['audioCodec']} '
           'fps=${info['fps']} size=${info['width']}x${info['height']} '
+          'rendered=${info['renderedFrames']} '
           'dropped=${info['droppedFrames']}',
         );
       }
@@ -335,6 +439,13 @@ class PlaybackSession extends ChangeNotifier {
         return;
       }
     }
+    if (Platform.isWindows) {
+      CrashReporter.noteWindowsPlayback(
+        backend: 'mpv',
+        requestedDecoder: values['hwdec'],
+        activeDecoder: values['hwdec-current'],
+      );
+    }
     await repository.recordVideoDiagnostic(
       'decoder=$decoder session=$session hwdec=${values['hwdec-current']} '
       'hwdec_option=${values['hwdec']} '
@@ -349,12 +460,20 @@ class PlaybackSession extends ChangeNotifier {
   DramaDetail detail;
   Player _player;
   Player? _standby;
+  final Player Function()? _createStandby;
+  final Future<void> Function(Player)? _disposePlayer;
+  bool _followingPreopenForeground = true;
   final Player Function()? _nativeFallback;
   bool _engineFellBack = false;
   late final DanmakuController danmaku;
   late final PlaybackLoader _loader;
   late final PlaybackPreloader _preloader;
   bool _preloading = false;
+  static int _nextWarmScope = 0;
+  final String _warmScope = 'next-episode-${++_nextWarmScope}';
+  Completer<void>? _warmCancelled;
+  ({String session, int seconds})? _warmAttempt;
+  ({String session, int seconds})? _warmCompleted;
 
   /// 视频本身的宽高比（与窗口无关），用于判断横竖屏。
   double? _naturalRatio;
@@ -380,6 +499,7 @@ class PlaybackSession extends ChangeNotifier {
   Timer? _equalizerSaveTimer;
   Timer? _seekWatchdog;
   DateTime? _pausedSince;
+  Duration? _pausedPosition;
   DateTime? _sleepAt;
   int _sleepMinutes = 0;
   bool _sleepAtEpisodeEnd = false;
@@ -404,22 +524,62 @@ class PlaybackSession extends ChangeNotifier {
   bool _boostLocked = false;
   bool _locked = false;
   bool _engaged;
+  final bool _fromExploration;
+  bool _exploration;
+  bool _forceNext = false;
+  final bool television;
+  final void Function()? onEpisodeCompleted;
+  DramaDetail? _completedWork;
+  DramaDetail? get completedWork => _completedWork;
+
+  bool get _autoAdvance =>
+      !_exploration && (_forceNext || store.playbackPreferences.autoAdvance);
+  bool get _preopensNext =>
+      store.playbackPreferences.preopens(television: television);
+  bool get _preparesNext => _fromExploration
+      ? store.explorationPreferences.preloadCount > 0
+      : _preopensNext;
+  int get _followingCacheSeconds =>
+      store.explorationPreferences.cacheSeconds.clamp(0, 8);
+
+  bool get _canPreopenStandby => _fromExploration
+      ? _createStandby != null &&
+            !_engineFellBack &&
+            !_exploration &&
+            !_locked &&
+            _followingPreopenForeground &&
+            _followingCacheSeconds > 0
+      : _standby != null;
+
   bool _staleAudio = false;
   bool _audioDetected = false;
   bool _stalled = false;
   String _loadingMessage = tr('正在准备播放');
   String? _error;
   String? _saveWarning;
-  String? _savedProgressKey;
-  bool _savedQuietly = false;
+  ({String key, bool quiet, Future<void> done})? _progressWrite;
+  Future<void>? _exitProgress;
+  String? _watchDramaId;
+  Episode? _watchEpisode;
+  String? _watchEpisodeKey;
+  Duration? _lastWatchPosition;
+  Duration? _lastWatchDuration;
+  Duration _watchedDuration = Duration.zero;
+  final _pendingAutoFollows = <String>{};
   PlaybackPlan? _plan;
   PlaybackPlan? _standbyPlan;
   int _standbyIndex = -1;
   bool _standbyOpen = false;
   DateTime _standbyAt = DateTime(2000);
+  ({TelevisionDecoder decoder, int cacheSeconds})? _standbyOptions;
+  Future<void>? _standbyPin;
+  Future<void> _standbyOperations = Future<void>.value();
   PlaybackPlan? _queuedPlan;
   int _queuedIndex = -1;
   String _queuedTag = '';
+  Completer<bool>? _queuedInstallation;
+  int _nextContext = 0;
+  bool? _queuedPlayIntent;
   DateTime _queuedAt = DateTime(2000);
   int _queueSequence = 0;
 
@@ -442,17 +602,20 @@ class PlaybackSession extends ChangeNotifier {
   Size? _videoSize;
   VideoFit _videoFit = VideoFit.auto;
   double _resumePosition = 0;
+  DateTime? _seekAllowDropUntil;
   double _unmutedVolume = 100;
   Tracks _tracks = const Tracks(video: [], audio: [], subtitle: []);
   Track _track = const Track();
   bool _abLoop = false;
+  bool _introSkipped = false;
+  bool _outroSkipped = false;
+  Duration? _previousCreditPosition;
   Duration? _abA;
   Duration? _abB;
   EqualizerPreset _equalizerPreset = EqualizerPreset.flat;
   List<double> _equalizerGains = const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-  final Set<String> _downloadQueued = {};
-  final Map<String, String> _downloadJobs = {};
-  Duration _lastKnownDuration = Duration.zero;
+  PlaybackCacheDecision? _playbackCache;
+  bool _leaving = false;
 
   Player get player => _player;
 
@@ -471,6 +634,7 @@ class PlaybackSession extends ChangeNotifier {
   bool get stalled => _stalled;
 
   bool get paused => !_playIntent;
+  bool get visible => _visible;
   bool get boosting => _boosting;
   bool get boostLocked => _boostLocked;
   bool get locked => _locked;
@@ -502,6 +666,9 @@ class PlaybackSession extends ChangeNotifier {
   DateTime? get sleepAt => _sleepAt;
   int get sleepMinutes => _sleepMinutes;
   bool get sleepAtEpisodeEnd => _sleepAtEpisodeEnd;
+  bool get inLoop => _abLoop && _abA != null && _abB != null;
+  bool get settlingSeek =>
+      _seekAllowDropUntil?.isAfter(DateTime.now()) ?? false;
   int get quality => _quality;
   int get effectiveQuality {
     final value = _quality;
@@ -510,20 +677,104 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   bool get local => _plan?.local == true;
-  String? get downloadJobId {
-    if (_index < 0 || _index >= detail.episodes.length) return null;
-    return _downloadJobs[_episodeKey(detail.episodes[_index])];
-  }
-
-  Duration get lastKnownDuration => _lastKnownDuration;
+  bool get canCachePlayback =>
+      store.canDownload && store.allowsSource(detail.drama.source);
   List<int> get qualities => _plan?.qualities ?? const [];
   bool get danmakuSupported => SourceSite.byId(detail.drama.source).danmaku;
   bool get danmakuEnabled => _danmakuEnabled;
   bool get backgroundPlayback => _backgroundPlayback;
   PlaybackPreferences get preferences => _preferences;
   DanmakuStyle get danmakuStyle => DanmakuStyle.of(store.playbackPreferences);
-  bool get hasPrevious => _index > 0;
-  bool get hasNext => _index + 1 < detail.episodes.length;
+  List<Episode>? _routeEpisodes;
+  List<EpisodeRoute> _routeCache = const [];
+
+  List<EpisodeRoute> get episodeRoutes {
+    final episodes = detail.episodes;
+    if (!identical(_routeEpisodes, episodes)) {
+      _routeEpisodes = episodes;
+      _routeCache = extractDetailRoutes(episodes);
+    }
+    return _routeCache;
+  }
+
+  EpisodeRoute? get activeEpisodeRoute => episodeRoutes
+      .where((route) => route.entries.any((entry) => entry.index == _index))
+      .firstOrNull;
+
+  String get activeRouteLabel {
+    final route = activeEpisodeRoute?.name;
+    if (route != null) return route;
+    final title = episode.title;
+    final split = title.indexOf(' · ');
+    return split > 0 ? title.substring(0, split) : '';
+  }
+
+  List<int> get activeEpisodeIndices =>
+      activeEpisodeRoute?.entries
+          .map((entry) => entry.index)
+          .toList(growable: false) ??
+      List<int>.generate(
+        detail.episodes.length,
+        (index) => index,
+        growable: false,
+      );
+
+  int? adjacentEpisodeIndex(int step) {
+    final route = activeEpisodeRoute;
+    if (route == null) {
+      final index = _index + step;
+      return index >= 0 && index < detail.episodes.length ? index : null;
+    }
+    final slot =
+        route.entries.indexWhere((entry) => entry.index == _index) + step;
+    return slot >= 0 && slot < route.entries.length
+        ? route.entries[slot].index
+        : null;
+  }
+
+  bool get hasPrevious => adjacentEpisodeIndex(-1) != null;
+  bool get hasNext => adjacentEpisodeIndex(1) != null;
+
+  RouteEntry? episodeOnRoute(EpisodeRoute route) {
+    final current = activeEpisodeRoute?.entries
+        .where((entry) => entry.index == _index)
+        .firstOrNull;
+    return current == null ? null : equivalentRouteEntry(current, route);
+  }
+
+  Future<bool> changeEpisodeRoute(String name) async {
+    final route = episodeRoutes
+        .where((route) => route.name == name)
+        .firstOrNull;
+    if (route == null) return false;
+    if (route.name == activeEpisodeRoute?.name) return true;
+    final target = episodeOnRoute(route);
+    if (target == null) return false;
+    await play(
+      target.index,
+      position: currentPosition,
+      playWhenReady: !_playIntent ? false : true,
+    );
+    return true;
+  }
+
+  Future<void> pickEpisode(int index) {
+    if (index < 0 || index >= detail.episodes.length || index == _index) {
+      return Future.value();
+    }
+    final route = episodeRoutes
+        .where((route) => route.entries.any((entry) => entry.index == index))
+        .firstOrNull;
+    final corresponding =
+        route == null || route.name == activeEpisodeRoute?.name
+        ? null
+        : episodeOnRoute(route);
+    return play(
+      index,
+      position: corresponding?.index == index ? currentPosition : 0,
+    );
+  }
+
   String get qualityLabel {
     final plan = _plan;
     if (plan != null && plan.local) {
@@ -535,11 +786,27 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   double get currentPosition =>
-      _openedIndex == _index && player.state.position > Duration.zero
+      _openedIndex == _index &&
+          player.state.position > Duration.zero &&
+          !_isUnexpectedPositionDrop(player.state.position)
       ? player.state.position.inMilliseconds / 1000
       : _resumePosition;
 
-  bool get _usable => !_closed && store.profileEpoch == _epoch;
+  bool _isUnexpectedPositionDrop(Duration position) {
+    if (_openedIndex != _index || _resumePosition < 15) return false;
+    final allowUntil = _seekAllowDropUntil;
+    if (allowUntil != null && DateTime.now().isBefore(allowUntil)) {
+      return false;
+    }
+    return position.inMilliseconds / 1000 < _resumePosition - 10;
+  }
+
+  Duration _effectivePosition(Duration position) =>
+      _isUnexpectedPositionDrop(position)
+      ? Duration(milliseconds: (_resumePosition * 1000).round())
+      : position;
+
+  bool get _usable => !_closed && !_leaving && store.profileEpoch == _epoch;
   bool _current(int ticket) => _usable && ticket == _generation;
 
   // 只覆盖本会话真正改过的项；autoAdvance / preload 等开关直接取用户偏好，
@@ -577,8 +844,11 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _accessChanged() {
-    if (_closed) return;
+    if (_closed || _leaving) return;
+    _syncPlaybackCache();
+    _syncPreload();
     if (store.profileEpoch != _epoch || store.locked) {
+      _cancelNextWarm();
       _preloader.clear();
       _dropStandby();
       _dropQueuedNext();
@@ -602,8 +872,7 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   void _sync() {
-    final duration = player.state.duration;
-    if (duration > Duration.zero) _lastKnownDuration = duration;
+    _syncPlaybackCache();
     _syncDanmaku();
     _syncPreload();
     _syncMedia();
@@ -670,9 +939,9 @@ class PlaybackSession extends ChangeNotifier {
       togglePlayback();
       return;
     }
+    _markPaused();
     _stop();
     _cancelResumeWatchdog();
-    _pausedSince = DateTime.now();
     _scheduleStandbyIdle();
     _notify();
   }
@@ -698,65 +967,172 @@ class PlaybackSession extends ChangeNotifier {
 
   void _syncPreload() {
     if (_closed) return;
-    if (!_foreground ||
+    final allowed =
+        _foreground &&
+        _visible &&
+        _preparesNext &&
+        _usable &&
+        _engaged &&
+        !store.locked &&
+        store.allowsSource(detail.drama.source);
+    if (allowed && _preloader.handingOff) return;
+    final nextIndex = adjacentEpisodeIndex(1);
+    if (!allowed ||
         _plan?.local == true ||
         !ready ||
         _openedIndex != _index ||
-        !_usable ||
-        !_engaged ||
-        store.locked ||
-        !hasNext) {
+        nextIndex == null ||
+        _sleepAtEpisodeEnd) {
       _preloader.clear();
-      return;
-    }
-    final state = player.state;
-    final duration = state.duration.inMilliseconds;
-    final position = state.position.inMilliseconds;
-    final ahead = state.buffer.inMilliseconds - position;
-    if (_standby != null) {
-      if (_standbyOpen &&
-          DateTime.now().difference(_standbyAt) > const Duration(minutes: 8)) {
+      if (_queuedPlan != null) _dropQueuedNext();
+      if (_standbyPlan != null ||
+          (_createStandby != null && _standby != null)) {
         _dropStandby();
       }
-      if (_standbyIndex >= 0 ||
-          duration <= 0 ||
-          duration - position > 45000 ||
-          ahead < 3000) {
-        return;
-      }
-    } else if (_queuePlayer != null) {
-      if (_sleepAtEpisodeEnd) {
-        _dropQueuedNext();
-        return;
-      }
-      if (_queuedIndex >= 0 &&
-          DateTime.now().difference(_queuedAt) > const Duration(minutes: 8)) {
-        _dropQueuedNext();
-      }
-      if (_queuedIndex >= 0 ||
-          duration <= 0 ||
-          duration - position > 45000 ||
-          ahead < 3000) {
-        return;
-      }
-    } else {
-      if (!state.playing || state.buffering || !_playIntent) {
-        _preloader.pause();
-        return;
-      }
-      if (duration <= 0 ||
-          position < 2000 ||
-          (position < duration ~/ 2 && duration - position > 45000) ||
-          ahead < 5000) {
-        return;
-      }
+      _cancelNextWarm();
+      return;
+    }
+    final options = _standbyOptions;
+    if (_createStandby != null &&
+        (!_canPreopenStandby ||
+            !_preopensNext ||
+            options != null &&
+                (options.decoder !=
+                        store.playbackPreferences.televisionDecoder ||
+                    options.cacheSeconds != _followingCacheSeconds))) {
+      if (_standby != null || _standbyPlan != null) _dropStandby();
+    }
+    final queued = _queuedPlan;
+    if (queued != null &&
+        (!_autoAdvance || !_preopensNext || _authorizationExpiring(queued))) {
+      _dropQueuedNext();
+    }
+    final state = player.state;
+    if (state.completed && !state.playing) {
+      _cancelNextWarm();
+      return;
+    }
+    if (state.buffering) {
+      if (_createStandby != null) _dropStandby();
+      _cancelNextWarm();
+      _preloader.pause();
+      return;
+    }
+    final active = state.playing && _playIntent;
+    final preopenWindow = _inNextPreopenWindow;
+    if (!active && !preopenWindow) {
+      _cancelNextWarm();
+      if (!_playIntent) _preloader.pause();
+      return;
+    }
+    if (_standbyOpen &&
+        DateTime.now().difference(_standbyAt) > const Duration(minutes: 8)) {
+      _dropStandby();
+    }
+    if (_queuedIndex >= 0 &&
+        DateTime.now().difference(_queuedAt) > const Duration(minutes: 8)) {
+      _dropQueuedNext();
+    }
+    _syncNextWarm(_queuedPlan ?? _standbyPlan ?? _preloader.prepared);
+    if (_standbyIndex >= 0 || _queuedIndex >= 0) return;
+    if (_preloader.ready) {
+      _prime();
+      return;
+    }
+    final bufferedAhead = state.buffer - state.position;
+    final fullyBuffered =
+        state.duration > Duration.zero && state.buffer >= state.duration;
+    if (!preopenWindow &&
+        (!active ||
+            state.position < const Duration(milliseconds: 500) ||
+            (!fullyBuffered && bufferedAhead < const Duration(seconds: 3)))) {
+      return;
     }
     _preloader.prepare(
       detail.drama,
-      detail.episodes[_index + 1],
+      detail.episodes[nextIndex],
       quality: _quality,
       online: _online,
+      resolveOnly: true,
+      delay: const Duration(milliseconds: 150),
     );
+  }
+
+  bool get _inNextPreopenWindow {
+    final canQueue = _queuePlayer != null && !_exploration;
+    if (!canQueue && !_canPreopenStandby) return false;
+    if (_createStandby != null && !_playIntent) return false;
+    final state = player.state;
+    final remaining = state.duration - state.position;
+    final bufferedAhead = state.buffer - state.position;
+    return state.duration > Duration.zero &&
+        !state.buffering &&
+        remaining <= const Duration(seconds: 45) &&
+        (bufferedAhead >= const Duration(seconds: 3) ||
+            bufferedAhead >= remaining - const Duration(milliseconds: 500));
+  }
+
+  void _syncNextWarm(PlaybackPlan? plan) {
+    final preferences = store.playbackPreferences;
+    final state = player.state;
+    final remaining =
+        state.duration.inMilliseconds - state.position.inMilliseconds;
+    final ahead = state.buffer.inMilliseconds - state.position.inMilliseconds;
+    final target = remaining.clamp(0, preferences.cacheSeconds * 1000);
+    if (plan == null ||
+        plan.local ||
+        plan.session.isEmpty ||
+        (_createStandby != null && !_exploration) ||
+        !state.playing ||
+        state.buffering ||
+        !_playIntent ||
+        !_preopensNext ||
+        !preferences.preloadNextEpisode ||
+        target <= 0 ||
+        ahead < target - 500) {
+      _cancelNextWarm();
+      return;
+    }
+    final attempt = (session: plan.session, seconds: preferences.cacheSeconds);
+    if (_warmAttempt == attempt || _warmCompleted == attempt) return;
+    _cancelNextWarm();
+    _warmAttempt = attempt;
+    final cancelled = _warmCancelled = Completer<void>();
+    unawaited(_warmNext(plan, attempt, cancelled));
+  }
+
+  Future<void> _warmNext(
+    PlaybackPlan plan,
+    ({String session, int seconds}) attempt,
+    Completer<void> cancelled,
+  ) async {
+    try {
+      final result = await repository.warmPlayback(
+        plan,
+        targetSeconds: attempt.seconds,
+        scope: _warmScope,
+        cancelled: cancelled.future,
+      );
+      if (!cancelled.isCompleted && result.bytes > 0) {
+        DiaryService.add(
+          '[Play] 下一集预加载 ${result.seconds.toStringAsFixed(1)} 秒，${result.bytes} 字节',
+        );
+      }
+    } catch (_) {
+    } finally {
+      if (!cancelled.isCompleted && identical(_warmCancelled, cancelled)) {
+        _warmCompleted = attempt;
+        _warmCancelled = null;
+        _warmAttempt = null;
+      }
+    }
+  }
+
+  void _cancelNextWarm() {
+    final cancelled = _warmCancelled;
+    _warmCancelled = null;
+    _warmAttempt = null;
+    cancelled?.complete();
   }
 
   /// 预解析某一集的播放地址并缓存，点击播放时可直接取用。
@@ -791,7 +1167,7 @@ class PlaybackSession extends ChangeNotifier {
       '[Play] 播放器报错：${_diagnostic(error)} '
       'error_target=${_diagnosticPlaybackTarget(target)} plan_target=$planned',
     );
-    if (_canFallbackEngine) {
+    if (_canFallbackEngine && !_defersRecovery) {
       unawaited(_fallbackEngine('player_error'));
       return;
     }
@@ -808,13 +1184,29 @@ class PlaybackSession extends ChangeNotifier {
         ? position <= Duration.zero
         : position < duration - const Duration(seconds: 2)) {
       _queueRecovery('early_completion');
-    } else if (_foreground && hasNext && !_sleepAtEpisodeEnd) {
-      unawaited(play(_index + 1));
+      return;
+    }
+    if (!_playIntent) return;
+    _recordCompletedEpisode(position);
+    if (_foreground && !_sleepAtEpisodeEnd && _exploration) {
+      _stop();
+      onEpisodeCompleted?.call();
+    } else if (_foreground && hasNext && !_sleepAtEpisodeEnd && _autoAdvance) {
+      unawaited(next());
     } else if (_foreground &&
         !_sleepAtEpisodeEnd &&
+        _autoAdvance &&
+        onEpisodeCompleted == null &&
         detail.nextSeason != null) {
       unawaited(_playNextSeason());
     } else {
+      if (_foreground &&
+          !_sleepAtEpisodeEnd &&
+          !_fromExploration &&
+          !hasNext &&
+          detail.nextSeason == null) {
+        _completedWork = detail;
+      }
       if (_sleepAtEpisodeEnd) _clearSleep();
       _stop();
       _notify();
@@ -823,6 +1215,7 @@ class PlaybackSession extends ChangeNotifier {
 
   void _stop() {
     _playIntent = false;
+    if (_createStandby != null) _dropStandby();
     endBoost();
     unawaited(player.pause());
     unawaited(saveProgress());
@@ -929,14 +1322,19 @@ class PlaybackSession extends ChangeNotifier {
     _notify();
   }
 
+  bool get _defersRecovery =>
+      !_foreground ||
+      _resumeTimer != null ||
+      (_fromExploration && ready && !local && !_playIntent);
+
   void _queueRecovery(String reason) {
     if (_closed || !_acceptErrors || _error != null) return;
     _pendingError = true;
-    if (!_foreground || (_errorTimer?.isActive ?? false)) return;
+    if (_defersRecovery || (_errorTimer?.isActive ?? false)) return;
     final ticket = _generation;
     final position = player.state.position;
     _errorTimer = Timer(const Duration(milliseconds: 900), () {
-      if (!_current(ticket) || !_foreground || !_acceptErrors) return;
+      if (!_current(ticket) || _defersRecovery || !_acceptErrors) return;
       _pendingError = false;
       final state = player.state;
       if (state.playing &&
@@ -968,9 +1366,8 @@ class PlaybackSession extends ChangeNotifier {
     final wanted = detail.episodes[_index].number;
     for (final route in routes) {
       if (_triedRoutes.contains(route.name)) continue;
-      final match = route.entries.where((e) => e.episode.number == wanted);
-      if (match.isEmpty) continue;
-      final entry = match.first;
+      final entry = episodeOnRoute(route);
+      if (entry == null) continue;
       DiaryService.add(
         '[Play] 自动换线路 $reason：$_currentRouteName → ${route.name}（第 $wanted 集）',
       );
@@ -1091,6 +1488,12 @@ class PlaybackSession extends ChangeNotifier {
       _ => null,
     };
     if (hwdec != null) {
+      if (Platform.isWindows && identical(target, _player)) {
+        CrashReporter.noteWindowsPlayback(
+          backend: 'mpv',
+          requestedDecoder: hwdec,
+        );
+      }
       await platform.setProperty('hwdec', hwdec);
       if (Platform.isIOS) {
         String configured;
@@ -1149,50 +1552,134 @@ class PlaybackSession extends ChangeNotifier {
     double position = 0,
     PlaybackRecoveryAction? recovery,
     bool playWhenReady = true,
+    PlaybackPlan? preparedPlan,
+  }) => _play(
+    index,
+    position: position,
+    recovery: recovery,
+    playWhenReady: playWhenReady,
+    preparedPlan: preparedPlan,
+  );
+
+  Future<void> _play(
+    int index, {
+    required double position,
+    PlaybackRecoveryAction? recovery,
+    required bool playWhenReady,
+    PlaybackPlan? preparedPlan,
+    void Function(PlaybackPlan)? retainPreviousPlan,
   }) async {
-    if (!_usable || index < 0 || index >= detail.episodes.length) return;
+    if (!_usable ||
+        index < 0 ||
+        index >= detail.episodes.length ||
+        !store.allowsSource(detail.drama.source)) {
+      if (preparedPlan != null) await _release(preparedPlan.session);
+      return;
+    }
+    _completedWork = null;
+    final changingEpisode = index != _index;
     endBoost();
     _staleAudio = false;
     _cancelResumeWatchdog();
-    if (index != _index) _online = false;
-    if (recovery == null &&
+    _pausedSince = null;
+    _pausedPosition = null;
+    if (index != _index) {
+      _discardPlaybackCache();
+      _online = false;
+    }
+    if (preparedPlan == null &&
+        recovery == null &&
         position == 0 &&
+        _foreground &&
+        !store.locked &&
+        _canPreopenStandby &&
         _standbyOpen &&
         _standbyIndex == index &&
+        !_authorizationExpiring(_standbyPlan!) &&
         !_online) {
+      _forceNext = false;
       return _swap(index, playWhenReady);
     }
-    if (recovery == null &&
+    final queue = _queuePlayer;
+    if (preparedPlan == null &&
+        recovery == null &&
         position == 0 &&
-        _queuedPlan != null &&
+        queue != null &&
         _queuedIndex == index &&
+        !_authorizationExpiring(_queuedPlan!) &&
         !_online) {
-      final queue = _queuePlayer;
-      if (queue != null) {
-        final advanced = await queue
-            .advanceNextItem(play: _foreground && playWhenReady)
-            .catchError((Object _) => false);
-        if (advanced) {
-          _commitQueuedTransition(
-            index: index,
-            playWhenReady: playWhenReady,
-            auto: false,
-          );
-          return;
-        }
+      final ticket = _generation;
+      final context = _nextContext;
+      final tag = _queuedTag;
+      final installed = await _queuedInstallation?.future.timeout(
+        const Duration(milliseconds: 250),
+        onTimeout: () => false,
+      );
+      if (installed == true) {
+        await _serialize(() async {
+          if (!_current(ticket) ||
+              _nextContext != context ||
+              _queuedTag != tag ||
+              _authorizationExpiring(_queuedPlan!)) {
+            return;
+          }
+          unawaited(saveProgress());
+          _queuedPlayIntent = playWhenReady;
+          final advanced = await queue
+              .advanceNextItem(play: _foreground && playWhenReady)
+              .catchError((Object _) => false);
+          if (!_current(ticket) || _queuedTag != tag) return;
+          if (advanced) {
+            _commitQueuedTransition(
+              index: index,
+              playWhenReady: playWhenReady,
+              auto: false,
+            );
+          } else {
+            _queuedPlayIntent = null;
+          }
+        });
       }
+      if (!_current(ticket) || _nextContext != context) return;
     }
+    _forceNext = false;
     _dropStandby();
     _dropQueuedNext();
-    final warmed = recovery == null
-        ? _preloader.take(
-            detail.drama,
-            detail.episodes[index],
-            quality: _quality,
-            online: _online,
-          )
-        : null;
-    _preloader.clear();
+    final targetEpisode = detail.episodes[index];
+    Future<PlaybackPlan?>? handoff;
+    if (preparedPlan == null &&
+        recovery == null &&
+        _foreground &&
+        _visible &&
+        index == adjacentEpisodeIndex(1)) {
+      handoff = _preloader.claimInFlight(
+        detail.drama,
+        targetEpisode,
+        quality: _quality,
+        online: _online,
+      );
+    }
+    var warmed = preparedPlan;
+    if (handoff != null) {
+      final ticket = _generation;
+      final context = _nextContext;
+      warmed = await handoff;
+      if (!_current(ticket) || _nextContext != context) {
+        if (warmed != null) await _release(warmed.session);
+        return;
+      }
+    } else {
+      if (preparedPlan == null && recovery == null && !_preloader.handingOff) {
+        warmed = _preloader.take(
+          detail.drama,
+          targetEpisode,
+          quality: _quality,
+          online: _online,
+        );
+      } else {
+        _preloader.clear();
+      }
+    }
     final ticket = ++_generation;
     _seekSequence++;
     _seekWatchdog?.cancel();
@@ -1202,16 +1689,23 @@ class PlaybackSession extends ChangeNotifier {
     _errorTimer?.cancel();
     _health.reset();
     if (recovery == null) {
+      _resetCreditSkip();
       _recovery.reset();
       // 新一轮播放（切集/手动播放）重置换线路的尝试记录
       _triedRoutes.clear();
       _currentRouteName = '';
       _playIntent = playWhenReady;
     }
+    if (!_playIntent) _pausedSince = DateTime.now();
     _resumePosition = position;
+    _seekAllowDropUntil = null;
     _openedAt = position;
     _index = index;
-    _lastKnownDuration = Duration.zero;
+    _audioDetected = false;
+    if (onEpisodeCompleted != null) {
+      _videoSize = null;
+      _naturalRatio = null;
+    }
     _loading = true;
     _error = null;
     _localFailure = false;
@@ -1234,17 +1728,38 @@ class PlaybackSession extends ChangeNotifier {
         await player.stop();
         final previous = _plan;
         _plan = null;
-        if (recovery == PlaybackRecoveryAction.alternative) {
+        if (previous == null || _closed) return;
+        if (recovery == PlaybackRecoveryAction.alternative &&
+            !changingEpisode) {
           retained = previous;
-        } else if (previous != null) {
+        } else if (retainPreviousPlan != null &&
+            _current(ticket) &&
+            !_authorizationExpiring(previous)) {
+          try {
+            retainPreviousPlan(previous);
+          } catch (_) {
+            await _release(previous.session);
+          }
+        } else {
           await _release(previous.session);
         }
       });
       if (!_current(ticket)) return;
-      prepared = retained != null
+      final candidate = warmed;
+      if (candidate != null) {
+        try {
+          await repository.pinPlayback(candidate);
+          if (!_current(ticket)) return;
+          prepared = await _loader.use(candidate);
+          if (prepared != null) warmed = null;
+        } catch (_) {
+          warmed = null;
+          await _release(candidate.session);
+          if (!_current(ticket)) return;
+        }
+      }
+      prepared ??= retained != null
           ? await _loader.fallback(retained!)
-          : warmed != null
-          ? await _loader.use(warmed)
           : await _loader.load(
               detail.drama,
               detail.episodes[index],
@@ -1262,8 +1777,22 @@ class PlaybackSession extends ChangeNotifier {
         await _configure(player, plan);
         await _limitCache(player, !_engaged);
         await _selectAudio(player, true);
+        if (!_current(ticket)) {
+          await _release(plan.session);
+          return;
+        }
         _plan = plan;
         installed = true;
+        if (_engaged && _playIntent) {
+          final cache = _startPlaybackCache(plan);
+          if (cache != null) {
+            await cache._started.timeout(
+              const Duration(milliseconds: 500),
+              onTimeout: () => false,
+            );
+            if (!_current(ticket)) return;
+          }
+        }
         _acceptErrors = true;
         await player.open(
           Media(
@@ -1278,6 +1807,7 @@ class PlaybackSession extends ChangeNotifier {
         );
         if (!_current(ticket)) return;
         _openedIndex = index;
+        _sampleWatchPosition(player.state.position, count: false);
         _health.reset();
         await _setRate(_rate);
         await _applyEqualizer();
@@ -1286,7 +1816,7 @@ class PlaybackSession extends ChangeNotifier {
         _notify();
         danmaku.setPlan(plan);
         _syncDanmaku();
-        unawaited(_maybeEnqueueDownload());
+        _syncPlaybackCache();
         unawaited(syncMuteState());
       });
     } catch (error) {
@@ -1319,7 +1849,7 @@ class PlaybackSession extends ChangeNotifier {
         await _release(prepared.session);
       }
     } finally {
-      if (warmed != null && !installed) await _release(warmed.session);
+      if (warmed != null) await _release(warmed.session);
       if (retained != null) await _release(retained!.session);
     }
   }
@@ -1341,9 +1871,10 @@ class PlaybackSession extends ChangeNotifier {
     _recovery.reset();
     _playIntent = playWhenReady;
     _resumePosition = 0;
+    _seekAllowDropUntil = null;
     _openedAt = 0;
     _index = index;
-    _lastKnownDuration = Duration.zero;
+    _audioDetected = false;
     _error = null;
     _localFailure = false;
     _loginRequired = false;
@@ -1351,21 +1882,28 @@ class PlaybackSession extends ChangeNotifier {
     _standbyPlan = null;
     _standbyIndex = -1;
     _standbyOpen = false;
+    _standbyOptions = null;
+    _standbyPin = null;
     _player = next;
     _standby = previous;
+    _resetCreditSkip();
     _plan = plan;
     _bind();
     _openedIndex = index;
+    _sampleWatchPosition(player.state.position, count: false);
     _acceptErrors = true;
-    final stopping = previous.stop().catchError((Object _) {});
-    if (previousPlan != null) unawaited(_release(previousPlan.session));
+    final stopping = _serializeStandby(() async {
+      await previous.stop().catchError((Object _) {});
+      if (previousPlan != null) unawaited(_release(previousPlan.session));
+    });
     danmaku.setPlan(plan);
     _notify();
     _syncDanmaku();
-    unawaited(_maybeEnqueueDownload());
+    _syncPlaybackCache();
     unawaited(syncMuteState());
     try {
-      await _limitCache(next, false);
+      await _limitCache(next, false, following: _createStandby != null);
+      if (!_current(ticket)) return;
       await next.setVolume(volume);
       await _setRate(_rate);
       await _applyEqualizer(target: next);
@@ -1377,53 +1915,88 @@ class PlaybackSession extends ChangeNotifier {
     }
   }
 
-  String _episodeKey(Episode episode) => episode.id.isNotEmpty
-      ? '${detail.drama.id}:${episode.id}'
-      : '${detail.drama.id}:${episode.number}';
+  Future<void> setDownloadWhilePlaying(bool enabled) async {
+    await _savePreferences(
+      _preferences.copyWith(downloadWhilePlaying: enabled),
+    );
+    _syncPlaybackCache();
+    _notify();
+  }
 
-  Future<void> _maybeEnqueueDownload() async {
-    if (_closed) return;
-    if (!store.playbackPreferences.downloadWhilePlaying) return;
-    if (local) return;
-    if (_index < 0 || _index >= detail.episodes.length) return;
-    final episode = detail.episodes[_index];
-    final key = _episodeKey(episode);
-    if (!_downloadQueued.add(key)) return;
-    try {
-      final added = await repository.enqueueDownloads(detail, [
-        episode,
-      ], quality: effectiveQuality);
-      if (added <= 0 || _closed) return;
-      final jobs = await repository.downloads();
-      DownloadJob? match;
-      for (final job in jobs) {
-        if (job.drama.id != detail.drama.id) continue;
-        if (episode.id.isNotEmpty) {
-          if (job.episode.id != episode.id) continue;
-        } else if (job.episode.number != episode.number) {
-          continue;
-        }
-        if (match == null || job.created > match.created) match = job;
-      }
-      if (match != null && match.id.isNotEmpty) {
-        _downloadJobs[key] = match.id;
-      }
-    } catch (_) {}
+  void _syncPlaybackCache() {
+    if (!_usable ||
+        !canCachePlayback ||
+        !store.playbackPreferences.downloadWhilePlaying) {
+      _discardPlaybackCache();
+      return;
+    }
+    final plan = _plan;
+    if (_engaged &&
+        ready &&
+        _openedIndex == _index &&
+        (_playIntent || player.state.playing) &&
+        plan != null) {
+      _startPlaybackCache(plan);
+    }
+  }
+
+  PlaybackCacheDecision? _startPlaybackCache(PlaybackPlan plan) {
+    if (_playbackCache != null ||
+        !_usable ||
+        !canCachePlayback ||
+        !store.playbackPreferences.downloadWhilePlaying ||
+        plan.local) {
+      return null;
+    }
+    return _playbackCache = PlaybackCacheDecision._(
+      repository,
+      store,
+      detail.drama,
+      episode,
+      plan,
+    );
+  }
+
+  void _discardPlaybackCache() {
+    final cache = _playbackCache;
+    _playbackCache = null;
+    if (cache != null) unawaited(cache.discard().catchError((Object _) {}));
+  }
+
+  PlaybackCacheDecision? leave() {
+    if (_closed || _leaving) return null;
+    _leaving = true;
+    _acceptErrors = false;
+    _preloader.clear();
+    _dropStandby();
+    _dropQueuedNext();
+    final cache = _playbackCache;
+    _playbackCache = null;
+    return cache;
   }
 
   void _prime() {
-    final next = _index + 1;
-    if (_closed || !_preloader.ready || next >= detail.episodes.length) {
+    final next = adjacentEpisodeIndex(1);
+    if (!_usable ||
+        !_foreground ||
+        !_visible ||
+        store.locked ||
+        !store.allowsSource(detail.drama.source) ||
+        !_preparesNext ||
+        !_preopensNext ||
+        _sleepAtEpisodeEnd ||
+        !ready ||
+        _openedIndex != _index ||
+        player.state.completed ||
+        !_inNextPreopenWindow ||
+        _preloader.handingOff ||
+        !_preloader.ready ||
+        next == null) {
       return;
     }
     final queue = _queuePlayer;
     if (queue != null) {
-      if (_queuedIndex >= 0 ||
-          _sleepAtEpisodeEnd ||
-          !ready ||
-          _openedIndex != _index) {
-        return;
-      }
+      if (!_autoAdvance || _queuedIndex >= 0) return;
       final plan = _preloader.take(
         detail.drama,
         detail.episodes[next],
@@ -1436,43 +2009,59 @@ class PlaybackSession extends ChangeNotifier {
       _queuedPlan = plan;
       _queuedTag = tag;
       _queuedAt = DateTime.now();
-      unawaited(
-        queue
-            .setNextItem(
-              _mediaUrl(player, plan),
-              headers: plan.headers,
-              tag: tag,
-            )
-            .catchError((Object _) {
-              if (_queuedTag == tag) _dropQueuedNext();
-            }),
-      );
+      final installation = _queuedInstallation = Completer<bool>();
+      unawaited(_queueNext(queue, plan, tag, installation));
       return;
     }
-    final standby = _standby;
-    if (standby == null || _standbyIndex >= 0) {
-      return;
-    }
-    _standbyIndex = next;
+    if (!_canPreopenStandby || _standbyIndex >= 0) return;
     final plan = _preloader.take(
       detail.drama,
       detail.episodes[next],
       quality: _quality,
       online: _online,
     );
-    if (plan == null) {
-      _standbyIndex = -1;
-      return;
-    }
+    if (plan == null) return;
+    _standbyIndex = next;
     _standbyPlan = plan;
-    unawaited(_open(standby, plan));
+    if (_createStandby != null) {
+      _standbyOptions = (
+        decoder: store.playbackPreferences.televisionDecoder,
+        cacheSeconds: _followingCacheSeconds,
+      );
+    }
+    unawaited(_openStandby(plan));
+  }
+
+  Future<void> _queueNext(
+    SeamlessQueuePlayer queue,
+    PlaybackPlan plan,
+    String tag,
+    Completer<bool> installation,
+  ) async {
+    try {
+      await repository.pinPlayback(plan);
+      if (_closed || _queuedTag != tag) return;
+      await queue.setNextItem(
+        _mediaUrl(player, plan),
+        headers: plan.headers,
+        tag: tag,
+      );
+    } catch (_) {
+      if (!_closed && _queuedTag == tag) _dropQueuedNext();
+    } finally {
+      if (!installation.isCompleted) {
+        installation.complete(!_closed && _queuedTag == tag);
+      }
+    }
   }
 
   void _handleQueueTransition(({String tag, bool auto}) event) {
     if (_closed || _queuedPlan == null || event.tag != _queuedTag) return;
     _commitQueuedTransition(
       index: _queuedIndex,
-      playWhenReady: _playIntent,
+      playWhenReady: event.auto
+          ? _playIntent
+          : _queuedPlayIntent ?? _playIntent,
       auto: event.auto,
     );
   }
@@ -1485,12 +2074,25 @@ class PlaybackSession extends ChangeNotifier {
     final plan = _queuedPlan;
     if (plan == null || _closed) return;
     final previousPlan = _plan;
+    if (index != _index) _discardPlaybackCache();
     if (auto) {
+      final duration = player.state.duration > Duration.zero
+          ? player.state.duration
+          : _lastWatchDuration;
+      if (duration != null) _recordCompletedEpisode(duration);
       unawaited(saveProgress());
     }
+    _forceNext = false;
+    _cancelNextWarm();
     _queuedPlan = null;
     _queuedIndex = -1;
     _queuedTag = '';
+    final installation = _queuedInstallation;
+    _queuedInstallation = null;
+    if (installation != null && !installation.isCompleted) {
+      installation.complete(false);
+    }
+    _queuedPlayIntent = null;
     _preloader.clear();
     ++_generation;
     _seekSequence++;
@@ -1499,11 +2101,27 @@ class PlaybackSession extends ChangeNotifier {
     _errorTimer?.cancel();
     _health.reset();
     _recovery.reset();
+    _triedRoutes.clear();
+    _currentRouteName = '';
+    _staleAudio = false;
+    _cancelResumeWatchdog();
+    _pausedSince = playWhenReady ? null : DateTime.now();
+    _pausedPosition = null;
     _playIntent = playWhenReady;
     _resumePosition = 0;
+    _seekAllowDropUntil = null;
     _openedAt = 0;
     _index = index;
     _openedIndex = index;
+    _lastWatchDuration = null;
+    if (_fromExploration) {
+      DiaryService.add(
+        '[Play] queued episode transition auto=$auto index=$index',
+      );
+    }
+    _sampleWatchPosition(Duration.zero, count: false);
+    _resetCreditSkip();
+    _audioDetected = false;
     _error = null;
     _localFailure = false;
     _loginRequired = false;
@@ -1514,58 +2132,124 @@ class PlaybackSession extends ChangeNotifier {
     danmaku.setPlan(plan);
     _notify();
     _syncDanmaku();
+    _syncPlaybackCache();
   }
 
   void _dropQueuedNext() {
+    _cancelNextWarm();
     final plan = _queuedPlan;
     final hadQueued =
         _queuedIndex >= 0 || plan != null || _queuedTag.isNotEmpty;
     _queuedPlan = null;
     _queuedIndex = -1;
     _queuedTag = '';
+    final installation = _queuedInstallation;
+    _queuedInstallation = null;
+    if (installation != null && !installation.isCompleted) {
+      installation.complete(false);
+    }
+    _queuedPlayIntent = null;
     if (hadQueued) {
       unawaited(_queuePlayer?.clearNextItem().catchError((Object _) {}));
     }
     if (plan != null) unawaited(_release(plan.session));
   }
 
-  Future<void> _open(Player standby, PlaybackPlan plan) async {
+  Future<void> _serializeStandby(Future<void> Function() operation) {
+    final next = _standbyOperations
+        .catchError((Object _) {})
+        .then((_) => operation());
+    _standbyOperations = next;
+    return next;
+  }
+
+  Future<void> _openStandby(PlaybackPlan plan) async {
+    bool current() => identical(_standbyPlan, plan) && _canPreopenStandby;
     try {
-      await _configure(standby, plan);
-      await _limitCache(standby, true);
-      await _selectAudio(standby, false);
-      await standby.open(
-        Media(plan.url, httpHeaders: plan.headers),
-        play: false,
+      final pin = _standbyPin = Future<void>.sync(
+        () => repository.pinPlayback(plan),
       );
+      await pin;
+      if (!current()) return;
+      await _serializeStandby(() async {
+        if (!current()) return;
+        final standby = _standby ??= _createStandby!();
+        await _configure(standby, plan);
+        if (!current()) return;
+        await _limitCache(standby, true, following: _createStandby != null);
+        if (!current()) return;
+        await _selectAudio(standby, false);
+        if (!current()) return;
+        await standby.open(
+          Media(_mediaUrl(standby, plan), httpHeaders: plan.headers),
+          play: false,
+        );
+        if (!current()) return;
+        _standbyOpen = true;
+        _standbyAt = DateTime.now();
+        _notify();
+      });
     } catch (_) {
       if (identical(_standbyPlan, plan)) _dropStandby();
-      return;
     }
-    if (_closed || !identical(_standbyPlan, plan)) return;
-    _standbyOpen = true;
-    _standbyAt = DateTime.now();
-    _notify();
   }
 
   void _dropStandby() {
+    _cancelNextWarm();
     _cancelStandbyIdle();
     final plan = _standbyPlan;
-    final opened = _standbyOpen || plan != null;
+    final pin = _standbyPin;
+    final standby = _standby;
+    final dispose = _createStandby != null;
     _standbyPlan = null;
+    _standbyPin = null;
     _standbyIndex = -1;
     _standbyOpen = false;
-    if (opened) unawaited(_standby?.stop().catchError((Object _) {}));
-    if (plan != null) unawaited(_release(plan.session));
+    _standbyOptions = null;
+    if (dispose) _standby = null;
+    final retiring = standby != null && (dispose || plan != null)
+        ? _serializeStandby(() async {
+            if (dispose) {
+              await _destroyPlayer(standby);
+            } else {
+              await standby.stop().catchError((Object _) {});
+            }
+          })
+        : Future<void>.value();
+    if (plan != null) {
+      unawaited(
+        Future.wait([
+          retiring,
+          if (pin != null) pin.catchError((Object _) {}),
+        ]).then((_) => _release(plan.session)),
+      );
+    }
   }
 
-  Future<void> _limitCache(Player target, bool limited) async {
+  Future<void> _destroyPlayer(Player target) async {
+    try {
+      await (_disposePlayer?.call(target) ?? target.dispose());
+    } catch (_) {}
+  }
+
+  Future<void> _limitCache(
+    Player target,
+    bool limited, {
+    bool following = false,
+  }) async {
     final platform = target.platform;
     if (platform is! NativePlayer) return;
+    final megabytes = limited ? (following ? 16 : 128) : 1024;
     await platform.setProperty(
       'demuxer-max-bytes',
-      '${(limited ? 128 : 1024) * 1024 * 1024}',
+      '${megabytes * 1024 * 1024}',
     );
+    if (following) {
+      final seconds = limited
+          ? _followingCacheSeconds
+          : store.playbackPreferences.cacheSeconds;
+      await platform.setProperty('cache-secs', '$seconds');
+    }
   }
 
   Future<int?> networkSpeed() async {
@@ -1677,6 +2361,78 @@ class PlaybackSession extends ChangeNotifier {
     return saved;
   }
 
+  ({Duration? intro, Duration? outro}) get creditPoints =>
+      store.creditsFor(detail.drama.id);
+  bool get autoSkipCredits => store.autoSkipCredits;
+  bool get canMarkCreditPoint =>
+      ready &&
+      player.state.position >= const Duration(seconds: 2) &&
+      player.state.duration - player.state.position >=
+          const Duration(seconds: 2);
+
+  Future<void> setAutoSkipCredits(bool enabled) async {
+    await store.setAutoSkipCredits(enabled);
+    _notify();
+  }
+
+  Future<void> markCreditPoint({
+    required bool intro,
+    bool clear = false,
+  }) async {
+    if (!clear && !canMarkCreditPoint) return;
+    final position = player.state.position;
+    final point = intro ? position : player.state.duration - position;
+    await store.setCreditPoint(
+      detail.drama.id,
+      intro: intro,
+      point: clear ? null : point,
+    );
+    _notify();
+  }
+
+  void _resetCreditSkip() {
+    _introSkipped = false;
+    _outroSkipped = false;
+    _previousCreditPosition = null;
+  }
+
+  void _maybeSkipCredits(Duration position) {
+    final previous = _previousCreditPosition;
+    _previousCreditPosition = position;
+    if (!ready ||
+        !_foreground ||
+        !_playIntent ||
+        !_engaged ||
+        audio ||
+        _abLoop && _abA != null && _abB != null ||
+        !autoSkipCredits) {
+      return;
+    }
+    final duration = player.state.duration;
+    final points = creditPoints;
+    final intro = points.intro ?? Duration.zero;
+    final outro = points.outro ?? Duration.zero;
+    if (duration < intro + outro + const Duration(seconds: 5)) return;
+    if (!_introSkipped &&
+        _openedAt <= 2 &&
+        position <= const Duration(seconds: 2) &&
+        position < intro) {
+      _introSkipped = true;
+      unawaited(seekTo(intro));
+      return;
+    }
+    final outroStart = duration - outro;
+    if (!_outroSkipped &&
+        outro > Duration.zero &&
+        previous != null &&
+        previous < outroStart &&
+        position >= outroStart &&
+        position - previous <= const Duration(seconds: 3)) {
+      _outroSkipped = true;
+      unawaited(seekTo(duration - const Duration(milliseconds: 250)));
+    }
+  }
+
   void setAbA() {
     if (!ready) return;
     _abA = player.state.position;
@@ -1755,6 +2511,7 @@ class PlaybackSession extends ChangeNotifier {
     if (_closed || _engineFellBack || create == null || _queuePlayer == null) {
       return;
     }
+    final ticket = ++_generation;
     _engineFellBack = true;
     _acceptErrors = false;
     _pendingError = false;
@@ -1769,39 +2526,115 @@ class PlaybackSession extends ChangeNotifier {
     _player = next;
     _bind();
     _notify();
+    var failed = false;
     try {
       await next.setVolume(_unmutedVolume);
+      if (!_current(ticket)) return;
       if (plan != null) {
         await _configure(next, plan);
+        if (!_current(ticket)) return;
         await _limitCache(next, !_engaged);
-        if (!_closed && _playIntent) {
-          await next.open(
-            Media(
-              _mediaUrl(next, plan),
-              httpHeaders: plan.headers,
-              start: position > 0
-                  ? Duration(milliseconds: (position * 1000).round())
-                  : null,
-            ),
-            play: _foreground,
-          );
-          _openedIndex = _index;
-          _health.reset();
-          await _setRate(_rate);
-          danmaku.setPlan(plan);
-          _syncDanmaku();
-        }
+        if (!_current(ticket)) return;
+        await next.open(
+          Media(
+            _mediaUrl(next, plan),
+            httpHeaders: plan.headers,
+            start: position > 0
+                ? Duration(milliseconds: (position * 1000).round())
+                : null,
+          ),
+          play: _foreground && _playIntent,
+        );
+        if (!_current(ticket)) return;
+        _openedIndex = _index;
+        _health.reset();
+        await _setRate(_rate);
+        if (!_current(ticket)) return;
+        _loading = false;
+        danmaku.setPlan(plan);
+        _syncDanmaku();
       }
     } catch (_) {
-      if (!_closed) {
+      failed = true;
+      if (_current(ticket)) {
         _acceptErrors = true;
         _queueRecovery('engine_fallback');
       }
     } finally {
-      unawaited(previous.dispose().catchError((Object _) {}));
+      unawaited(_destroyPlayer(previous));
     }
-    if (_closed) return;
+    if (failed || !_current(ticket)) return;
     _acceptErrors = true;
+    _notify();
+  }
+
+  Future<void> playWork(
+    DramaDetail work,
+    int index, {
+    double position = 0,
+    PlaybackPlan? plan,
+    bool playWhenReady = true,
+    void Function(PlaybackPlan)? retainPreviousPlan,
+  }) async {
+    if (!_usable ||
+        index < 0 ||
+        index >= work.episodes.length ||
+        !store.allowsSource(work.drama.source)) {
+      if (plan != null) await _release(plan.session);
+      return;
+    }
+    final ticket = ++_generation;
+    await saveProgress();
+    if (!_current(ticket)) {
+      if (plan != null) await _release(plan.session);
+      return;
+    }
+    final previous = _plan;
+    final canRetain =
+        ready &&
+        !_pendingError &&
+        _openedIndex == _index &&
+        previous != null &&
+        previous.url.isNotEmpty &&
+        previous.session.isNotEmpty &&
+        !_authorizationExpiring(previous);
+    _openedIndex = -1;
+    _dropStandby();
+    _dropQueuedNext();
+    _preloader.clear();
+    _discardPlaybackCache();
+    detail = work;
+    _online = false;
+    await _play(
+      index,
+      position: position,
+      playWhenReady: playWhenReady,
+      preparedPlan: plan,
+      retainPreviousPlan: canRetain ? retainPreviousPlan : null,
+    );
+  }
+
+  void setFollowingPreopenForeground(bool foreground) {
+    if (_closed ||
+        _createStandby == null ||
+        _followingPreopenForeground == foreground) {
+      return;
+    }
+    _followingPreopenForeground = foreground;
+    _syncPreload();
+  }
+
+  void setExploration(bool value, {bool forceNext = false}) {
+    if (_closed) return;
+    _exploration = value;
+    _forceNext = forceNext;
+    if (value) {
+      _nextContext++;
+      _dropStandby();
+      _dropQueuedNext();
+      if (_preloader.handingOff) _preloader.pause();
+    }
+    _syncPreload();
     _notify();
   }
 
@@ -1815,9 +2648,10 @@ class PlaybackSession extends ChangeNotifier {
       unawaited(play(index, position: position));
       return;
     }
+    _completedWork = null;
     _playIntent = true;
     if (!wasEngaged) unawaited(_limitCache(player, false));
-    if (ready) unawaited(player.play());
+    if (ready) _resumePlayback(restartCompleted: false);
     _notify();
   }
 
@@ -1832,78 +2666,115 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   Future<bool> next() async {
-    if (!hasNext) return false;
-    await play(_index + 1);
+    final index = adjacentEpisodeIndex(1);
+    if (index == null) return false;
+    await play(index);
     return true;
   }
 
   Future<bool> previous() async {
-    if (!hasPrevious) return false;
-    await play(_index - 1);
+    final index = adjacentEpisodeIndex(-1);
+    if (index == null) return false;
+    await play(index);
     return true;
   }
 
   void togglePlayback() {
     if (!_usable || !ready) return;
     endBoost();
-    _playIntent = !player.state.playing;
     _health.reset();
     if (_playIntent) {
-      _cancelStandbyIdle();
-      final paused = _takePausedSeconds();
-      if (paused >= 5) DiaryService.add('[Play] 恢复播放，已暂停 $paused 秒');
-      if (!local && paused >= 5) _armResumeWatchdog();
-      _holdNetworkSpeed();
-    } else {
+      _markPaused();
+      _stop();
       _cancelResumeWatchdog();
-      _pausedSince = DateTime.now();
       _scheduleStandbyIdle();
-    }
-    if (_playIntent && player.state.completed) {
-      unawaited(play(_index));
-      return;
-    }
-    if (_playIntent && _staleAudio) {
-      _staleAudio = false;
-      final position = player.state.position;
-      if (player.state.duration > Duration.zero && position > Duration.zero) {
-        unawaited(
-          player
-              .seek(position)
-              .then(
-                (_) => player.state.playing
-                    ? Future<void>.value()
-                    : player.playOrPause(),
-              )
-              .catchError((Object _) {}),
-        );
-      } else {
-        unawaited(player.playOrPause());
-      }
     } else {
-      unawaited(player.playOrPause());
+      _completedWork = null;
+      _playIntent = true;
+      _resumePlayback();
     }
-    if (!_playIntent) unawaited(saveProgress());
     _syncDanmaku();
     _notify();
   }
 
-  int _takePausedSeconds() {
-    final since = _pausedSince;
-    _pausedSince = null;
-    if (since == null) return 0;
-    return DateTime.now().difference(since).inSeconds;
+  void _markPaused() {
+    _pausedSince ??= DateTime.now();
+    if (_openedIndex == _index) {
+      _pausedPosition ??= Duration(
+        milliseconds: (currentPosition * 1000).round(),
+      );
+    }
   }
 
-  void _armResumeWatchdog() {
+  void _resumePlayback({bool restartCompleted = true}) {
+    if (!_foreground) return;
+    _cancelStandbyIdle();
+    final since = _pausedSince;
+    _pausedSince = null;
+    final paused = since == null
+        ? 0
+        : DateTime.now().difference(since).inSeconds;
+    final target = player;
+    final ticket = _generation;
+    final state = target.state;
+    final position = _pausedPosition ?? _effectivePosition(state.position);
+    _pausedPosition = null;
+    final plan = _plan;
+    final reachedEnd =
+        state.duration > Duration.zero &&
+        position >= state.duration - const Duration(seconds: 2);
+    if (state.completed && reachedEnd && !_pendingError && restartCompleted) {
+      unawaited(play(_index));
+      return;
+    }
+    if (plan != null &&
+        !plan.local &&
+        (_authorizationExpiring(plan) || (state.completed && !reachedEnd))) {
+      unawaited(_refreshAt(position));
+      return;
+    }
+    if (paused >= 5) DiaryService.add('[Play] 恢复播放，已暂停 $paused 秒');
+    if (!local && (paused >= 5 || _pendingError)) {
+      _armResumeWatchdog(position);
+    }
+    _holdNetworkSpeed();
+    final flushAudio = _staleAudio;
+    _staleAudio = false;
+    unawaited(() async {
+      try {
+        if (flushAudio &&
+            state.duration > Duration.zero &&
+            position > Duration.zero) {
+          await target.seek(position);
+        }
+        if (_current(ticket) &&
+            _foreground &&
+            _playIntent &&
+            identical(player, target)) {
+          await target.play();
+        }
+      } catch (_) {
+        if (_current(ticket) && _playIntent && identical(player, target)) {
+          _queueRecovery('resume_error');
+        }
+      }
+    }());
+  }
+
+  void _armResumeWatchdog(Duration position) {
     _cancelResumeWatchdog();
-    final position = player.state.position;
+    final ticket = _generation;
     _resumeTimer = Timer(const Duration(seconds: 5), () {
       _resumeTimer = null;
-      if (_closed || !_playIntent) return;
-      if (player.state.position > position) return;
-      DiaryService.add('[Play] 恢复后 5 秒没有进展，重新加载当前集');
-      unawaited(_reviveCurrent());
+      if (!_current(ticket) || !_foreground || !_playIntent) return;
+      final current = player.state.position;
+      if (current > position + const Duration(milliseconds: 300) &&
+          !_isUnexpectedPositionDrop(current)) {
+        _pendingError = false;
+        return;
+      }
+      DiaryService.add('[Play] 恢复后 5 秒没有进展，重新获取当前集播放地址');
+      unawaited(_refreshAt(position));
     });
   }
 
@@ -1912,16 +2783,31 @@ class PlaybackSession extends ChangeNotifier {
     _resumeTimer = null;
   }
 
-  Future<void> _reviveCurrent() =>
-      _reopen(Duration(milliseconds: (_resumePosition * 1000).round()));
+  bool _authorizationExpiring(PlaybackPlan plan) =>
+      plan.expiresAt > 0 &&
+      plan.expiresAt <=
+          DateTime.now().add(const Duration(seconds: 5)).millisecondsSinceEpoch;
+
+  Future<void> _refreshAt(Duration target) => play(
+    _index,
+    position: target.inMilliseconds / 1000,
+    recovery: PlaybackRecoveryAction.refresh,
+  );
 
   Future<void> _reopen(Duration target) async {
     final position = target.inMilliseconds / 1000;
+    _resumePosition = position;
+    _seekAllowDropUntil = null;
     final plan = _plan;
-    if (plan == null || plan.local || plan.url.isEmpty) {
-      if (!local) await play(_index, position: position);
+    if (plan == null ||
+        plan.local ||
+        plan.url.isEmpty ||
+        _authorizationExpiring(plan)) {
+      if (!local) await _refreshAt(target);
       return;
     }
+    final ticket = _generation;
+    _dropQueuedNext();
     try {
       _health.reset();
       _staleAudio = false;
@@ -1936,11 +2822,9 @@ class PlaybackSession extends ChangeNotifier {
         ),
         play: _foreground && _playIntent,
       );
-      _dropQueuedNext();
-      _openedIndex = _index;
+      if (_current(ticket)) _openedIndex = _index;
     } catch (_) {
-      if (_closed) return;
-      await play(_index, position: position);
+      if (_current(ticket)) await _refreshAt(target);
     }
   }
 
@@ -1961,18 +2845,29 @@ class PlaybackSession extends ChangeNotifier {
 
   Future<bool> seekTo(Duration target) async {
     if (!_usable || !ready) return false;
+    _sampleWatchPosition(player.state.position, count: false);
+    _lastWatchPosition = null;
     _cancelResumeWatchdog();
     final ticket = ++_seekSequence;
     final generation = _generation;
+    final previousResume = _resumePosition;
+    _resumePosition = target.inMilliseconds / 1000;
+    _seekAllowDropUntil = DateTime.now().add(const Duration(seconds: 3));
     danmaku.beginSeek();
     var succeeded = false;
     try {
       await player.seek(target);
       succeeded = true;
     } catch (error) {
+      if (!_closed && ticket == _seekSequence && generation == _generation) {
+        _resumePosition = previousResume;
+        _seekAllowDropUntil = null;
+      }
       DiaryService.add('[Play] 跳转失败 目标=${target.inSeconds}s：$error');
     } finally {
       if (!_closed && ticket == _seekSequence && generation == _generation) {
+        if (succeeded && !_playIntent) _pausedPosition = target;
+        _lastWatchPosition = succeeded ? target : player.state.position;
         danmaku.endSeek(succeeded ? target : player.state.position);
       }
     }
@@ -2013,9 +2908,12 @@ class PlaybackSession extends ChangeNotifier {
   Duration? seekBy(int seconds) {
     final duration = player.state.duration;
     if (!ready || duration <= Duration.zero) return null;
+    final base = _effectivePosition(player.state.position);
     final target = Duration(
-      milliseconds: (player.state.position.inMilliseconds + seconds * 1000)
-          .clamp(0, duration.inMilliseconds),
+      milliseconds: (base.inMilliseconds + seconds * 1000).clamp(
+        0,
+        duration.inMilliseconds,
+      ),
     );
     unawaited(seekTo(target));
     return target;
@@ -2069,6 +2967,7 @@ class PlaybackSession extends ChangeNotifier {
   void setLocked(bool locked) {
     if (_locked == locked) return;
     _locked = locked;
+    if (_createStandby != null) _syncPreload();
     _notify();
   }
 
@@ -2281,30 +3180,44 @@ class PlaybackSession extends ChangeNotifier {
     _notify();
   }
 
-  void setForeground(bool visible) {
+  void suspendExploration() => setForeground(false, forcePause: true);
+
+  void setForeground(bool visible, {bool forcePause = false}) {
     if (_closed) return;
+    final visibilityChanged = visible != _visible;
+    if (visibilityChanged && !visible) _nextContext++;
     _setVisible(visible);
-    final foreground = visible || _backgroundPlayback;
-    if (_foreground == foreground) return;
+    final foreground =
+        visible ||
+        (!forcePause && onEpisodeCompleted == null && _backgroundPlayback);
+    if (_foreground == foreground) {
+      if (visibilityChanged) {
+        _syncPreload();
+        notifyListeners();
+      }
+      return;
+    }
     DiaryService.add(foreground ? '[Play] 应用回到前台' : '[Play] 应用不可见，暂停播放');
     _foreground = foreground;
     _health.reset();
     _sync();
     if (!foreground) {
       endBoost();
+      _markPaused();
       _playIntent = false;
-      _pausedSince = DateTime.now();
       _cancelResumeWatchdog();
       _cancelStandbyIdle();
       _dropStandby();
       _dropQueuedNext();
       _preloader.clear();
+      _cancelNextWarm();
       unawaited(player.pause());
       unawaited(saveProgress());
       _notify();
     } else {
       _holdNetworkSpeed();
       if (_pendingError) _queueRecovery('foreground_pending_error');
+      if (visibilityChanged) notifyListeners();
     }
   }
 
@@ -2330,44 +3243,178 @@ class PlaybackSession extends ChangeNotifier {
     }
   }
 
-  Future<void> saveProgress({bool quiet = false}) async {
-    if (!_engaged || _openedIndex < 0 || store.profileEpoch != _epoch) return;
-    final position = player.state.position.inMilliseconds / 1000;
-    final duration = player.state.duration.inMilliseconds / 1000;
-    if (position < .1) return;
-    final key = '${detail.drama.id}:$_openedIndex:$position:$duration';
-    if (_savedProgressKey == key &&
-        _saveWarning == null &&
-        (quiet || !_savedQuietly)) {
+  String _logicalWatchEpisodeKey(int index) {
+    var episode = detail.episodes[index];
+    RouteEntry? current;
+    for (final route in episodeRoutes) {
+      current = route.entries
+          .where((entry) => entry.index == index)
+          .firstOrNull;
+      if (current != null) break;
+    }
+    if (current != null) {
+      for (final route in episodeRoutes) {
+        final match = equivalentRouteEntry(current, route);
+        if (match == null) continue;
+        episode = match.episode;
+        break;
+      }
+    }
+    return episode.id.isNotEmpty
+        ? episode.id
+        : '${episode.number}:${episode.label}';
+  }
+
+  void _sampleWatchPosition(Duration position, {required bool count}) {
+    if (!_engaged || _openedIndex < 0 || _openedIndex != _index) return;
+    final drama = detail.drama;
+    final episode = detail.episodes[_openedIndex];
+    if (_watchDramaId != drama.id || !identical(_watchEpisode, episode)) {
+      final key = _logicalWatchEpisodeKey(_openedIndex);
+      if (_watchDramaId != drama.id || _watchEpisodeKey != key) {
+        _watchedDuration = Duration.zero;
+      }
+      _watchDramaId = drama.id;
+      _watchEpisode = episode;
+      _watchEpisodeKey = key;
+      _lastWatchPosition = Duration(milliseconds: (_openedAt * 1000).round());
+    }
+    final previous = _lastWatchPosition;
+    _lastWatchPosition = position;
+    if (!count || previous == null) return;
+    final watched = position - previous;
+    final maximumSample = Duration(milliseconds: (2000 * _rate).round());
+    if (watched <= Duration.zero || watched > maximumSample) return;
+    final priorSeconds = _watchedDuration.inSeconds;
+    _watchedDuration += watched;
+    if (_watchedDuration.inSeconds == priorSeconds) return;
+
+    final preferences = store.playbackPreferences;
+    final threshold = preferences.autoFollowSeconds;
+    if (!preferences.autoFollow ||
+        threshold <= 0 ||
+        _watchedDuration.inSeconds < threshold ||
+        store.isFavorite(drama.id) ||
+        !_pendingAutoFollows.add(drama.id)) {
       return;
+    }
+    unawaited(
+      store
+          .recordAutoFollow(
+            repository.catalogUpdates.current(drama),
+            epoch: _epoch,
+            watched: _watchedDuration,
+          )
+          .catchError((Object error) {
+            _pendingAutoFollows.remove(drama.id);
+            DiaryService.add('[Play] 自动追剧保存失败：$error');
+          }),
+    );
+  }
+
+  void _recordCompletedEpisode(Duration position) {
+    if (!_engaged || _openedIndex < 0 || _openedIndex != _index) return;
+    _sampleWatchPosition(position, count: true);
+    final preferences = store.playbackPreferences;
+    final drama = detail.drama;
+    if (!preferences.autoFollow ||
+        preferences.autoFollowEpisodes <= 0 ||
+        store.isFavorite(drama.id)) {
+      return;
+    }
+    unawaited(
+      store
+          .recordAutoFollow(
+            repository.catalogUpdates.current(drama),
+            epoch: _epoch,
+            completedEpisode: _watchEpisodeKey,
+          )
+          .catchError((Object error) {
+            DiaryService.add('[Play] 自动追剧保存失败：$error');
+          }),
+    );
+  }
+
+  Future<void> flushProgressOnExit() {
+    _saveTimer?.cancel();
+    return _exitProgress ??= saveProgress();
+  }
+
+  Future<void> saveProgress({bool quiet = false}) async {
+    final exiting = _exitProgress;
+    if (exiting != null) return exiting;
+    final previous = _progressWrite;
+    if (!_engaged || _openedIndex < 0 || store.profileEpoch != _epoch) {
+      await previous?.done;
+      return;
+    }
+    final opened = detail.episodes[_openedIndex];
+    final preferences = store.playbackPreferences;
+    final sameEpisode =
+        _watchDramaId == detail.drama.id && identical(_watchEpisode, opened);
+    if (preferences.limitWatchHistory &&
+        (!sameEpisode ||
+            _watchedDuration.inSeconds <
+                preferences.minimumWatchHistorySeconds)) {
+      await previous?.done;
+      return;
+    }
+    final state = player.state;
+    final position = _effectivePosition(state.position).inMilliseconds / 1000;
+    final duration =
+        (state.duration > Duration.zero || !sameEpisode
+                ? state.duration
+                : _lastWatchDuration ?? state.duration)
+            .inMilliseconds /
+        1000;
+    final minimumPosition = onEpisodeCompleted == null ? .1 : 2;
+    if (position < minimumPosition) {
+      await previous?.done;
+      return;
+    }
+    final routes = episodeRoutes;
+    final singleEpisode =
+        detail.episodes.length == 1 ||
+        routes.isNotEmpty && routes.every((route) => route.entries.length == 1);
+    final key =
+        '${detail.drama.id}:$_openedIndex:$position:$duration:$singleEpisode';
+    if (previous != null && previous.key == key && (quiet || !previous.quiet)) {
+      return previous.done;
     }
     final entry = WatchEntry(
       drama: repository.catalogUpdates.current(detail.drama),
-      episode: detail.episodes[_openedIndex].number,
+      episode: opened.number,
       position: position,
       duration: duration,
       updatedAt: DateTime.now(),
+      singleEpisode: singleEpisode,
     );
-    try {
-      await store.saveWatch(entry, quiet: quiet);
-      _savedProgressKey = key;
-      _savedQuietly = quiet;
-      if (_saveWarning != null) {
-        _saveWarning = null;
-        _notify();
-      }
-    } catch (_) {
-      if (_saveWarning == null) {
-        _saveWarning = tr('观看进度尚未保存，请检查存储空间后重试。');
-        _notify();
-      }
-    }
+    late final Future<void> write;
+    write = store
+        .saveWatch(entry, quiet: quiet)
+        .then((_) {
+          if (_saveWarning != null) {
+            _saveWarning = null;
+            _notify();
+          }
+        })
+        .catchError((Object _) {
+          if (_progressWrite?.done == write) _progressWrite = null;
+          if (_saveWarning == null) {
+            _saveWarning = tr('观看进度尚未保存，请检查存储空间后重试。');
+            _notify();
+          }
+        });
+    _progressWrite = (key: key, quiet: quiet, done: write);
+    await write;
   }
 
   @override
   void dispose() {
-    unawaited(saveProgress());
+    unawaited(flushProgressOnExit());
+    _cancelNextWarm();
     _closed = true;
+    _discardPlaybackCache();
     _generation++;
     store.removeListener(_accessChanged);
     store.removeListener(_syncDanmakuOptions);
@@ -2395,17 +3442,16 @@ class PlaybackSession extends ChangeNotifier {
     _preloader.dispose();
     final session = _plan?.session ?? '';
     unawaited(_release(session));
-    final standbyPlan = _standbyPlan;
-    if (standbyPlan != null) unawaited(_release(standbyPlan.session));
-    final queuedPlan = _queuedPlan;
-    if (queuedPlan != null) unawaited(_release(queuedPlan.session));
+    _dropStandby();
+    _dropQueuedNext();
     final standby = _standby;
     unawaited(_loader.close().catchError((Object _) {}));
     unawaited(
       _operations.catchError((Object _) {}).then((_) async {
         await _rates.catchError((Object _) {});
-        await player.dispose();
-        await standby?.dispose();
+        await _destroyPlayer(player);
+        await _standbyOperations.catchError((Object _) {});
+        if (standby != null) await _destroyPlayer(standby);
       }),
     );
     super.dispose();

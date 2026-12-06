@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../app_scope.dart';
+import '../theme/operation_skin.dart';
+import '../widgets/form_text_field.dart';
 import '../widgets/qr_code_view.dart';
 
 /// 站源「定制功能」面板。
@@ -12,7 +14,7 @@ import '../widgets/qr_code_view.dart';
 ///   customActionUi(state)                    -> {"rows":[ {...}, ... ]}
 ///   customAction(action, state, form)        -> {"state":{...}} | {"error":{...}} | {"close":true}
 ///
-/// 行类型：text / password / select / toggle / button / label。
+/// 行类型：text / password / url / multiline / select / toggle / button / label。
 /// 宿主只负责把它们摆出来、收集表单、把动作名回传给模块。
 class CustomActionSheet extends StatefulWidget {
   const CustomActionSheet({
@@ -20,23 +22,30 @@ class CustomActionSheet extends StatefulWidget {
     required this.source,
     required this.title,
     this.account = false,
+    this.finishOnLogin = false,
   });
 
   final String source;
   final String title;
   final bool account;
+  final bool finishOnLogin;
 
-  static Future<void> show(
+  static Future<bool?> show(
     BuildContext context, {
     required String source,
     required String title,
     bool account = false,
-  }) => showModalBottomSheet<void>(
+    bool finishOnLogin = false,
+  }) => showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (_) =>
-        CustomActionSheet(source: source, title: title, account: account),
+    builder: (_) => CustomActionSheet(
+      source: source,
+      title: title,
+      account: account,
+      finishOnLogin: finishOnLogin,
+    ),
   );
 
   @override
@@ -69,7 +78,7 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool checkLogin = false}) async {
     setState(() => _loading = true);
     try {
       final repo = AppScope.of(context).repository;
@@ -77,6 +86,10 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
           ? await repo.sourceAccount(widget.source, 'status')
           : await repo.customActionUi(widget.source, state: _state);
       if (!mounted) return;
+      if (checkLogin && widget.finishOnLogin && res['loggedIn'] == true) {
+        Navigator.of(context).pop(true);
+        return;
+      }
       _apply(res['ui'] ?? (widget.account ? _basicAccountRows(res) : null));
       setState(() {
         _loading = false;
@@ -91,21 +104,52 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
     }
   }
 
-  Map<String, Object> _basicAccountRows(Map<String, dynamic> status) => {
-    'rows': [
-      if (status['loggedIn'] == true) ...[
-        {
-          'type': 'label',
-          'name': '已登录 ${status['name'] ?? status['account'] ?? ''}',
-        },
-        {'type': 'button', 'name': '退出登录', 'action': 'logout'},
-      ] else ...[
-        {'type': 'text', 'key': 'account', 'name': '账号'},
-        {'type': 'password', 'key': 'password', 'name': '密码'},
-        {'type': 'button', 'name': '登录', 'action': 'login'},
+  Map<String, Object> _basicAccountRows(Map<String, dynamic> status) {
+    final fields = <Map<String, Object>>[];
+    final keys = <String>{};
+    if (status['fields'] case final List declared) {
+      for (final item in declared.whereType<Map>()) {
+        final key = (item['key'] ?? item['name'])?.toString().trim() ?? '';
+        if (key.isEmpty || !keys.add(key)) continue;
+        final label = item['label']?.toString().trim() ?? '';
+        final type = item['type']?.toString().trim().toLowerCase();
+        fields.add({
+          'type': switch (type) {
+            'password' => 'password',
+            'url' => 'url',
+            'multiline' => 'multiline',
+            _ => 'text',
+          },
+          'key': key,
+          'name': label.isEmpty ? key : label,
+          'required': item['required'] != false,
+          if (item['hint'] case final String hint) 'hint': hint,
+          if (item['maxLength'] case final int maxLength when maxLength > 0)
+            'maxLength': maxLength,
+        });
+      }
+    }
+    return {
+      'rows': [
+        if (status['loggedIn'] == true) ...[
+          {
+            'type': 'label',
+            'name': '已登录 ${status['name'] ?? status['account'] ?? ''}',
+          },
+          {'type': 'button', 'name': '退出登录', 'action': 'logout'},
+        ] else ...[
+          if (status['hint'] case final String hint when hint.isNotEmpty)
+            {'type': 'label', 'name': hint},
+          if (fields.isEmpty) ...[
+            {'type': 'text', 'key': 'account', 'name': '账号'},
+            {'type': 'password', 'key': 'password', 'name': '密码'},
+          ] else
+            ...fields,
+          {'type': 'button', 'name': '登录', 'action': 'login'},
+        ],
       ],
-    ],
-  };
+    };
+  }
 
   void _apply(Object? raw) {
     final map = raw is String
@@ -132,6 +176,20 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
   }
 
   Future<void> _run(String action) async {
+    if (widget.account && action == 'login') {
+      final missing = _rows
+          .where(
+            (row) =>
+                row['required'] == true &&
+                (row['key'] is String) &&
+                (_values[row['key']] ?? '').trim().isEmpty,
+          )
+          .firstOrNull;
+      if (missing != null) {
+        setState(() => _notice = '请填写${missing['name']}');
+        return;
+      }
+    }
     setState(() {
       _loading = true;
       _notice = '';
@@ -155,10 +213,6 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
         setState(() => _loading = false);
         return;
       }
-      if (map['close'] == true) {
-        if (mounted) Navigator.of(context).maybePop();
-        return;
-      }
       if (map['error'] case final error?) {
         final message = error is Map
             ? '${error['message'] ?? error}'
@@ -167,6 +221,26 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
           _loading = false;
           _notice = message;
         });
+        return;
+      }
+      final close = map['close'] == true;
+      var loggedIn = map['loggedIn'] == true;
+      if (widget.finishOnLogin &&
+          action != 'logout' &&
+          map['loggedIn'] == null &&
+          (close || map['ui'] != null)) {
+        try {
+          final status = await repo.sourceAccount(widget.source, 'status');
+          loggedIn = status['loggedIn'] == true;
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      if (widget.finishOnLogin && action != 'logout' && loggedIn) {
+        Navigator.of(context).pop(true);
+        return;
+      }
+      if (close) {
+        Navigator.of(context).pop();
         return;
       }
       if (map['state'] case final state?) {
@@ -178,7 +252,7 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
         return;
       }
       // 有 state 变动就重渲染一次
-      await _load();
+      await _load(checkLogin: action != 'logout');
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -192,87 +266,93 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.82,
-      ),
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox(height: 10),
-          Container(
-            width: 36,
-            height: 4,
-            decoration: BoxDecoration(
-              color: colors.outlineVariant,
-              borderRadius: BorderRadius.circular(2),
-            ),
+    const radius = BorderRadius.vertical(top: Radius.circular(24));
+    final panel = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const SizedBox(height: 10),
+        Container(
+          width: 36,
+          height: 4,
+          decoration: BoxDecoration(
+            color: colors.outlineVariant,
+            borderRadius: BorderRadius.circular(2),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 8, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    widget.title,
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 8, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.title,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-                if (_loading)
-                  const Padding(
-                    padding: EdgeInsets.all(12),
-                    child: SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  )
-                else
-                  IconButton(
-                    onPressed: _load,
-                    icon: const Icon(Icons.refresh_rounded),
-                    tooltip: '重新加载',
-                  ),
-                IconButton(
-                  onPressed: () => Navigator.of(context).maybePop(),
-                  icon: const Icon(Icons.close_rounded),
-                ),
-              ],
-            ),
-          ),
-          if (_notice.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text(
-                _notice,
-                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
               ),
-            ),
-          Flexible(
-            child: _error.isNotEmpty
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-                    child: Text(
-                      '加载失败：$_error',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: colors.error,
-                      ),
-                    ),
-                  )
-                : ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-                    children: [for (final row in _rows) _row(context, row)],
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   ),
+                )
+              else
+                IconButton(
+                  onPressed: _load,
+                  icon: const Icon(Icons.refresh_rounded),
+                  tooltip: '重新加载',
+                ),
+              IconButton(
+                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
           ),
-        ],
+        ),
+        if (_notice.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text(
+              _notice,
+              style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
+            ),
+          ),
+        Flexible(
+          child: _error.isNotEmpty
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+                  child: Text(
+                    '加载失败：$_error',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.error,
+                    ),
+                  ),
+                )
+              : ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                  children: [for (final row in _rows) _row(context, row)],
+                ),
+        ),
+      ],
+    );
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.82,
       ),
+      child: OperationSkin.isFrosted(theme)
+          ? FrostedSurface(borderRadius: radius, child: panel)
+          : DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.surface,
+                borderRadius: radius,
+              ),
+              child: panel,
+            ),
     );
   }
 
@@ -341,12 +421,22 @@ class _CustomActionSheetState extends State<CustomActionSheet> {
         );
       case 'password':
       case 'text':
+      case 'url':
+      case 'multiline':
       default:
+        final controller = _controllers[key];
+        if (controller == null) return const SizedBox.shrink();
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
-          child: TextField(
-            controller: _controllers[key],
-            obscureText: type == 'password',
+          child: FormTextField(
+            controller: controller,
+            obscure: type == 'password',
+            url: type == 'url',
+            multiline: type == 'multiline',
+            maxLength: switch (row['maxLength']) {
+              final int length when length > 0 => length,
+              _ => null,
+            },
             decoration: InputDecoration(
               labelText: name,
               hintText: hint.isEmpty ? null : hint,

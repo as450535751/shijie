@@ -17,6 +17,11 @@ import (
 	"time"
 )
 
+var (
+	errNativeDownloadMediaChanged = errors.New("下载地址或媒体内容已变化，原有下载已保留")
+	errNativeDownloadIncomplete   = fmt.Errorf("媒体文件未接收完整，点击继续下载：%w", io.ErrUnexpectedEOF)
+)
+
 type nativeDownloadAsset struct {
 	address string
 	name    string
@@ -94,8 +99,21 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 	marker := filepath.Join(directory, ".bundle")
 	previous, _ := os.ReadFile(marker)
 	if len(previous) > 0 && string(previous) != fingerprintHex {
-		if err := os.RemoveAll(directory); err != nil {
-			return nativeDownloadResult{}, errors.New("无法替换旧的下载文件")
+		files, err := os.ReadDir(directory)
+		if err != nil {
+			return nativeDownloadResult{}, err
+		}
+		for _, file := range files {
+			if file.Name() == ".bundle" || strings.HasSuffix(file.Name(), ".json") {
+				continue
+			}
+			info, err := file.Info()
+			if err != nil {
+				return nativeDownloadResult{}, err
+			}
+			if info.Size() > 0 {
+				return nativeDownloadResult{}, errNativeDownloadMediaChanged
+			}
 		}
 	}
 	if err := os.MkdirAll(directory, 0700); err != nil {
@@ -109,9 +127,15 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 		progress = nativeDownloadProgress{Entry: entry, Fingerprint: fingerprintHex, Quality: bundle.quality, Assets: map[string]*nativeDownloadAssetProgress{}}
 	}
 	if !hls {
+		ctx, release := manager.openNativePlaybackDownload(ctx, job, media)
+		defer release()
 		asset := bundle.assets[0]
-		size, err := manager.downloadFileChunked(ctx, job.ID, asset.address, media.Referer, filepath.Join(directory, asset.name), progress, func(received, total int64) {
-			manager.progress(job.ID, received, total, 0)
+		size, err := manager.downloadFileChunked(ctx, asset.address, media.Referer, filepath.Join(directory, asset.name), progress, func(received, total int64) {
+			fraction := 0.0
+			if total > 0 {
+				fraction = float64(received) / float64(total)
+			}
+			manager.progress(job.ID, received, total, fraction)
 		})
 		if err != nil {
 			return nativeDownloadResult{}, err
@@ -227,15 +251,18 @@ func nativeDownloadChunkCount(total, chunkSize int64) int {
 	return max(1, count)
 }
 
-func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, jobID, address, referer, target string, progress nativeDownloadProgress, onProgress func(int64, int64)) (int64, error) {
+func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, address, referer, target string, progress nativeDownloadProgress, onProgress func(int64, int64)) (int64, error) {
 	name := filepath.Base(target)
 	asset := progress.Assets[name]
 	if asset == nil || asset.URL != address {
 		asset = &nativeDownloadAssetProgress{URL: address}
 		progress.Assets[name] = asset
 	}
-	if asset.Total <= 0 || asset.URL != address {
-		asset.Received, asset.Complete, asset.Chunk = 0, false, -1
+	if asset.Complete && asset.Received > 0 {
+		if info, err := os.Stat(target); err == nil && info.Mode().IsRegular() && info.Size() == asset.Received {
+			onProgress(asset.Received, asset.Received)
+			return asset.Received, nil
+		}
 	}
 	requestCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -249,9 +276,11 @@ func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, jobID, 
 	request.Header.Set("Range", "bytes=0-0")
 	client := *manager.engine.downloader.client
 	client.Timeout = 0
-	response, err := manager.engine.downloader.doMediaRequestWithClient(request, &client)
+	probeTimeout := time.AfterFunc(30*time.Second, cancel)
+	response, err := manager.nativePlaybackDownloadRequest(request, &client)
+	probeTimeout.Stop()
 	if err != nil {
-		return 0, manager.chunkDownloadError(requestCtx, err)
+		return 0, manager.chunkDownloadError(ctx, err)
 	}
 	response.Body.Close()
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
@@ -271,8 +300,8 @@ func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, jobID, 
 	}
 	validator := nativeDownloadValidator(response.Header)
 	if rangeSupported {
-		start, _, full, valid := nativeDownloadRange(response.Header.Get("Content-Range"))
-		if !valid || start != 0 || full <= 0 {
+		start, end, full, valid := nativeDownloadRange(response.Header.Get("Content-Range"))
+		if !valid || start != 0 || end != 0 || (response.ContentLength >= 0 && response.ContentLength != 1) {
 			return 0, errors.New("服务器返回的分块范围不正确，已停止下载")
 		}
 		total = full
@@ -309,30 +338,24 @@ func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, jobID, 
 		}
 		part := fmt.Sprintf("%s.part%d", target, index)
 		metadata := nativeDownloadFileState{URL: address, Validator: validator, Total: total, Chunk: index}
-		if hasRange {
-			if info, statErr := os.Stat(part); statErr == nil && info.Size() == expected {
-				if data, readErr := os.ReadFile(part + ".json"); readErr == nil {
-					_ = json.Unmarshal(data, &metadata)
-				}
-				if metadata.URL == address && metadata.Chunk == index && metadata.Complete && metadata.Total == total && metadata.Received == expected && metadata.Validator == validator {
-					completedBytes += expected
-					onProgress(completedBytes, total)
-					continue
-				}
+		var old nativeDownloadFileState
+		data, readErr := os.ReadFile(part + ".json")
+		validMetadata := readErr == nil && json.Unmarshal(data, &old) == nil && old.URL == address && old.Chunk == index
+		var offset int64
+		if info, statErr := os.Stat(part); validMetadata && statErr == nil && info.Size() > 0 {
+			if old.Validator != validator || old.Total != total {
+				return completedBytes, errNativeDownloadMediaChanged
+			}
+			if hasRange && info.Size() == expected && old.Complete && old.Received == expected {
+				completedBytes += expected
+				onProgress(completedBytes, total)
+				continue
+			}
+			if hasRange && info.Size() < expected {
+				offset = info.Size()
 			}
 		}
-		metadata = nativeDownloadFileState{URL: address, Validator: validator, Total: total, Chunk: index}
-		if data, readErr := os.ReadFile(part + ".json"); readErr == nil {
-			_ = json.Unmarshal(data, &metadata)
-		}
-		if metadata.URL != address || metadata.Chunk != index || metadata.Total != total {
-			metadata = nativeDownloadFileState{URL: address, Validator: validator, Total: total, Chunk: index}
-		}
-		encoded, _ := json.Marshal(metadata)
-		if err := nativeDownloadWrite(part+".json", encoded); err != nil {
-			return completedBytes, err
-		}
-		size, err := manager.downloadChunk(requestCtx, address, referer, part, start, end, total, hasRange, func(received int64) {
+		size, err := manager.downloadChunk(requestCtx, address, referer, part, start, end, total, offset, hasRange, metadata, func(received int64) {
 			onProgress(completedBytes+received, total)
 		})
 		if err != nil {
@@ -340,7 +363,7 @@ func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, jobID, 
 		}
 		completedBytes += size
 		metadata.Received, metadata.Complete = size, true
-		encoded, _ = json.Marshal(metadata)
+		encoded, _ := json.Marshal(metadata)
 		if err := nativeDownloadWrite(part+".json", encoded); err != nil {
 			return completedBytes, err
 		}
@@ -368,16 +391,14 @@ func (manager *nativeDownloads) chunkDownloadError(ctx context.Context, err erro
 	return err
 }
 
-func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, referer, part string, start, end, total int64, hasRange bool, onProgress func(int64)) (int64, error) {
-	offset := int64(0)
-	expected := int64(0)
+func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, referer, part string, start, end, total, offset int64, hasRange bool, metadata nativeDownloadFileState, onProgress func(int64)) (int64, error) {
+	expected := total
 	if hasRange {
 		expected = end - start + 1
-		if info, err := os.Stat(part); err == nil && info.Size() > 0 && info.Size() < expected {
-			offset = info.Size()
-		}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	requestCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, address, nil)
 	if err != nil {
 		return offset, err
 	}
@@ -386,18 +407,24 @@ func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, refe
 	request.Header.Set("Accept-Encoding", "identity")
 	if hasRange {
 		request.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start+offset, end))
+		if metadata.Validator != "" {
+			request.Header.Set("If-Range", metadata.Validator)
+		}
 	}
-	cancelChunk := make(chan struct{})
-	request.Cancel = cancelChunk
-	inactivity := time.AfterFunc(30*time.Second, func() { close(cancelChunk) })
+	inactivity := time.AfterFunc(30*time.Second, cancel)
 	defer inactivity.Stop()
-	response, err := manager.engine.downloader.doMediaRequestWithClient(request, manager.engine.downloader.client)
+	client := *manager.engine.downloader.client
+	client.Timeout = 0
+	response, err := manager.nativePlaybackDownloadRequest(request, &client)
 	if err != nil {
+		if ctx.Err() == nil && requestCtx.Err() != nil {
+			return offset, errNativeDownloadIncomplete
+		}
 		return offset, manager.chunkDownloadError(ctx, err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable {
-		return offset, errors.New("服务器无法恢复该分块的下载")
+	if hasRange && (response.StatusCode == http.StatusRequestedRangeNotSatisfiable || response.StatusCode == http.StatusOK) {
+		return offset, errNativeDownloadMediaChanged
 	}
 	if response.StatusCode != http.StatusPartialContent && response.StatusCode != http.StatusOK {
 		return offset, nativeDownloadError(response.StatusCode)
@@ -405,16 +432,21 @@ func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, refe
 	if encoding := response.Header.Get("Content-Encoding"); encoding != "" && encoding != "identity" {
 		return offset, errors.New("服务器返回了压缩媒体响应，无法安全续传")
 	}
-	if hasRange && response.StatusCode == http.StatusPartialContent {
+	if contentType := strings.ToLower(response.Header.Get("Content-Type")); strings.Contains(contentType, "text/html") || strings.Contains(contentType, "application/json") {
+		return offset, errors.New("下载地址未返回视频数据，请刷新下载地址后重试")
+	}
+	validator := nativeDownloadValidator(response.Header)
+	if validator != "" && metadata.Validator != "" && validator != metadata.Validator {
+		return offset, errNativeDownloadMediaChanged
+	}
+	if hasRange {
 		rangeStart, rangeEnd, full, valid := nativeDownloadRange(response.Header.Get("Content-Range"))
-		if !valid || rangeStart != start+offset || (full > 0 && full != total) {
+		if !valid || rangeStart != start+offset || rangeEnd != end || full != total ||
+			(response.ContentLength >= 0 && response.ContentLength != expected-offset) {
 			return offset, errors.New("服务器返回的分块范围不正确，已停止下载")
 		}
-		if rangeEnd != end {
-			return offset, errors.New("服务器返回的分块范围不正确，已停止下载")
-		}
-	} else {
-		offset = 0
+	} else if response.StatusCode != http.StatusOK || (expected > 0 && response.ContentLength >= 0 && expected != response.ContentLength) {
+		return offset, errNativeDownloadMediaChanged
 	}
 	flags := os.O_CREATE | os.O_WRONLY
 	if offset == 0 {
@@ -426,11 +458,20 @@ func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, refe
 	if err != nil {
 		return offset, errors.New("无法写入下载文件，请检查存储空间")
 	}
+	encoded, _ := json.Marshal(metadata)
+	if err := nativeDownloadWrite(part+".json", encoded); err != nil {
+		_ = file.Close()
+		return offset, err
+	}
 	received := offset
 	buffer := make([]byte, 64<<10)
 	for {
 		n, readErr := response.Body.Read(buffer)
 		if n > 0 {
+			if expected > 0 && received+int64(n) > expected {
+				err = errors.New("媒体响应超过声明的分块大小")
+				break
+			}
 			written, writeErr := file.Write(buffer[:n])
 			received += int64(written)
 			if writeErr != nil || written != n {
@@ -442,7 +483,7 @@ func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, refe
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
-				err = errors.New("媒体文件未接收完整，点击继续下载")
+				err = errNativeDownloadIncomplete
 			}
 			break
 		}
@@ -450,17 +491,17 @@ func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, refe
 	if err == nil {
 		err = ctx.Err()
 	}
+	if err == nil && (received == 0 || expected > 0 && received != expected) {
+		err = errNativeDownloadIncomplete
+	}
+	if err == nil {
+		err = file.Sync()
+	}
 	closeErr := file.Close()
 	if err != nil {
 		return received, err
 	}
-	if closeErr != nil {
-		return received, closeErr
-	}
-	if hasRange && received != expected {
-		return received, errors.New("媒体文件未接收完整，点击继续下载")
-	}
-	return received, nil
+	return received, closeErr
 }
 
 func (manager *nativeDownloads) joinDownloadChunks(target string, count int) error {
@@ -552,14 +593,11 @@ func (manager *nativeDownloads) downloadFile(ctx context.Context, address, refer
 			offset = info.Size()
 		}
 	}
-	for attempt := 0; attempt < 2; attempt++ {
-		size, restart, err := manager.downloadFileAttempt(ctx, address, referer, target, key, offset, metadata, progress)
-		if !restart {
-			return size, err
-		}
-		offset, metadata = 0, nativeDownloadFileState{}
+	size, changed, err := manager.downloadFileAttempt(ctx, address, referer, target, key, offset, metadata, progress)
+	if changed {
+		return size, errNativeDownloadMediaChanged
 	}
-	return 0, errors.New("服务器无法恢复下载，请重试")
+	return size, err
 }
 
 func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address, referer, target string, key bool, offset int64, old nativeDownloadFileState, progress func(int64, int64)) (int64, bool, error) {
@@ -589,7 +627,7 @@ func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address
 			return 0, false, ctx.Err()
 		}
 		if requestCtx.Err() != nil {
-			return 0, false, errors.New("下载连接 30 秒没有响应，请检查网络后继续")
+			return 0, false, errNativeDownloadIncomplete
 		}
 		var transport *url.Error
 		if errors.As(err, &transport) {
@@ -604,9 +642,6 @@ func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
 		return 0, false, nativeDownloadError(response.StatusCode)
 	}
-	if response.StatusCode == http.StatusOK {
-		offset = 0
-	}
 	if encoding := response.Header.Get("Content-Encoding"); encoding != "" && encoding != "identity" {
 		return 0, false, errors.New("服务器返回了压缩媒体响应，无法安全续传")
 	}
@@ -616,13 +651,25 @@ func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address
 	}
 	total := response.ContentLength
 	validator := nativeDownloadValidator(response.Header)
+	if offset > 0 && validator != "" && validator != old.Validator {
+		return offset, true, nil
+	}
+	if response.StatusCode == http.StatusOK {
+		if offset > 0 && old.Total > 0 && total >= 0 && old.Total != total {
+			return offset, true, nil
+		}
+		offset = 0
+	}
 	if response.StatusCode == http.StatusPartialContent {
 		start, end, full, valid := nativeDownloadRange(response.Header.Get("Content-Range"))
 		if !valid || start != offset || (response.ContentLength >= 0 && response.ContentLength != end-start+1) {
 			return 0, false, errors.New("服务器返回的续传范围不正确，已停止下载")
 		}
-		if offset > 0 && ((validator != "" && validator != old.Validator) || (old.Total > 0 && old.Total != full)) {
-			return 0, true, nil
+		if offset > 0 && old.Total > 0 && old.Total != full {
+			return offset, true, nil
+		}
+		if offset > 0 && validator == "" {
+			validator = old.Validator
 		}
 		total = full
 	}
@@ -664,7 +711,7 @@ func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
-				err = errors.New("媒体文件未接收完整，点击继续下载")
+				err = errNativeDownloadIncomplete
 			}
 			break
 		}
@@ -673,7 +720,7 @@ func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address
 		err = requestCtx.Err()
 	}
 	if err == nil && (received == 0 || (total >= 0 && received != total)) {
-		err = errors.New("媒体文件未接收完整，点击继续下载")
+		err = errNativeDownloadIncomplete
 	}
 	if err == nil && key && received != 16 {
 		err = errors.New("视频密钥长度无效")

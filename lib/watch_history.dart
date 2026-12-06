@@ -28,3 +28,22 @@ List<SourceSite> watchedSources(List<WatchEntry> history) => [
 
 bool matchesWatchTitle(WatchEntry entry, String query) =>
     matchesTitle(entry.drama.title, query);
+
+({double progress, String? caption}) watchPosterProgress(
+  WatchEntry entry,
+  int total,
+) {
+  if (entry.singleEpisode ?? (total == 1)) {
+    if (entry.finished) return (progress: 1, caption: tr('已看完'));
+    if (entry.duration <= 0) return (progress: 0, caption: null);
+    final progress = (entry.position / entry.duration).clamp(0.0, 1.0);
+    final percent = (progress * 100).floor().clamp(0, 99);
+    return (progress: progress, caption: tr('已观看 {0}%', [percent]));
+  }
+  return (
+    progress: total > 0 ? entry.episode / total : 0,
+    caption: total > 0 && entry.episode >= total && entry.finished
+        ? tr('已看完')
+        : null,
+  );
+}

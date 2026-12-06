@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"time"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"duanjuapp/native/core/netdisk"
 )
@@ -37,7 +37,7 @@ func init() {
 		Name:               "网盘分享",
 		Description:        "粘贴夸克网盘分享链接解析选集并直链播放",
 		Group:              "netdisk",
-		GroupName:          "网盘直达",
+		GroupName:          "网盘",
 		SkipVIPPrompt:      true,
 		AllowEmptyCatalog:  true,
 		KeepDetailEpisodes: true,

@@ -15,40 +15,45 @@ const maxPages = 5000;
 const mobileUA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-// 分类直接对应接口的 t 参数
+// 分类直接对应接口的 t 参数。group 取自 ac=list 的 type_pid 父子关系：
+// 1=电影片 2=连续剧 3=综艺片 4=动漫片 36=体育。综艺(4 项) 与体育(4 项) 不足五项，
+// 前者与动漫并组、后者与短剧并组，避免发现页出现两三个短分组。
 const categories = [
-  { id: "t6", name: "动作片", typeId: 6 },
-  { id: "t7", name: "喜剧片", typeId: 7 },
-  { id: "t8", name: "爱情片", typeId: 8 },
-  { id: "t9", name: "科幻片", typeId: 9 },
-  { id: "t10", name: "恐怖片", typeId: 10 },
-  { id: "t11", name: "剧情片", typeId: 11 },
-  { id: "t12", name: "战争片", typeId: 12 },
-  { id: "t20", name: "记录片", typeId: 20 },
-  { id: "t34", name: "伦理片", typeId: 34 },
-  { id: "t45", name: "预告片", typeId: 45 },
-  { id: "t13", name: "国产剧", typeId: 13 },
-  { id: "t16", name: "欧美剧", typeId: 16 },
-  { id: "t15", name: "韩国剧", typeId: 15 },
-  { id: "t22", name: "日本剧", typeId: 22 },
-  { id: "t14", name: "香港剧", typeId: 14 },
-  { id: "t21", name: "台湾剧", typeId: 21 },
-  { id: "t23", name: "海外剧", typeId: 23 },
-  { id: "t24", name: "泰国剧", typeId: 24 },
-  { id: "t25", name: "大陆综艺", typeId: 25 },
-  { id: "t26", name: "港台综艺", typeId: 26 },
-  { id: "t27", name: "日韩综艺", typeId: 27 },
-  { id: "t28", name: "欧美综艺", typeId: 28 },
-  { id: "t29", name: "国产动漫", typeId: 29 },
-  { id: "t30", name: "日韩动漫", typeId: 30 },
-  { id: "t31", name: "欧美动漫", typeId: 31 },
-  { id: "t32", name: "港台动漫", typeId: 32 },
-  { id: "t33", name: "海外动漫", typeId: 33 },
-  { id: "t35", name: "电影解说", typeId: 35 },
-  { id: "t46", name: "短剧", typeId: 46 },
-  { id: "t52", name: "AI漫剧", typeId: 52 },
-  { id: "t37", name: "足球", typeId: 37 },
-  { id: "t38", name: "篮球", typeId: 38 },
+  { id: "t6", name: "动作片", typeId: 6, group: "电影" },
+  { id: "t7", name: "喜剧片", typeId: 7, group: "电影" },
+  { id: "t8", name: "爱情片", typeId: 8, group: "电影" },
+  { id: "t9", name: "科幻片", typeId: 9, group: "电影" },
+  { id: "t10", name: "恐怖片", typeId: 10, group: "电影" },
+  { id: "t11", name: "剧情片", typeId: 11, group: "电影" },
+  { id: "t12", name: "战争片", typeId: 12, group: "电影" },
+  { id: "t20", name: "记录片", typeId: 20, group: "电影" },
+  { id: "t34", name: "伦理片", typeId: 34, group: "电影" },
+  { id: "t45", name: "预告片", typeId: 45, group: "电影" },
+  { id: "t49", name: "动画片", typeId: 49, group: "电影" },
+  { id: "t35", name: "电影解说", typeId: 35, group: "电影" },
+  { id: "t13", name: "国产剧", typeId: 13, group: "电视剧" },
+  { id: "t14", name: "香港剧", typeId: 14, group: "电视剧" },
+  { id: "t15", name: "韩国剧", typeId: 15, group: "电视剧" },
+  { id: "t16", name: "欧美剧", typeId: 16, group: "电视剧" },
+  { id: "t21", name: "台湾剧", typeId: 21, group: "电视剧" },
+  { id: "t22", name: "日本剧", typeId: 22, group: "电视剧" },
+  { id: "t23", name: "海外剧", typeId: 23, group: "电视剧" },
+  { id: "t24", name: "泰国剧", typeId: 24, group: "电视剧" },
+  { id: "t25", name: "大陆综艺", typeId: 25, group: "综艺动漫" },
+  { id: "t26", name: "港台综艺", typeId: 26, group: "综艺动漫" },
+  { id: "t27", name: "日韩综艺", typeId: 27, group: "综艺动漫" },
+  { id: "t28", name: "欧美综艺", typeId: 28, group: "综艺动漫" },
+  { id: "t29", name: "国产动漫", typeId: 29, group: "综艺动漫" },
+  { id: "t30", name: "日韩动漫", typeId: 30, group: "综艺动漫" },
+  { id: "t31", name: "欧美动漫", typeId: 31, group: "综艺动漫" },
+  { id: "t32", name: "港台动漫", typeId: 32, group: "综艺动漫" },
+  { id: "t33", name: "海外动漫", typeId: 33, group: "综艺动漫" },
+  { id: "t37", name: "足球", typeId: 37, group: "体育短剧" },
+  { id: "t38", name: "篮球", typeId: 38, group: "体育短剧" },
+  { id: "t39", name: "网球", typeId: 39, group: "体育短剧" },
+  { id: "t40", name: "斯诺克", typeId: 40, group: "体育短剧" },
+  { id: "t46", name: "短剧", typeId: 46, group: "体育短剧" },
+  { id: "t52", name: "AI漫剧", typeId: 52, group: "体育短剧" },
 ];
 
 // 线路代号 → 展示名（代号来自 vod_play_from）
@@ -69,6 +74,15 @@ function clean(text) {
 function message(error) {
   const text = error && error.message ? String(error.message) : String(error);
   return text.length > 160 ? text.slice(0, 160) : text;
+}
+
+// 简介截断上限 600 字（宿主详情页上限），超出部分按字切断，不留半个词
+function truncate(text, limit) {
+  const value = String(text === undefined || text === null ? "" : text);
+  if (value.length <= limit) return value;
+  const cut = value.slice(0, limit);
+  const stop = Math.max(cut.lastIndexOf("\n"), cut.lastIndexOf("。"));
+  return (stop > limit * 0.6 ? cut.slice(0, stop + 1) : cut) + "…";
 }
 
 function readState(name) {
@@ -198,14 +212,21 @@ function label(value) {
 
 function introFull(vod) {
   const content = richText(vod && vod.vod_content);
-  if (content.replace(/\s/g, "").length >= 8) return content;
-  return richText(vod && vod.vod_blurb);
+  if (content.replace(/\s/g, "").length >= 8) return truncate(content, 600);
+  return truncate(richText(vod && vod.vod_blurb), 600);
 }
 
 function introShort(vod) {
   const blurb = plainText(vod && vod.vod_blurb);
-  if (blurb.replace(/\s/g, "").length >= 8) return blurb;
-  return plainText(vod && vod.vod_content);
+  if (blurb.replace(/\s/g, "").length >= 8) return truncate(blurb, 160);
+  return truncate(plainText(vod && vod.vod_content), 160);
+}
+
+// 站点评分（vod_score，十分制，0.0 表示未评分）
+function scoreOf(vod) {
+  const value = Number(vod && vod.vod_score);
+  if (!(value > 0)) return undefined;
+  return value.toFixed(1);
 }
 
 // ---------- 域名 ----------
@@ -370,6 +391,7 @@ function itemsOf(data) {
       intro: introShort(row) || undefined,
       tags: tags.length > 0 ? tags.slice(0, 6) : undefined,
       badge: badge !== "" ? badge : undefined,
+      score: scoreOf(row),
       totalEpisode: parseTotal(badge),
     });
   }
@@ -503,6 +525,61 @@ function poolOf(line) {
   return line.twin && line.twin.episodes.length > 0 ? line.twin.episodes : line.episodes;
 }
 
+// ---------- 清晰度 ----------
+// 站点的 index.m3u8 是 master（#EXT-X-STREAM-INF + RESOLUTION）。
+// 多个码率 = 同一集的清晰度，走 variants；只有一个码率时只标 quality，不造 variants。
+function heightOfAttributes(attributes) {
+  const resolution = /RESOLUTION=(\d+)x(\d+)/i.exec(String(attributes || ""));
+  if (resolution) {
+    const height = Number(resolution[2]);
+    if (height >= 144 && height <= 4320) return height;
+  }
+  return 0;
+}
+
+function qualityLabelOf(height) {
+  if (height >= 2160) return "4K";
+  if (height >= 1440) return "1440P";
+  if (height >= 1080) return "1080P";
+  if (height >= 720) return "720P";
+  if (height >= 480) return "480P";
+  return height > 0 ? height + "P" : "";
+}
+
+function playlistOf(address, referer, credentials) {
+  try {
+    const got = host.fetchPlaylist({ url: address, referer: referer, credentials: credentials });
+    return got && typeof got.playlist === "string" ? got.playlist : "";
+  } catch (error) {
+    return "";
+  }
+}
+
+// master → [{ url, quality, qualityLabel }]；普通清单或抓不到时返回 []
+function variantsOf(masterAddress, referer, credentials) {
+  const text = playlistOf(masterAddress, referer, credentials);
+  if (text === "" || text.indexOf("#EXT-X-STREAM-INF") < 0) return [];
+
+  const lines = text.split(/\r?\n/);
+  const base = String(masterAddress).replace(/[?#].*$/, "").replace(/\/[^/]*$/, "/");
+  const variants = [];
+  let attributes = "";
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (line === "") continue;
+    if (line.indexOf("#EXT-X-STREAM-INF") === 0) {
+      attributes = line;
+      continue;
+    }
+    if (line.charAt(0) === "#" || attributes === "") continue;
+    const target = /^https?:\/\//i.test(line) ? line : base + line;
+    const height = heightOfAttributes(attributes);
+    variants.push({ url: target, quality: height, qualityLabel: qualityLabelOf(height) });
+    attributes = "";
+  }
+  return variants;
+}
+
 // ---------- 导出 ----------
 module.exports = {
   validCategory(category) {
@@ -512,7 +589,7 @@ module.exports = {
   },
 
   categories() {
-    return categories.map((entry) => ({ id: entry.id, name: entry.name }));
+    return categories.map((entry) => ({ id: entry.id, name: entry.name, group: entry.group }));
   },
 
   catalogPage(page, category) {
@@ -581,6 +658,7 @@ module.exports = {
       cover: absolute(vod.vod_pic),
       tags: tags.length > 0 ? tags.slice(0, 8) : undefined,
       badge: label(vod.vod_remarks) || undefined,
+      score: scoreOf(vod),
       totalEpisode: parseTotal(vod.vod_remarks),
     };
 
@@ -670,14 +748,28 @@ module.exports = {
 
     if (!/^https?:\/\//i.test(address)) throw new Error(siteName + "该集暂无可播放地址");
 
-    return {
-      url: address,
-      referer: site + "/",
-      credentials: {
-        referer: site + "/",
-        origin: site,
-        userAgent: mobileUA,
-      },
+    const referer = site + "/";
+    const credentials = {
+      referer: referer,
+      origin: site,
+      userAgent: mobileUA,
     };
+    const media = { url: address, referer: referer, credentials: credentials };
+
+    // 只有 m3u8 才可能有 master；抓不到清单时原样交出地址，别让播放失败
+    if (/\.m3u8(\?|$)/i.test(address)) {
+      const variants = variantsOf(address, referer, credentials);
+      if (variants.length > 1) {
+        variants.sort((left, right) => right.quality - left.quality);
+        media.url = variants[0].url;
+        media.quality = variants[0].quality;
+        media.variants = variants;
+      } else if (variants.length === 1) {
+        media.url = variants[0].url;
+        media.quality = variants[0].quality;
+      }
+    }
+
+    return media;
   },
 };

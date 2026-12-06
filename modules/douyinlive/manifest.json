@@ -1,13 +1,14 @@
 {
   "id": "douyinlive",
   "name": "抖音直播",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "description": "抖音直播，18 个分类（一级板块 + 游戏分区），热门推荐聚合三板块多页，单类 100+ 房间；支持分页、清晰度、开播状态与断流恢复。",
   "runtime": "js",
   "api": 1,
   "adult": false,
-  "description": "公开推荐直播与备用线路。",
   "capabilities": [
-    "live"
+    "live",
+    "account"
   ],
   "group": "live",
   "groupName": "直播",
@@ -16,6 +17,11 @@
   "allowEmptyCatalog": true,
   "hosts": [
     "live.douyin.com",
-    "webcast.amemv.com"
+    "*.douyin.com",
+    "*.douyinpic.com",
+    "*.douyincdn.com",
+    "*.douyinvod.com",
+    "*.amemv.com",
+    "*.byteimg.com"
   ]
 }

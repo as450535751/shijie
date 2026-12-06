@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func (stream *nativeStreamServer) nativeOpenLocalCENC(filePath string, key []byte) (string, string) {
+func (stream *nativeStreamServer) nativeOpenLocalCENC(filePath string, key []byte, pinned bool) (string, string) {
 	tokenBytes := make([]byte, 24)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		panic(err)
@@ -35,27 +35,14 @@ func (stream *nativeStreamServer) nativeOpenLocalCENC(filePath string, key []byt
 		lastUsed:     time.Now(),
 		diagnosticID: nativeStreamID(token),
 	}
-	stream.mu.Lock()
-	for id, old := range stream.sessions {
-		if time.Since(old.lastUsed) > 10*time.Minute {
-			stream.nativeCancel(old, "idle_expired")
-			delete(stream.sessions, id)
-		}
-	}
-	if len(stream.sessions) >= 8 {
-		oldest := ""
-		for id, old := range stream.sessions {
-			if oldest == "" || old.lastUsed.Before(stream.sessions[oldest].lastUsed) {
-				oldest = id
-			}
-		}
-		stream.nativeCancel(stream.sessions[oldest], "capacity_eviction")
-		delete(stream.sessions, oldest)
-	}
-	stream.sessions[token] = session
-	stream.mu.Unlock()
+	session.pinned = pinned
 	entry := nativeStreamAsset{kind: "media", address: filePath, localFile: filePath, contentType: "video/mp4"}
-	return stream.nativeAsset(token, session, entry), token
+	session.entry = stream.nativeAsset(token, session, entry)
+	if !stream.nativeRegister(token, session) {
+		cancel()
+		return "", ""
+	}
+	return session.entry, token
 }
 
 func (stream *nativeStreamServer) cencRange(ctx context.Context, session *nativeStreamSession, address string, start, end int64) (*http.Response, int64, error) {

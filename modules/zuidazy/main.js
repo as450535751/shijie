@@ -17,20 +17,25 @@ const desktopUA =
 
 const PAGE_SIZE = 20;
 
-// 分类 = 采集接口的 t 参数。id 一经发布不可更改（会写进用户数据）
+// 分类 = 采集接口的 t 参数。id 一经发布不可更改（会写进用户数据）。
+// group 是发现页的二级分组名：站点 ac=list 的 class[] 不带 type_pid，
+// 分组按站点导航的频道归属给出；综艺(4) 与 其他(4) 都不足五项，并成「综艺其他」。
 const CHANNELS = [
   {
     id: "movie",
     name: "电影",
+    group: "电影",
     genres: [
       ["6", "动作片"], ["7", "喜剧片"], ["8", "爱情片"], ["9", "科幻片"],
       ["10", "恐怖片"], ["11", "剧情片"], ["12", "战争片"], ["20", "纪录片"],
       ["39", "动画片"], ["70", "邵氏电影"], ["71", "Netflix电影"], ["62", "4K电影"],
+      ["51", "预告片"],
     ],
   },
   {
     id: "tv",
     name: "电视剧",
+    group: "电视剧",
     genres: [
       ["13", "国产剧"], ["14", "欧美剧"], ["15", "韩剧"], ["16", "日剧"],
       ["17", "港剧"], ["18", "台剧"], ["19", "泰剧"], ["23", "海外剧"],
@@ -40,6 +45,7 @@ const CHANNELS = [
   {
     id: "show",
     name: "综艺",
+    group: "综艺其他",
     genres: [
       ["25", "大陆综艺"], ["27", "港台综艺"], ["26", "日韩综艺"], ["28", "欧美综艺"],
     ],
@@ -47,6 +53,7 @@ const CHANNELS = [
   {
     id: "anime",
     name: "动漫",
+    group: "动漫",
     genres: [
       ["29", "国产动漫"], ["30", "日韩动漫"], ["31", "欧美动漫"], ["44", "港台动漫"],
       ["45", "海外动漫"], ["63", "有声动漫"],
@@ -55,24 +62,28 @@ const CHANNELS = [
   {
     id: "drama",
     name: "短剧",
+    group: "短剧",
     genres: [
       ["64", "女频恋爱"], ["65", "反转爽剧"], ["66", "古装仙侠"], ["67", "年代穿越"],
       ["68", "脑洞悬疑"], ["69", "现代都市"], ["73", "擦边短剧"], ["75", "漫剧"],
+      ["54", "爽文短剧"],
     ],
   },
   {
     id: "adult",
     name: "伦理",
+    group: "伦理",
     genres: [
-      ["57", "韩国伦理"], ["56", "港台三级"], ["58", "西方伦理"],
-      ["60", "两性课堂"], ["61", "写真热舞"],
+      ["57", "韩国伦理"], ["56", "港台三级"], ["58", "西方伦理"], ["59", "日本伦理"],
+      ["55", "伦理"], ["61", "写真热舞"],
     ],
   },
   {
     id: "other",
     name: "其他",
+    group: "综艺其他",
     genres: [
-      ["53", "影视解说"], ["50", "足球"], ["49", "篮球"],
+      ["53", "影视解说"], ["50", "足球"], ["49", "篮球"], ["74", "科普学习"],
     ],
   },
 ];
@@ -274,6 +285,10 @@ function dramaOfBrief(item, fallbackCategory) {
   const cover = absolute("", item.vod_pic);
   if (cover !== "") drama.cover = cover;
 
+  // 列表行也带上简介（ac=detail 会一起返回），压到一行短简介
+  const blurb = clean(item.vod_blurb);
+  if (blurb !== "" && !/^暂无/.test(blurb)) drama.intro = truncate(blurb, 120);
+
   const year = clean(item.vod_year);
   if (year !== "" && year !== "0") drama.onlineDate = year;
 
@@ -289,7 +304,11 @@ function dramaOfDetail(item, fallbackCategory) {
   if (drama === null) return null;
 
   const intro = clean(item.vod_content) || clean(item.vod_blurb);
-  if (intro !== "") drama.intro = intro;
+  if (intro !== "" && !/^暂无/.test(intro)) {
+    // 详情简介上限 600 字，超出按句读截断
+    drama.intro = truncate(intro, 600);
+    drama.desc = drama.intro;
+  }
 
   const tags = [];
   const pushTag = (value) => {
@@ -451,6 +470,39 @@ function bestVariant(text, baseUrl) {
   return variants[0].address;
 }
 
+// 同一份 master 里的多码率才是清晰度：展开成 variants（quality 填画面高度数字）
+function variantListOf(text, baseUrl) {
+  const lines = String(text || "").split(/\r?\n/);
+  const out = [];
+  let attributes = "";
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (line === "") continue;
+    if (line.indexOf("#EXT-X-STREAM-INF") === 0) {
+      attributes = line;
+      continue;
+    }
+    if (line.charAt(0) === "#" || attributes === "") continue;
+    const match = /RESOLUTION=(\d+)x(\d+)/i.exec(attributes);
+    const height = match ? Number(match[2]) : 0;
+    const address = downgrade(absoluteOf(baseUrl, line));
+    if (address !== "") {
+      out.push({ url: address, quality: height, qualityLabel: qualityLabelOf(height) });
+    }
+    attributes = "";
+  }
+  return out;
+}
+
+function qualityLabelOf(height) {
+  if (height >= 2160) return "4K";
+  if (height >= 1440) return "1440P";
+  if (height >= 1080) return "1080P";
+  if (height >= 720) return "720P";
+  if (height >= 480) return "480P";
+  return height > 0 ? height + "P" : "";
+}
+
 // 该 CDN 群只在 http 下稳定可达：清单主机 https 多数不通；分片主机只支持 TLS 1.0，
 // 播放器走 https 会握手失败。所以统一降成 http 取，并把分片地址一并改写。
 // 死线路（整台主机不可达）要尽快放弃，别让用户在播放前干等。
@@ -520,9 +572,11 @@ module.exports = {
       for (const genre of channel.genres) {
         items.push({
           id: channel.id + "-" + genre[0],
-          name: channel.name + " · " + genre[1],
-          // 频道归属写进 parent，供 validCategory 与列表回填使用
-          parent: channel.id,
+          name: genre[1],
+          // 频道只用于显示分组，不再拼进分类名。
+          // 站点的 class[] 不带 type_pid，没有真实层级，所以不声明 parent：
+          // 通道是模块自己合成的分组，不是站点的一级分类。
+          group: channel.group,
           typeId: genre[0],
         });
       }
@@ -566,13 +620,15 @@ module.exports = {
       for (const item of CHANNELS) {
         if (item.id !== channel) continue;
         for (const genre of item.genres) {
-          if (genre[0] === typeId) categoryName = item.name + " · " + genre[1];
+          if (genre[0] === typeId) categoryName = genre[1];
         }
       }
     }
 
+    // ac=detail 才会带回封面、备注、标签、简介；ac=list 只有 id/名称，
+    // 发现页会变成一排没有封面的文字行。
     const query =
-      "ac=list" + (typeId === "" ? "" : "&t=" + typeId) + "&pg=" + current;
+      "ac=detail" + (typeId === "" ? "" : "&t=" + typeId) + "&pg=" + current;
     const result = apiGetAnyBase(query);
     const data = result.data;
     const list = Array.isArray(data.list) ? data.list : [];
@@ -721,18 +777,24 @@ module.exports = {
     }
 
     if (isMaster(text)) {
-      const variant = bestVariant(text, plain);
-      if (variant === "") return { url: plain, referer: referer, quality: qualityFromUrl(plain) };
-      const variantText = fetchTextAny(variant, referer, 12000);
+      const variants = variantListOf(text, plain);
+      variants.sort((a, b) => b.quality - a.quality);
+      const top = variants.length > 0 ? variants[0] : null;
+      const target = top !== null ? top.url : bestVariant(text, plain);
+      if (target === "") return { url: plain, referer: referer, quality: qualityFromUrl(plain) };
+
+      const variantText = fetchTextAny(target, referer, 12000);
+      const media = {
+        url: target,
+        referer: referer,
+        quality: top !== null && top.quality > 0 ? top.quality : qualityFromUrl(target),
+      };
+      // 只有一个码率时不造 variants，避免清晰度菜单里出现一条「未知」
+      if (variants.length > 1) media.variants = variants;
       if (variantText !== "" && variantText.indexOf("#EXTM3U") === 0) {
-        return {
-          url: variant,
-          referer: referer,
-          quality: qualityFromUrl(variant),
-          playlist: fixPlaylist(variantText, variant),
-        };
+        media.playlist = fixPlaylist(variantText, target);
       }
-      return { url: variant, referer: referer, quality: qualityFromUrl(variant) };
+      return media;
     }
 
     return {

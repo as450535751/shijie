@@ -1,23 +1,22 @@
 {
   "id": "bilibili",
   "name": "哔哩哔哩",
-  "version": "1.0.3",
+  "version": "1.0.0",
   "runtime": "js",
   "api": 1,
   "adult": false,
-  "description": "B站视频源，支持热门、排行榜、番剧、搜索、弹幕、评论和独立账号登录。",
+  "description": "B站视频源：热门/排行榜浏览、搜索、多P选集、清晰度切换、弹幕、扫码登录。",
   "capabilities": [
     "search",
     "danmaku",
-    "comments",
-    "account"
+    "comments"
   ],
   "group": "video",
   "groupName": "影视",
   "entryName": "哔哩哔哩",
   "customAction": {
-    "label": "定制设置",
-    "description": "设置视频搜索排序"
+    "label": "登录",
+    "description": "扫码登录或粘贴 SESSDATA，解锁高清"
   },
   "baseUrl": "https://www.bilibili.com",
   "hosts": [

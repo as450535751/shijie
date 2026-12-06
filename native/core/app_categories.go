@@ -2,16 +2,35 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-
+	"fmt"
 	"sort"
 	"strings"
 )
 
 type Category struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Group string `json:"group,omitempty"`
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	Group              string `json:"group,omitempty"`
+	Parent             string `json:"parent,omitempty"`
+	NumberedPagination bool   `json:"numberedPagination,omitempty"`
+}
+
+func (item *Category) UnmarshalJSON(data []byte) error {
+	type category Category
+	row := struct {
+		category
+		Parent             json.RawMessage `json:"parent"`
+		NumberedPagination json.RawMessage `json:"numberedPagination"`
+	}{}
+	if err := json.Unmarshal(data, &row); err != nil {
+		return err
+	}
+	_ = json.Unmarshal(row.Parent, &row.category.Parent)
+	_ = json.Unmarshal(row.NumberedPagination, &row.category.NumberedPagination)
+	*item = Category(row.category)
+	return nil
 }
 
 func nativeCatalogKey(source, category string) string {
@@ -52,7 +71,7 @@ func ValidNativeCategory(source, category string) bool {
 	if category == "" {
 		return true
 	}
-	if len(category) > 128 || strings.ContainsAny(category, "|/\\\x00\r\n") {
+	if len(category) > 128 || strings.ContainsAny(category, "|\x00\r\n") {
 		return false
 	}
 	if descriptor, ok := registeredDescriptor(source); ok {
@@ -92,17 +111,22 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 	if !ok {
 		return nil, errors.New("请选择有效站源")
 	}
-	version := providerModuleVersion(p)
+	revision, legacyVersion := categoryCacheRevision(p)
 	engine.mu.Lock()
 	cached := append([]Category{}, engine.categoryOptions[source]...)
-	current := engine.categoryVersions[source] == version
+	cachedRevision := engine.categoryVersions[source]
 	engine.mu.Unlock()
-	if len(cached) > 1 && current && !force {
+	if len(cached) > 1 && cachedRevision == revision && !force {
 		return cached, nil
 	}
 	categories, err := p.Categories(ctx, force)
+	incomplete := errors.Is(err, ErrCategoriesIncomplete)
+	if !force && len(cached) > 1 && cachedRevision == legacyVersion && ctx.Err() == nil &&
+		(len(categories) == 0 || (err != nil && !incomplete)) {
+		return cached, nil
+	}
 	all = append(all, categories...)
-	if errors.Is(err, ErrCategoriesIncomplete) {
+	if incomplete {
 		return all, nil
 	}
 	if err != nil {
@@ -111,11 +135,11 @@ func (engine *nativeEngine) nativeCategories(ctx context.Context, source string,
 	if len(all) == 1 {
 		return nil, errors.New("站源暂未返回内容分类，请稍后重试")
 	}
-	engine.rememberCategories(source, version, all)
+	engine.rememberCategories(source, revision, all)
 	return all, nil
 }
 
-func (engine *nativeEngine) rememberCategories(source, version string, all []Category) {
+func (engine *nativeEngine) rememberCategories(source, revision string, all []Category) {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	if engine.categoryOptions == nil {
@@ -125,13 +149,16 @@ func (engine *nativeEngine) rememberCategories(source, version string, all []Cat
 		engine.categoryVersions = map[string]string{}
 	}
 	engine.categoryOptions[source] = all
-	engine.categoryVersions[source] = version
+	engine.categoryVersions[source] = revision
 	engine.writeCatalogDiskLocked()
 }
 
-func providerModuleVersion(p Provider) string {
-	if module, ok := p.(*jsProvider); ok {
-		return module.module.manifest.Version
+func categoryCacheRevision(p Provider) (revision, legacyVersion string) {
+	if provider, ok := p.(*jsProvider); ok {
+		if provider.bundledNumberedCategories() {
+			return fmt.Sprintf("3:%x", provider.module.revision), provider.module.manifest.Version
+		}
+		return fmt.Sprintf("2:%x", provider.module.revision), provider.module.manifest.Version
 	}
-	return ""
+	return "2:", ""
 }

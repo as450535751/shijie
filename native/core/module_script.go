@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
@@ -18,11 +19,15 @@ const (
 	moduleInstanceLimit = 4
 	moduleCallTimeout   = 60 * time.Second
 	moduleQuickTimeout  = 5 * time.Second
+	moduleRedirectLimit = 512
 )
 
 var moduleInvoker = goja.MustCompile("module-invoker", `(function(exports) {
 	return function(name, encoded) {
+		var optional = name.charAt(0) === "?";
+		if (optional) name = name.slice(1);
 		var target = exports[name];
+		if (optional && typeof target !== "function") return "null";
 		if (typeof target !== "function") throw new Error("模块未导出函数 " + name);
 		var result = target.apply(exports, JSON.parse(encoded));
 		if (result instanceof Promise) throw new Error("模块函数 " + name + " 不能是异步函数");
@@ -37,7 +42,11 @@ type jsProvider struct {
 	slots     chan struct{}
 	idle      chan *jsInstance
 	cacheMu   sync.Mutex
+	stateMu   sync.Mutex
 	cache     map[string]moduleCacheEntry
+	session   *moduleSession
+	site      atomic.Pointer[string]
+	grant     atomic.Pointer[string]
 }
 
 type jsInstance struct {
@@ -65,16 +74,19 @@ type jsFetchRequest struct {
 
 type jsFetchResponse struct {
 	Status    int                 `json:"status"`
+	Code      string              `json:"code"`
 	Headers   map[string][]string `json:"headers"`
 	Body      any                 `json:"body"`
+	URL       string              `json:"url"`
 	Blocked   bool                `json:"blocked"`
 	Oversized bool                `json:"oversized"`
 }
 
 type jsDramaPage struct {
-	Items   []Drama `json:"items"`
-	HasMore bool    `json:"hasMore"`
-	Warning string  `json:"warning"`
+	Items      []Drama         `json:"items"`
+	HasMore    bool            `json:"hasMore"`
+	Warning    string          `json:"warning"`
+	Pagination json.RawMessage `json:"pagination"`
 }
 
 type jsDetail struct {
@@ -178,6 +190,10 @@ func moduleMedia(media ProviderMedia) jsMedia {
 func (module *jsModule) provider(host Host) Provider {
 	p := &jsProvider{module: module, host: host, exclusive: make(chan struct{}, 1), cache: map[string]moduleCacheEntry{},
 		slots: make(chan struct{}, moduleInstanceLimit), idle: make(chan *jsInstance, moduleInstanceLimit)}
+	if module.manifest.SessionCookies {
+		p.session = newModuleSession(p.allowedAddress)
+	}
+	p.loadSiteGrant()
 	module.active.Store(p)
 	return p
 }
@@ -206,6 +222,7 @@ func (p *jsProvider) Categories(ctx context.Context, force bool) ([]Category, er
 	}
 	var categories []Category
 	if json.Unmarshal(raw, &categories) == nil {
+		p.applyBundledNumberedCategories(categories)
 		return categories, nil
 	}
 	var partial struct {
@@ -215,6 +232,7 @@ func (p *jsProvider) Categories(ctx context.Context, force bool) ([]Category, er
 	if err := json.Unmarshal(raw, &partial); err != nil {
 		return nil, err
 	}
+	p.applyBundledNumberedCategories(partial.Items)
 	if partial.Incomplete {
 		return partial.Items, ErrCategoriesIncomplete
 	}
@@ -222,14 +240,23 @@ func (p *jsProvider) Categories(ctx context.Context, force bool) ([]Category, er
 }
 
 func (p *jsProvider) CatalogPage(ctx context.Context, page int, category string) ([]Drama, bool, error) {
+	items, more, _, err := p.catalogPageWithPagination(ctx, page, category)
+	return items, more, err
+}
+
+func (p *jsProvider) catalogPageWithPagination(ctx context.Context, page int, category string) ([]Drama, bool, *CatalogPagination, error) {
 	var result jsDramaPage
 	if err := p.call(ctx, "catalogPage", &result, page, category); err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	if result.Warning != "" {
-		return result.Items, result.HasMore, errors.New(result.Warning)
+		return result.Items, result.HasMore, nil, errors.New(result.Warning)
 	}
-	return result.Items, result.HasMore, nil
+	var pagination *CatalogPagination
+	if json.Unmarshal(result.Pagination, &pagination) != nil {
+		pagination = nil
+	}
+	return result.Items, result.HasMore, pagination, nil
 }
 
 func (p *jsProvider) Search(ctx context.Context, page int, query string) ([]Drama, bool, error) {
@@ -324,7 +351,7 @@ func (p *jsProvider) acquire(ctx context.Context) (*jsInstance, error) {
 	case instance := <-p.idle:
 		return instance, nil
 	case p.slots <- struct{}{}:
-		instance, err := p.newInstance()
+		instance, err := p.newInstance(ctx)
 		if err != nil {
 			<-p.slots
 		}
@@ -334,10 +361,21 @@ func (p *jsProvider) acquire(ctx context.Context) (*jsInstance, error) {
 	}
 }
 
-func (p *jsProvider) newInstance() (*jsInstance, error) {
+func (p *jsProvider) newInstance(ctx context.Context) (*jsInstance, error) {
 	vm := goja.New()
 	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
-	instance := &jsInstance{vm: vm, ctx: context.Background()}
+	instance := &jsInstance{vm: vm, ctx: ctx}
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		vm.Interrupt(ctx.Err())
+		close(interrupted)
+	})
+	defer func() {
+		if !stop() {
+			<-interrupted
+		}
+		vm.ClearInterrupt()
+	}()
 	module, exports := vm.NewObject(), vm.NewObject()
 	if err := module.Set("exports", exports); err != nil {
 		return nil, err
@@ -376,7 +414,7 @@ func (p *jsProvider) hostObject(instance *jsInstance) *goja.Object {
 				body = instance.bytesOf(request.Body)
 			}
 			response, err := p.fetch(instance.ctx, request, body)
-			result := jsFetchResponse{Status: response.Status, Body: string(response.Body), Blocked: response.Blocked, Oversized: response.Oversized}
+			result := jsFetchResponse{Status: response.Status, Code: response.Code, Body: string(response.Body), URL: response.URL, Blocked: response.Blocked, Oversized: response.Oversized}
 			if err != nil {
 				instance.failResponse(err, result)
 			}
@@ -394,7 +432,47 @@ func (p *jsProvider) hostObject(instance *jsInstance) *goja.Object {
 			return response
 		},
 		"parseUrl":      parseModuleURL,
-		"preferredSite": func() string { return p.host.PreferredSite(id) },
+		"preferredSite": p.preferredSite,
+		"resolveRedirects": func(urls goja.Value) goja.Value {
+			var list []string
+			if err := instance.decode(urls, &list); err != nil {
+				instance.fail(err, false)
+			}
+			if len(list) > moduleRedirectLimit {
+				instance.fail(fmt.Errorf("重定向解析数量超过上限 %d", moduleRedirectLimit), false)
+			}
+			for _, raw := range list {
+				if err := p.allowedAddress(raw); err != nil {
+					instance.fail(err, false)
+				}
+			}
+			resolved := make([]string, len(list))
+			copy(resolved, list)
+			if len(list) == 0 {
+				return instance.vm.ToValue(resolved)
+			}
+			var wait sync.WaitGroup
+			limit := make(chan struct{}, 8)
+			for index := range list {
+				select {
+				case limit <- struct{}{}:
+				case <-instance.ctx.Done():
+					wait.Wait()
+					instance.fail(instance.ctx.Err(), false)
+				}
+				wait.Add(1)
+				go func(index int) {
+					defer wait.Done()
+					defer func() { <-limit }()
+					if final, err := p.host.ResolveRedirect(instance.ctx, list[index]); err == nil && final != "" {
+						resolved[index] = final
+					}
+				}(index)
+			}
+			wait.Wait()
+			return instance.vm.ToValue(resolved)
+		},
+		"rememberSite": p.rememberSite,
 		"fetchPlaylist": func(request jsPlaylistRequest) (jsPlaylist, error) {
 			return p.fetchPlaylist(instance.ctx, request)
 		},
@@ -427,10 +505,14 @@ func (p *jsProvider) hostObject(instance *jsInstance) *goja.Object {
 			return moduleMedia(prepared), err
 		},
 		"loadState": func(name string) (string, error) {
+			p.stateMu.Lock()
+			defer p.stateMu.Unlock()
 			data, err := p.host.LoadState(moduleStatePrefix + id + "-" + name)
 			return string(data), err
 		},
 		"saveState": func(name, value string) error {
+			p.stateMu.Lock()
+			defer p.stateMu.Unlock()
 			return p.host.SaveState(moduleStatePrefix+id+"-"+name, []byte(value))
 		},
 		"log": func(message string) {
@@ -455,6 +537,17 @@ func (instance *jsInstance) failResponse(err error, response jsFetchResponse) {
 	var backoff *RequestBackoff
 	_ = failure.Set("backoff", errors.As(err, &backoff))
 	_ = failure.Set("oversized", response.Oversized)
+	var statusFailure sourceResponseError
+	if code := sourceErrorCode(err); code != "" {
+		response.Code = code
+	}
+	if errors.As(err, &statusFailure) {
+		if response.Status == 0 {
+			response.Status = statusFailure.status
+		}
+		response.Blocked = response.Blocked || statusFailure.blocked()
+	}
+	_ = failure.Set("code", response.Code)
 	_ = failure.Set("status", response.Status)
 	_ = failure.Set("body", response.Body)
 	_ = failure.Set("blocked", response.Blocked)
@@ -479,13 +572,16 @@ func parseModuleURL(raw string) (jsURL, error) {
 
 func (p *jsProvider) allowedAddress(raw string) error {
 	address, err := url.Parse(raw)
-	if err != nil || address.Scheme != "https" && address.Scheme != "http" || address.Hostname() == "" {
+	if err != nil || address.Scheme != "https" && address.Scheme != "http" || address.Hostname() == "" || address.User != nil {
 		return errors.New("请求地址无效")
 	}
-	if !p.module.allowsHost(address.Hostname()) {
-		return fmt.Errorf("模块清单未声明访问 %s", address.Hostname())
+	if p.module.allowsHost(address.Hostname()) {
+		return nil
 	}
-	return nil
+	if _, ok := p.grantedOrigin(address); ok {
+		return nil
+	}
+	return fmt.Errorf("模块清单未声明访问 %s", address.Hostname())
 }
 
 func (p *jsProvider) fetchPlaylist(ctx context.Context, request jsPlaylistRequest) (jsPlaylist, error) {
@@ -495,8 +591,14 @@ func (p *jsProvider) fetchPlaylist(ctx context.Context, request jsPlaylistReques
 }
 
 func (p *jsProvider) fetchText(ctx context.Context, request jsTextRequest) (jsTextResponse, error) {
+	ctx = context.WithValue(ctx, moduleFetchTraceKey{}, moduleFetchTrace(p.logFetch))
 	if err := p.allowedAddress(request.URL); err != nil {
 		return jsTextResponse{}, err
+	}
+	if address, _ := url.Parse(request.URL); address != nil {
+		if _, ok := p.grantedOrigin(address); ok {
+			return p.siteGrantText(ctx, request)
+		}
 	}
 	var mirrors []string
 	for _, mirror := range request.Mirrors {
@@ -504,19 +606,31 @@ func (p *jsProvider) fetchText(ctx context.Context, request jsTextRequest) (jsTe
 			mirrors = append(mirrors, mirror)
 		}
 	}
-	response, err := p.host.FetchText(ctx, TextRequest{URL: request.URL, Referer: request.Referer, UserAgent: request.UserAgent,
+	response, err := p.host.FetchText(p.withSession(ctx), TextRequest{URL: request.URL, Referer: request.Referer, UserAgent: request.UserAgent,
 		Cookie: request.Cookie, NoCache: request.NoCache, Body: moduleBody(request.Body), Mirrors: mirrors})
 	return jsTextResponse{Body: response.Body, URL: response.URL}, err
 }
 
-func (p *jsProvider) fetch(ctx context.Context, request jsFetchRequest, body []byte) (HTTPResponse, error) {
+func (p *jsProvider) fetch(ctx context.Context, request jsFetchRequest, body []byte) (response HTTPResponse, failure error) {
+	started := time.Now()
+	defer func() { p.logFetch(request.Method, request.URL, started, response, failure) }()
 	if err := p.allowedAddress(request.URL); err != nil {
 		return HTTPResponse{}, err
+	}
+	if address, _ := url.Parse(request.URL); address != nil {
+		if _, ok := p.grantedOrigin(address); ok {
+			response, _, err := siteGrantRequest(ctx, p.siteGrantClient(), HTTPRequest{
+				Label: p.module.manifest.Name, Method: request.Method, URL: request.URL, Header: request.Headers,
+				Body: body, Timeout: time.Duration(request.TimeoutMS) * time.Millisecond, Limit: request.Limit,
+				FollowRedirects: request.FollowRedirects, AnyStatus: request.AnyStatus, AcceptJSONStatus: request.AcceptStatus,
+			})
+			return response, err
+		}
 	}
 	if request.Background {
 		ctx = context.WithValue(ctx, BackgroundCatalogKey{}, true)
 	}
-	return p.host.Fetch(ctx, HTTPRequest{
+	return p.host.Fetch(p.withSession(ctx), HTTPRequest{
 		Label: p.module.manifest.Name, Method: request.Method, URL: request.URL, Header: request.Headers,
 		Body: body, Timeout: time.Duration(request.TimeoutMS) * time.Millisecond, Limit: request.Limit,
 		FollowRedirects: request.FollowRedirects, AnyStatus: request.AnyStatus, AcceptJSONStatus: request.AcceptStatus, Ticket: request.Ticket,

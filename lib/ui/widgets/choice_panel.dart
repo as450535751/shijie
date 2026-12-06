@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
 import '../app_scope.dart';
+import '../theme/operation_skin.dart';
 import 'focus_ring.dart';
 
 class ChoiceOption<T> {
@@ -43,6 +44,12 @@ class ChoiceGrid {
   );
 }
 
+double categoryButtonHeight(FormFactor form) => switch (form) {
+  FormFactor.phone => 38,
+  FormFactor.pad || FormFactor.window => 34,
+  FormFactor.television => 40,
+};
+
 typedef ChoiceAction = ({String label, IconData icon, VoidCallback onPressed});
 
 Future<T?> showChoicePanel<T>({
@@ -51,9 +58,14 @@ Future<T?> showChoicePanel<T>({
   required List<ChoiceOption<T>> options,
   required T? selected,
   required ChoiceGrid grid,
-  ChoiceAction? action,
+  List<ChoiceAction>? actions,
+  WidgetBuilder? body,
+  bool compact = false,
+  bool showCount = true,
+  Widget? headerTrailing,
 }) {
   final form = AppScope.formFactorOf(context);
+  final frosted = OperationSkin.isFrosted(Theme.of(context));
   Widget panel(BuildContext context) => _ChoicePanel<T>(
     form: form,
     title: title,
@@ -64,18 +76,31 @@ Future<T?> showChoicePanel<T>({
       FormFactor.pad || FormFactor.window => grid.wide,
       FormFactor.television => grid.television,
     },
-    action: action,
+    actions: actions,
+    body: body,
+    compact: compact,
+    showCount: showCount,
+    headerTrailing: headerTrailing,
   );
   switch (form) {
     case FormFactor.phone:
       return showModalBottomSheet<T>(
         context: context,
         isScrollControlled: true,
-        showDragHandle: true,
+        showDragHandle: !frosted,
         useSafeArea: true,
         constraints: const BoxConstraints(maxHeight: 640),
-        backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
-        builder: panel,
+        backgroundColor: frosted
+            ? Colors.transparent
+            : Theme.of(context).colorScheme.surfaceContainerLow,
+        builder: frosted
+            ? (context) => FrostedSurface(
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(22),
+                ),
+                child: panel(context),
+              )
+            : panel,
       );
     case FormFactor.pad || FormFactor.window:
       return showAnchoredPanel<T>(
@@ -92,18 +117,28 @@ Future<T?> showChoicePanel<T>({
         ).modalBarrierDismissLabel,
         barrierColor: Colors.black54,
         transitionDuration: const Duration(milliseconds: 220),
-        pageBuilder: (context, _, _) => Align(
-          alignment: Alignment.centerRight,
-          child: Material(
-            color: Theme.of(context).colorScheme.surfaceContainerLow,
-            elevation: 8,
-            child: SizedBox(
-              width: grid.televisionWidth,
-              height: double.infinity,
-              child: panel(context),
-            ),
-          ),
-        ),
+        pageBuilder: (context, _, _) {
+          final content = SizedBox(
+            width: grid.televisionWidth,
+            height: double.infinity,
+            child: panel(context),
+          );
+          return Align(
+            alignment: Alignment.centerRight,
+            child: frosted
+                ? FrostedSurface(
+                    borderRadius: const BorderRadius.horizontal(
+                      left: Radius.circular(22),
+                    ),
+                    child: content,
+                  )
+                : Material(
+                    color: Theme.of(context).colorScheme.surfaceContainerLow,
+                    elevation: 8,
+                    child: content,
+                  ),
+          );
+        },
         transitionBuilder: (_, animation, _, child) => SlideTransition(
           position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(
             CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
@@ -140,14 +175,24 @@ class _ChoicePanel<T> extends StatefulWidget {
     required this.options,
     required this.selected,
     required this.columns,
-    required this.action,
+    required this.actions,
+    required this.compact,
+    required this.showCount,
+    this.body,
+    this.headerTrailing,
   });
   final FormFactor form;
+  final bool compact;
+  final bool showCount;
   final String title;
   final List<ChoiceOption<T>> options;
   final T? selected;
   final int columns;
-  final ChoiceAction? action;
+  final List<ChoiceAction>? actions;
+
+  final Widget? headerTrailing;
+
+  final WidgetBuilder? body;
 
   @override
   State<_ChoicePanel<T>> createState() => _ChoicePanelState<T>();
@@ -158,39 +203,56 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
 
   @override
   Widget build(BuildContext context) {
-    final _ChoicePanel(:form, :title, :options, :selected, :columns, :action) =
-        widget;
+    final _ChoicePanel(
+      :form,
+      :title,
+      :options,
+      :selected,
+      :columns,
+      :actions,
+      :compact,
+      :showCount,
+    ) = widget;
     final text = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
     final television = form == FormFactor.television;
     final spacing = television ? 12.0 : 8.0;
-    final grouped = options.any((option) => option.group.isNotEmpty);
+    final custom = widget.body;
+    final grouped =
+        custom == null && options.any((option) => option.group.isNotEmpty);
     final groups = <String, List<ChoiceOption<T>>>{};
-    for (final option in options) {
-      (groups[option.group] ??= []).add(option);
+    if (grouped) {
+      for (final option in options) {
+        (groups[option.group] ??= []).add(option);
+      }
     }
-    final activeGroup =
-        _activeGroup ??
-        options
-            .where((option) => option.value == selected)
-            .firstOrNull
-            ?.group ??
-        groups.keys.firstOrNull;
-    final visible = groups[activeGroup] ?? options;
+    final visible = groups[_activeGroup] ?? options;
+    Widget groupChip(String? group, String label, int count) => ChoiceChip(
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: compact ? MaterialTapTargetSize.shrinkWrap : null,
+      showCheckmark: false,
+      label: Text('$label $count'),
+      selected: group == _activeGroup,
+      selectedColor: colors.primary.withValues(alpha: 0.16),
+      onSelected: (_) => setState(() => _activeGroup = group),
+    );
     final delegate = SliverGridDelegateWithFixedCrossAxisCount(
       crossAxisCount: columns,
-      mainAxisSpacing: spacing,
+      mainAxisSpacing: compact ? 4 : spacing,
       crossAxisSpacing: spacing,
-      mainAxisExtent: switch (form) {
-        FormFactor.phone => 44,
-        FormFactor.pad || FormFactor.window => 36,
-        FormFactor.television => 48,
-      },
+      mainAxisExtent: compact
+          ? categoryButtonHeight(form)
+          : switch (form) {
+              FormFactor.phone => 44,
+              FormFactor.pad || FormFactor.window => 36,
+              FormFactor.television => 48,
+            },
     );
     Widget cell(ChoiceOption<T> option) => _ChoiceCell<T>(
       option: option,
       selected: option.value == selected,
       form: form,
+      compact: compact,
     );
     final header = Row(
       children: [
@@ -208,14 +270,17 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                           : 17,
                     ),
               ),
-              Text(
-                tr('{0} 个', [options.length]),
-                style: (television ? text.bodyMedium : text.bodySmall)
-                    ?.copyWith(color: colors.onSurfaceVariant),
-              ),
+              if (showCount)
+                Text(
+                  tr('{0} 个', [options.length]),
+                  style: (television ? text.bodyMedium : text.bodySmall)
+                      ?.copyWith(color: colors.onSurfaceVariant),
+                ),
             ],
           ),
         ),
+        if (widget.headerTrailing case final trailing?)
+          Padding(padding: const EdgeInsets.only(left: 8), child: trailing),
         if (form == FormFactor.phone)
           IconButton(
             tooltip: tr('关闭'),
@@ -226,7 +291,12 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
     );
     return Padding(
       padding: switch (form) {
-        FormFactor.phone => const EdgeInsets.fromLTRB(16, 0, 4, 20),
+        FormFactor.phone => EdgeInsets.fromLTRB(
+          16,
+          0,
+          4,
+          20 + (custom == null ? 0 : MediaQuery.viewInsetsOf(context).bottom),
+        ),
         FormFactor.pad ||
         FormFactor.window => const EdgeInsets.fromLTRB(16, 12, 16, 12),
         FormFactor.television => const EdgeInsets.fromLTRB(32, 36, 48, 32),
@@ -236,56 +306,70 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           header,
-          SizedBox(height: television ? 20 : 12),
-          if (grouped)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
-              child: Row(
-                spacing: 8,
-                children: [
-                  for (final entry in groups.entries)
-                    ChoiceChip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text(
-                        '${entry.key.isEmpty ? '默认' : entry.key} ${entry.value.length}',
+          SizedBox(height: compact || !showCount ? 6 : (television ? 20 : 12)),
+          if (custom != null)
+            Flexible(
+              child: Padding(
+                padding: EdgeInsets.only(
+                  right: form == FormFactor.phone ? 12 : 0,
+                ),
+                child: custom(context),
+              ),
+            )
+          else ...[
+            if (grouped)
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    groupChip(null, tr('全部'), options.length),
+                    for (final entry in groups.entries)
+                      groupChip(
+                        entry.key,
+                        entry.key.isEmpty ? tr('未分组') : entry.key,
+                        entry.value.length,
                       ),
-                      selected: entry.key == activeGroup,
-                      selectedColor: colors.primary.withValues(alpha: 0.16),
-                      onSelected: (_) =>
-                          setState(() => _activeGroup = entry.key),
-                    ),
-                ],
+                  ],
+                ),
+              ),
+            Flexible(
+              child: Padding(
+                padding: EdgeInsets.only(
+                  right: form == FormFactor.phone ? 12 : 0,
+                ),
+                child: GridView.builder(
+                  key: ValueKey(_activeGroup),
+                  shrinkWrap: true,
+                  padding: EdgeInsets.all(television ? 12 : 6),
+                  gridDelegate: delegate,
+                  itemCount: visible.length,
+                  itemBuilder: (context, index) => cell(visible[index]),
+                ),
               ),
             ),
-          Flexible(
-            child: Padding(
-              padding: EdgeInsets.only(
-                right: form == FormFactor.phone ? 12 : 0,
-              ),
-              child: GridView.builder(
-                key: ValueKey(activeGroup),
-                shrinkWrap: true,
-                padding: EdgeInsets.all(television ? 12 : 6),
-                gridDelegate: delegate,
-                itemCount: visible.length,
-                itemBuilder: (context, index) => cell(visible[index]),
-              ),
-            ),
-          ),
-          if (action case final action?)
+          ],
+          if (actions case final actions? when actions.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: FocusRing(
-                radius: 999,
-                child: TextButton.icon(
-                  onPressed: () {
-                    Navigator.pop(context);
-                    action.onPressed();
-                  },
-                  icon: Icon(action.icon),
-                  label: Text(action.label),
-                ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final action in actions)
+                    FocusRing(
+                      radius: 999,
+                      child: TextButton.icon(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          action.onPressed();
+                        },
+                        icon: Icon(action.icon),
+                        label: Text(action.label),
+                      ),
+                    ),
+                ],
               ),
             ),
         ],
@@ -299,10 +383,12 @@ class _ChoiceCell<T> extends StatelessWidget {
     required this.option,
     required this.selected,
     required this.form,
+    required this.compact,
   });
   final ChoiceOption<T> option;
   final bool selected;
   final FormFactor form;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -312,6 +398,16 @@ class _ChoiceCell<T> extends StatelessWidget {
       FormFactor.pad || FormFactor.window => 10.0,
       FormFactor.television => 14.0,
     };
+    final label = Text(
+      option.label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: form == FormFactor.television ? 15 : 14,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        color: selected ? colors.onSecondaryContainer : colors.onSurface,
+      ),
+    );
     return FocusRing(
       radius: radius,
       child: Material(
@@ -332,18 +428,9 @@ class _ChoiceCell<T> extends StatelessWidget {
             child: Center(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: Text(
-                  option.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: form == FormFactor.television ? 15 : 14,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: selected
-                        ? colors.onSecondaryContainer
-                        : colors.onSurface,
-                  ),
-                ),
+                child: compact
+                    ? FittedBox(fit: BoxFit.scaleDown, child: label)
+                    : label,
               ),
             ),
           ),
@@ -378,16 +465,21 @@ class _AnchoredRoute<T> extends PopupRoute<T> {
     final colors = Theme.of(context).colorScheme;
     return CustomSingleChildLayout(
       delegate: _AnchoredLayout(anchor, width),
-      child: Material(
-        color: colors.surfaceContainerHigh,
-        elevation: 6,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: colors.outlineVariant),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: builder(context),
-      ),
+      child: OperationSkin.isFrosted(Theme.of(context))
+          ? FrostedSurface(
+              borderRadius: BorderRadius.circular(16),
+              child: builder(context),
+            )
+          : Material(
+              color: colors.surfaceContainerHigh,
+              elevation: 6,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: colors.outlineVariant),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: builder(context),
+            ),
     );
   }
 
@@ -411,22 +503,24 @@ class _AnchoredLayout extends SingleChildLayoutDelegate {
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
-    final top = anchor.bottom + 6;
     return BoxConstraints(
       maxWidth: math.min(width, constraints.maxWidth - _margin * 2),
       minWidth: math.min(width, constraints.maxWidth - _margin * 2),
-      maxHeight: math.max(0, constraints.maxHeight - top - _margin),
+      maxHeight: math.max(0, constraints.maxHeight - _margin * 2),
     );
   }
 
   @override
-  Offset getPositionForChild(Size size, Size childSize) => Offset(
-    (anchor.right - childSize.width).clamp(
-      _margin,
-      math.max(_margin, size.width - childSize.width - _margin),
-    ),
-    anchor.bottom + 6,
-  );
+  Offset getPositionForChild(Size size, Size childSize) {
+    final maxTop = math.max(_margin, size.height - childSize.height - _margin);
+    return Offset(
+      (anchor.right - childSize.width).clamp(
+        _margin,
+        math.max(_margin, size.width - childSize.width - _margin),
+      ),
+      math.min(anchor.bottom + 6, maxTop),
+    );
+  }
 
   @override
   bool shouldRelayout(_AnchoredLayout oldDelegate) =>

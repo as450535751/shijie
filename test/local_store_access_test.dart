@@ -44,6 +44,117 @@ void main() {
   final hongguo = drama('1', title: '红果剧');
   final huangdou = drama('2', source: 'huangdou', title: '黄豆剧');
 
+  test(
+    'hiding a source group removes it from the discover source list',
+    () async {
+      final store = await openStore();
+      final installed = SourceSite.allValues;
+      addTearDown(() => SourceSite.install(installed));
+      SourceSite.install([
+        const SourceSite(
+          'tvbox_a',
+          'A',
+          '',
+          group: 'tvbox_abc',
+          available: true,
+        ),
+        const SourceSite(
+          'tvbox_b',
+          'B',
+          '',
+          group: 'tvbox_abc',
+          available: true,
+        ),
+      ]);
+      expect(store.catalogSources.map((site) => site.id), [
+        'tvbox_a',
+        'tvbox_b',
+      ]);
+
+      await store.setSourceGroupHidden('tvbox_abc', true);
+      expect(store.sourceGroupHidden('tvbox_abc'), isTrue);
+      expect(store.catalogSources, isEmpty);
+
+      await store.setSourceGroupHidden('tvbox_abc', false);
+      expect(store.sourceGroupHidden('tvbox_abc'), isFalse);
+      expect(store.catalogSources.map((site) => site.id), [
+        'tvbox_a',
+        'tvbox_b',
+      ]);
+    },
+  );
+
+  test(
+    'Discover only lists the netdisk group while an account is ready',
+    () async {
+      final store = await openStore();
+      final installed = SourceSite.allValues;
+      addTearDown(() => SourceSite.install(installed));
+      const netdisk = SourceSite(
+        'netdisk',
+        '网盘分享',
+        '',
+        group: 'netdisk',
+        groupLabel: '网盘',
+      );
+      const tvbox = SourceSite('tvbox_test', 'TVBox', '', group: 'tvbox_test');
+      SourceSite.install([netdisk, tvbox]);
+
+      expect(store.showInCatalog(netdisk), isFalse);
+      expect(store.catalogSources, [tvbox]);
+      expect(store.explorationSourceGroups, isNot(contains('网盘')));
+      expect(store.source, tvbox.id);
+
+      var updates = 0;
+      store.addListener(() => updates++);
+      store.updateNetdiskReady(true);
+      store.updateNetdiskReady(true);
+      expect(updates, 1);
+      expect(store.showInCatalog(netdisk), isTrue);
+      expect(store.catalogSources, contains(netdisk));
+      expect(store.explorationSourceGroups, contains('网盘'));
+      await store.setSource(netdisk.id);
+      expect(store.source, netdisk.id);
+
+      store.updateNetdiskReady(false);
+      expect(store.catalogSources, [tvbox]);
+      expect(store.explorationSourceGroups, isNot(contains('网盘')));
+      expect(store.source, tvbox.id);
+      expect(store.allowsSource(netdisk.id), isTrue);
+    },
+  );
+
+  test(
+    'queued Discover completion preference changes preserve both options',
+    () async {
+      final store = await openStore();
+      await Future.wait([
+        store.setDiscoveryCompletionPreferences(recommend: true),
+        store.setDiscoveryCompletionPreferences(returnAutomatically: false),
+      ]);
+      expect(store.playbackPreferences.recommendOnDiscoveryCompletion, isTrue);
+      expect(store.playbackPreferences.returnToDiscoveryOnCompletion, isFalse);
+    },
+  );
+
+  test('discovery skips saved live-only sources', () async {
+    final store = await openStore();
+    final installed = SourceSite.allValues;
+    addTearDown(() => SourceSite.install(installed));
+    const live = SourceSite('live-test', 'Live', '', group: 'live', live: true);
+    const mixed = SourceSite('mixed-test', 'Mixed', '', live: true);
+    SourceSite.install([live, mixed]);
+    await store.setSource(live.id);
+
+    expect(store.catalogSources.map((site) => site.id), [mixed.id]);
+    expect(store.source, mixed.id);
+    expect(store.allowsSource(live.id), isTrue);
+
+    SourceSite.install([live]);
+    expect(store.source, isEmpty);
+    expect(store.allowsSource(live.id), isTrue);
+  });
+
   group('profiles', () {
     test('users need an administrator password first', () async {
       final store = await openStore();
@@ -135,7 +246,9 @@ void main() {
         download: false,
         browse: false,
       );
-      final child = store.profiles.firstWhere((profile) => profile.name == '孩子');
+      final child = store.profiles.firstWhere(
+        (profile) => profile.name == '孩子',
+      );
       expect(child.browse, isFalse);
       expect(store.canBrowse, isTrue);
 
@@ -177,11 +290,7 @@ void main() {
       expect(store.canManageOtherFollows, isTrue);
       expect(await store.profilesFollowing(hongguo.id), isEmpty);
 
-      await store.setFavoriteForProfile(
-        visitor.id,
-        hongguo,
-        following: true,
-      );
+      await store.setFavoriteForProfile(visitor.id, hongguo, following: true);
       expect(await store.profilesFollowing(hongguo.id), {visitor.id});
       expect(store.favorites, isEmpty);
 
@@ -194,17 +303,10 @@ void main() {
       expect(store.canManageOtherFollows, isFalse);
       expect(store.favorites.single.id, hongguo.id);
       expect(store.following(hongguo.id), isNotNull);
-      await expectLater(
-        store.profilesFollowing(hongguo.id),
-        throwsStateError,
-      );
+      await expectLater(store.profilesFollowing(hongguo.id), throwsStateError);
 
       await store.switchProfile('default', pin: 'abcdef12');
-      await store.setFavoriteForProfile(
-        visitor.id,
-        hongguo,
-        following: false,
-      );
+      await store.setFavoriteForProfile(visitor.id, hongguo, following: false);
       expect(await store.profilesFollowing(hongguo.id), isEmpty);
 
       await store.switchProfile(visitor.id);

@@ -31,37 +31,47 @@ type nativeStreamAsset struct {
 	total       int64
 	etag        string
 	modified    string
+	prefetched  bool
 }
 
 type nativeStreamSession struct {
-	origin       string
-	credentials  *MediaCredentials
-	source       string
-	mu           sync.Mutex
-	assets       map[string]nativeStreamAsset
-	referer      string
-	key          []byte
-	ctx          context.Context
-	cancel       context.CancelFunc
-	lastUsed     time.Time
-	diagnosticID string
-	cencKey      []byte
-	cencAuto     bool
-	cencMu       sync.Mutex
-	cenc         *cencLayout
+	origin            string
+	credentials       *MediaCredentials
+	source            string
+	mu                sync.Mutex
+	assets            map[string]nativeStreamAsset
+	referer           string
+	key               []byte
+	ctx               context.Context
+	cancel            context.CancelFunc
+	lastUsed          time.Time
+	pinned            bool
+	entry             string
+	prefetchedBytes   int64
+	prefetchedSeconds float64
+	warmMediaHit      sync.Once
+	diagnosticID      string
+	cencKey           []byte
+	cencAuto          bool
+	cencMu            sync.Mutex
+	cenc              *cencLayout
+	sharedMP4         *nativeSharedMP4
 }
 
 type nativeStreamServer struct {
-	mu         sync.Mutex
-	listenerMu sync.Mutex
-	downloader *Downloader
-	address    string
-	sessions   map[string]*nativeStreamSession
-	server     *http.Server
-	lan        *http.Server
-	lanPort    int
-	lanListen  string
+	mu           sync.Mutex
+	listenerMu   sync.Mutex
+	downloader   *Downloader
+	address      string
+	sessions     map[string]*nativeStreamSession
+	server       *http.Server
+	lan          *http.Server
+	lanPort      int
+	lanListen    string
+	prefetchSlot chan struct{}
 }
+
+const nativeStreamCapacity = 8
 
 func (stream *nativeStreamServer) lanOrigin(device string) (string, error) {
 	if _, _, err := net.SplitHostPort(device); err != nil {
@@ -196,6 +206,10 @@ func recordStreamListener(d *Downloader, event string, port int, err error) {
 }
 
 func (stream *nativeStreamServer) nativeOpen(source string, media ProviderMedia) (string, string) {
+	return stream.nativeOpenMedia(source, media, false)
+}
+
+func (stream *nativeStreamServer) nativeOpenMedia(source string, media ProviderMedia, pinned bool) (string, string) {
 	tokenBytes := make([]byte, 24)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		panic(err)
@@ -206,25 +220,7 @@ func (stream *nativeStreamServer) nativeOpen(source string, media ProviderMedia)
 	origin := stream.address
 	stream.listenerMu.Unlock()
 	session := &nativeStreamSession{origin: origin, assets: map[string]nativeStreamAsset{}, referer: media.Referer, key: media.HLSKey, cencKey: append([]byte(nil), media.CENCKey...), ctx: ctx, cancel: cancel, lastUsed: time.Now(), credentials: media.Credentials, source: source, diagnosticID: nativeStreamID(token)}
-	stream.mu.Lock()
-	for id, old := range stream.sessions {
-		if time.Since(old.lastUsed) > 10*time.Minute {
-			stream.nativeCancel(old, "idle_expired")
-			delete(stream.sessions, id)
-		}
-	}
-	if len(stream.sessions) >= 8 {
-		oldest := ""
-		for id, old := range stream.sessions {
-			if oldest == "" || old.lastUsed.Before(stream.sessions[oldest].lastUsed) {
-				oldest = id
-			}
-		}
-		stream.nativeCancel(stream.sessions[oldest], "capacity_eviction")
-		delete(stream.sessions, oldest)
-	}
-	stream.sessions[token] = session
-	stream.mu.Unlock()
+	session.pinned = pinned
 	entry := nativeStreamAsset{kind: "media", address: media.URL, contentType: "video/mp4"}
 	parsedURL, parseErr := url.Parse(media.URL)
 	isHLS := media.Playlist != "" || (parseErr == nil && strings.HasSuffix(strings.ToLower(parsedURL.Path), ".m3u8"))
@@ -238,7 +234,44 @@ func (stream *nativeStreamServer) nativeOpen(source string, media ProviderMedia)
 	if isHLS || strings.Contains(entry.contentType, "mpegurl") {
 		entry.kind = "entry_playlist"
 	}
-	return stream.nativeAsset(token, session, entry), token
+	session.entry = stream.nativeAsset(token, session, entry)
+	if !stream.nativeRegister(token, session) {
+		cancel()
+		return "", ""
+	}
+	return session.entry, token
+}
+
+func (stream *nativeStreamServer) nativeRegister(token string, session *nativeStreamSession) bool {
+	stream.mu.Lock()
+	defer stream.mu.Unlock()
+	oldest := ""
+	for id, old := range stream.sessions {
+		if old.pinned {
+			continue
+		}
+		if time.Since(old.lastUsed) > 10*time.Minute {
+			stream.nativeCancel(old, "idle_expired")
+			delete(stream.sessions, id)
+			continue
+		}
+		if oldest == "" || old.lastUsed.Before(stream.sessions[oldest].lastUsed) {
+			oldest = id
+		}
+	}
+	capacity := nativeStreamCapacity
+	if !session.pinned {
+		capacity--
+	}
+	if len(stream.sessions) >= capacity {
+		if oldest == "" || len(stream.sessions) > capacity {
+			return false
+		}
+		stream.nativeCancel(stream.sessions[oldest], "capacity_eviction")
+		delete(stream.sessions, oldest)
+	}
+	stream.sessions[token] = session
+	return true
 }
 
 func (stream *nativeStreamServer) nativeCancel(session *nativeStreamSession, reason string) {
@@ -246,6 +279,7 @@ func (stream *nativeStreamServer) nativeCancel(session *nativeStreamSession, rea
 		stream.nativeLog(nativeStreamDiagnostic{session: session.diagnosticID}, "session_cancel", "", "reason="+reason, 0, "")
 	}
 	session.cancel()
+	session.detachSharedMP4()
 }
 
 func (stream *nativeStreamServer) nativeRelease(token string) {
@@ -284,6 +318,9 @@ func (stream *nativeStreamServer) nativeAsset(token string, session *nativeStrea
 }
 
 func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStreamSession, body, base string) (string, error) {
+	if stream.downloader.filterHLSAdsEnabled() {
+		body = FilterHLSAds(body, base)
+	}
 	var output []string
 	nextPlaylist := false
 	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
@@ -384,12 +421,23 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	}
 	session.mu.Lock()
 	asset, found := session.assets[parts[1]]
+	shared := session.sharedMP4
 	session.mu.Unlock()
 	info := nativeStreamDiagnostic{session: session.diagnosticID, asset: asset.kind}
 	if !found {
 		stream.nativeLog(info, "asset_missing", "", "", 0, "")
 		http.NotFound(writer, request)
 		return
+	}
+	if request.Method == http.MethodGet {
+		stream.mu.Lock()
+		if stream.sessions[parts[0]] != session {
+			stream.mu.Unlock()
+			http.Error(writer, "播放已结束", http.StatusGone)
+			return
+		}
+		session.pinned = true
+		stream.mu.Unlock()
 	}
 	ctx, cancel := context.WithCancel(providerMediaContext(withProxySource(request.Context(), session.source), session.credentials))
 	defer cancel()
@@ -401,8 +449,18 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		stream.nativeServeDecrypted(ctx, writer, request, session, asset)
 		return
 	}
+	if shared != nil && asset.kind == "media" {
+		if shared.serve(ctx, writer, request) {
+			return
+		}
+		if shared.stale() {
+			session.invalidate(asset.address)
+			asset.data = nil
+		}
+	}
 	if len(asset.data) > 0 && asset.total > int64(len(asset.data)) {
 		if stream.nativeServePrefix(ctx, writer, request, session, asset) {
+			stream.recordWarmMediaHit(request, session, asset, "prefix")
 			return
 		}
 		asset.data = nil
@@ -424,7 +482,11 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 			if asset.etag != "" {
 				writer.Header().Set("ETag", asset.etag)
 			}
-			http.ServeContent(writer, request, parts[1], time.Time{}, bytes.NewReader(asset.data))
+			content := bytes.NewReader(asset.data)
+			http.ServeContent(writer, request, parts[1], time.Time{}, content)
+			if content.Len() < len(asset.data) {
+				stream.recordWarmMediaHit(request, session, asset, "complete")
+			}
 		}
 		return
 	}

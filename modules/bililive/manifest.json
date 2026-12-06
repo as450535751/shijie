@@ -5,12 +5,27 @@
   "runtime": "js",
   "api": 1,
   "adult": false,
-  "description": "独立直播模块，提供推荐房间和备用线路。",
-  "capabilities": ["live"],
+  "description": "哔哩哔哩直播：13 分类，支持分页/远程搜索/清晰度/状态/恢复，扫码或 Cookie 登录。",
+  "capabilities": [
+    "live",
+    "account"
+  ],
   "group": "live",
   "groupName": "直播",
   "entryName": "哔哩哔哩直播",
   "baseUrl": "https://live.bilibili.com",
   "allowEmptyCatalog": true,
-  "hosts": ["api.live.bilibili.com", "live.bilibili.com"]
+  "hosts": [
+    "api.live.bilibili.com",
+    "live.bilibili.com",
+    "api.bilibili.com",
+    "passport.bilibili.com",
+    "www.bilibili.com",
+    "*.hdslb.com",
+    "search.bilibili.com"
+  ],
+  "hostSuffixes": [
+    "bilibili.com",
+    "hdslb.com"
+  ]
 }

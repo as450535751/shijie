@@ -95,7 +95,12 @@ class _WebDavViewState extends State<WebDavView> {
   Future<String?> _test() async {
     final config = _requireConfig();
     await WebDavSettings.save(config);
-    await _client.mkcol(config.server, config.path, config.user, config.password);
+    await _client.mkcol(
+      config.server,
+      config.path,
+      config.user,
+      config.password,
+    );
     return '连接成功，认证通过';
   }
 
@@ -103,13 +108,20 @@ class _WebDavViewState extends State<WebDavView> {
     final config = _requireConfig();
     final repository = AppScope.of(context).repository;
     await WebDavSettings.save(config);
-    final modules = [for (final module in await repository.modules()) module.id];
+    final modules = [
+      for (final module in await repository.modules()) module.id,
+    ];
     final content = await widget.store.exportBackup(modules: modules);
     final now = DateTime.now();
     final stamp = now.toIso8601String();
     final fileName = '$appSlug-backup-${stamp.substring(0, 10)}.json';
     if (config.path.isNotEmpty) {
-      await _client.mkcol(config.server, config.path, config.user, config.password);
+      await _client.mkcol(
+        config.server,
+        config.path,
+        config.user,
+        config.password,
+      );
     }
     await _client.put(
       config.server,
@@ -121,46 +133,36 @@ class _WebDavViewState extends State<WebDavView> {
     return '已备份到 WebDAV：$fileName（${stamp.substring(11, 19)}）';
   }
 
-  Future<String?> _refresh() async {
-    final config = _requireConfig();
-    await WebDavSettings.save(config);
+  Future<List<String>> _listBackups(WebDavConfig config) async {
     final names = await _client.propfind(
       config.server,
       config.path,
       config.user,
       config.password,
     );
-    final files = names
-        .where((name) => name.endsWith('.json'))
-        .toList()
-      ..sort((a, b) => b.compareTo(a));
+    return names.where((name) {
+      final lower = name.toLowerCase();
+      return lower.endsWith('.json') && !lower.startsWith('sync-');
+    }).toList()..sort((a, b) => b.compareTo(a));
+  }
+
+  Future<String?> _refresh() async {
+    final config = _requireConfig();
+    await WebDavSettings.save(config);
+    final files = await _listBackups(config);
     if (!mounted) return null;
     setState(() {
       _files = files;
       _filesLoaded = true;
     });
-    return files.isEmpty ? '备份目录下没有 .json 文件' : '找到 ${files.length} 个备份文件';
+    return files.isEmpty ? '备份目录下没有可恢复的备份文件' : '找到 ${files.length} 个备份文件';
   }
 
   Future<String?> _restoreLatest() async {
     final config = _requireConfig();
     await WebDavSettings.save(config);
-    var files = _files;
-    if (files.isEmpty) {
-      final names = await _client.propfind(
-        config.server,
-        config.path,
-        config.user,
-        config.password,
-      );
-      files = names
-          .where((name) => name.endsWith('.json'))
-          .toList()
-        ..sort((a, b) => b.compareTo(a));
-    }
-    if (files.isEmpty) {
-      throw AppFailure('备份目录下没有可恢复的 .json 文件');
-    }
+    final files = await _listBackups(config);
+    if (files.isEmpty) throw AppFailure('备份目录下没有可恢复的备份文件');
     return _restore(files.first);
   }
 

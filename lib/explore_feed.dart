@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'app_language.dart';
+import 'category_tree.dart';
 import 'core_bridge.dart';
 import 'drama_feed.dart';
 import 'local_store.dart';
@@ -27,24 +29,53 @@ class ExploreFeed extends ChangeNotifier {
   DramaFeed? _feed;
   final _feeds = <String, DramaFeed>{};
   final _rankings = <String, Map<String, int>>{};
+  static const _jumpBatchLimit = 8;
+  Object? _jump;
   bool _disposed = false;
+
+  bool get jumping => _jump != null;
 
   SourceSite? get source => _catalog?.source;
   DramaFeed? get feed => _feed;
   CatalogCategory get tab => _tab;
   bool get recommending => _tab.id == recommendTab.id;
 
+  CategoryTree? get categoryTree => _catalog?.categoryTree;
+
+  List<CatalogCategory> get _primaryTabs {
+    final catalog = _catalog;
+    if (catalog == null) return const [];
+    return [
+      if (catalog.recommends) recommendTab,
+      CatalogCategory.all,
+      for (final board in catalog.boards) rankingTab(board),
+    ];
+  }
+
   List<CatalogCategory> get tabs {
     final catalog = _catalog;
     if (catalog == null) return const [];
-    final [all, ...genres] = catalog.categories;
     return [
-      if (catalog.recommends) recommendTab,
-      all,
-      for (final board in catalog.boards) rankingTab(board),
-      ...genres,
+      ..._primaryTabs,
+      ...catalog.categoryTree.roots,
+      ...catalog.localCategories,
     ];
   }
+
+  List<CatalogCategory> get panelCategories {
+    final catalog = _catalog;
+    if (catalog == null) return const [];
+    return [
+      ..._primaryTabs,
+      ...catalog.categoryTree.categories,
+      ...catalog.localCategories,
+    ];
+  }
+
+  bool get hierarchical => categoryTree?.hasBranches ?? false;
+
+  String rootIdOf(CatalogCategory category) =>
+      categoryTree?.rootIdOf(category.id) ?? category.id;
 
   int? rankOf(Drama drama) => rankIn(_tab, drama);
   WatchEntry? get resume => resumeIn(_tab);
@@ -76,11 +107,73 @@ class ExploreFeed extends ChangeNotifier {
 
   void select(String id) {
     if (id == _tab.id) return;
-    final tab = tabs.where((tab) => tab.id == id).firstOrNull;
-    if (tab != null) _select(tab);
+    final category =
+        _primaryTabs.where((item) => item.id == id).firstOrNull ??
+        categoryTree?.byId(id) ??
+        _catalog?.localCategories.where((item) => item.id == id).firstOrNull;
+    if (category != null) _select(category);
+  }
+
+  Future<int> jumpToPage(
+    int page, {
+    required int pageSize,
+    required bool Function() cancelled,
+    bool? sourcePages,
+    void Function(int completed, int target)? onProgress,
+  }) async {
+    if (page < 1 || page > 0x7fffffff || pageSize < 1) {
+      throw AppFailure(tr('请输入有效页码'));
+    }
+    final feed = _feed;
+    if (feed == null || feed.loading || feed.loadingMore || jumping) {
+      throw AppFailure(tr('列表正在加载，请稍候再试'));
+    }
+    final tab = _tab;
+    final task = _jump = Object();
+    bool stopped() => _disposed || _jump != task || cancelled();
+    _notify();
+    try {
+      if (stopped()) return -1;
+      if (sourcePages ?? feed.canJumpToSourcePage) {
+        if (!feed.canJumpToSourcePage) throw AppFailure(tr('此分类不支持跳页'));
+        final last = feed.sourceTotalPages;
+        if (last != null && page > last) {
+          throw AppFailure(tr('最后一页是第 {0} 页', [last]));
+        }
+        return await feed.jumpToSourcePage(page, cancelled: stopped) ? 0 : -1;
+      }
+      final offset = (page - 1) * pageSize;
+      var loaded = itemsIn(tab).length;
+      var batches = 0;
+      while (offset >= loaded && feed.hasMore && batches < _jumpBatchLimit) {
+        onProgress?.call(loaded, offset + 1);
+        if (stopped()) return -1;
+        await feed.loadMore();
+        if (stopped()) return -1;
+        if (feed.error.isNotEmpty) {
+          throw feed.failure ?? AppFailure(feed.error);
+        }
+        loaded = itemsIn(tab).length;
+        batches++;
+      }
+      if (offset < loaded) return offset;
+      if (loaded == 0) throw AppFailure(tr('当前分类暂无内容'));
+      final last = (loaded - 1) ~/ pageSize + 1;
+      throw AppFailure(
+        feed.hasMore
+            ? tr('本次已加载到第 {0} 页，请缩小跳转范围后重试', [last])
+            : tr('最后一页是第 {0} 页', [last]),
+      );
+    } finally {
+      if (_jump == task) {
+        _jump = null;
+        _notify();
+      }
+    }
   }
 
   Future<void> refresh() async {
+    _jump = null;
     final catalog = _catalog;
     if (catalog == null) return;
     if (catalog.categories.length == 1) {
@@ -118,6 +211,7 @@ class ExploreFeed extends ChangeNotifier {
 
   void _select(CatalogCategory tab) {
     if (recommending) unawaited(repository.cancelRecommendations());
+    _jump = null;
     _tab = tab;
     final kept = _feeds[tab.id];
     final feed = _feed = kept ?? _create(tab);
@@ -145,6 +239,12 @@ class ExploreFeed extends ChangeNotifier {
           )
         : DramaFeed(
             cached: () => catalog.cached(tab),
+            numberedPagination: tab.numberedPagination,
+            loadNumberedPage: tab.local
+                ? null
+                : (page, force) => _saved(
+                    catalog.numberedPage(tab, page: page, force: force),
+                  ),
             load: (page, force) => _saved(
               catalog.fetch(tab, page: page, lane: _lane(tab), force: force),
             ),
@@ -220,7 +320,7 @@ class ExploreFeed extends ChangeNotifier {
   void _metadataChanged() {
     final drama = repository.catalogUpdates.latest;
     if (drama == null || drama.source != source?.id) return;
-    _catalog?.remember([drama]);
+    _catalog?.remember([drama], preserveCover: true);
     for (final feed in _feeds.values) {
       feed.update(drama);
     }
@@ -228,6 +328,7 @@ class ExploreFeed extends ChangeNotifier {
   }
 
   void _dropFeeds() {
+    _jump = null;
     for (final feed in _feeds.values) {
       feed.dispose();
     }

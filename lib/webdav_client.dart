@@ -102,17 +102,19 @@ class WebDavClient {
         throw WebDavException(tr('云端同步文件过大'));
       }
       try {
-        return WebDavDownload(
-          content: utf8.decode(bytes),
-          etag: response.etag,
-        );
+        return WebDavDownload(content: utf8.decode(bytes), etag: response.etag);
       } on FormatException {
         throw WebDavException(tr('云端同步文件编码无效'));
       }
     });
   }
 
-  Future<String?> upload(String fileName, String content) async {
+  Future<String?> upload(
+    String fileName,
+    String content, {
+    String? ifMatch,
+    bool onlyIfMissing = false,
+  }) async {
     config.validate();
     final bytes = utf8.encode(content);
     if (bytes.length > webDavMaxSyncBytes) {
@@ -120,11 +122,17 @@ class WebDavClient {
     }
     return _withClient((client) async {
       final uri = config.fileUri(fileName);
+      final headers = {
+        'Content-Type': 'application/json; charset=utf-8',
+        if (ifMatch != null && ifMatch.startsWith('"'))
+          HttpHeaders.ifMatchHeader: ifMatch,
+        if (onlyIfMissing) HttpHeaders.ifNoneMatchHeader: '*',
+      };
       var response = await _send(
         client,
         'PUT',
         uri,
-        headers: const {'Content-Type': 'application/json; charset=utf-8'},
+        headers: headers,
         body: bytes,
       );
       if (response.status == HttpStatus.notFound ||
@@ -134,7 +142,7 @@ class WebDavClient {
           client,
           'PUT',
           uri,
-          headers: const {'Content-Type': 'application/json; charset=utf-8'},
+          headers: headers,
           body: bytes,
         );
       }
@@ -275,7 +283,10 @@ class WebDavClient {
     );
   }
 
-  Future<List<int>?> _readLimited(HttpClientResponse response, int limit) async {
+  Future<List<int>?> _readLimited(
+    HttpClientResponse response,
+    int limit,
+  ) async {
     final buffer = BytesBuilder(copy: false);
     await for (final chunk in response) {
       if (buffer.length + chunk.length > limit) return null;

@@ -40,6 +40,7 @@ type Drama struct {
 	Category          string             `json:"category"`
 	CategoryName      string             `json:"categoryName"`
 	CategoryNameSnake string             `json:"category_name"`
+	Subtitle          string             `json:"subtitle,omitempty"`
 	TypeName          string             `json:"typeName"`
 	TypeNameSnake     string             `json:"type_name"`
 	SortName          string             `json:"sortName"`

@@ -32,6 +32,7 @@ class TextInputBridge(private val activity: Activity, messenger: BinaryMessenger
                         call.argument<Boolean>("search") != false,
                         call.argument<Boolean>("password") == true,
                         call.argument<Boolean>("url") == true,
+                        call.argument<Boolean>("multiline") == true,
                         call.argument<Int>("maxLength"),
                     )
                     result.success(null)
@@ -70,15 +71,30 @@ class TextInputBridge(private val activity: Activity, messenger: BinaryMessenger
         input = view
     }
 
-    private fun start(text: String, search: Boolean, password: Boolean, url: Boolean, maxLength: Int?) {
+    private fun start(
+        text: String,
+        search: Boolean,
+        password: Boolean,
+        url: Boolean,
+        multiline: Boolean,
+        maxLength: Int?,
+    ) {
         val view = view()
         editing = false
+        val allowMultiline = multiline && !password
+        view.isSingleLine = !allowMultiline
         view.inputType = InputType.TYPE_CLASS_TEXT or when {
             password -> InputType.TYPE_TEXT_VARIATION_PASSWORD
+            allowMultiline -> InputType.TYPE_TEXT_FLAG_MULTI_LINE
             url -> InputType.TYPE_TEXT_VARIATION_URI
             else -> 0
         }
-        view.imeOptions = (if (search) EditorInfo.IME_ACTION_SEARCH else EditorInfo.IME_ACTION_DONE) or
+        val action = when {
+            allowMultiline -> EditorInfo.IME_ACTION_NONE
+            search -> EditorInfo.IME_ACTION_SEARCH
+            else -> EditorInfo.IME_ACTION_DONE
+        }
+        view.imeOptions = action or
             EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_FULLSCREEN
         view.filters = maxLength?.let { arrayOf(InputFilter.LengthFilter(it)) } ?: emptyArray()

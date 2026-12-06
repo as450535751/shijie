@@ -47,9 +47,7 @@ class LiveChannel {
   Map<String, Object?> toJson() => {
     'source': source,
     'sourceName': sourceName,
-    'id': room.id,
-    'name': room.name,
-    'logo': room.logo,
+    ...room.toJson(),
     'url': url,
     'group': group,
     'guideId': guideId,

@@ -1,7 +1,7 @@
 {
   "id": "hongguo",
   "name": "红果",
-  "version": "1.1.0",
+  "version": "1.0.0",
   "description": "短剧 · 漫剧 · AI 剧 · 听书（取流接口已适配新版）",
   "runtime": "js",
   "api": 1,

@@ -20,6 +20,7 @@ class DownloadOverview extends ChangeNotifier {
   int? _epoch;
   int _request = 0;
   bool _loading = false;
+  DateTime? _conditionsChecked;
   bool _disposed = false;
   List<DownloadJob> _jobs = const [];
 
@@ -78,6 +79,14 @@ class DownloadOverview extends ChangeNotifier {
   Future<void> refresh() async {
     if (_loading || !available) return;
     _loading = true;
+    final now = DateTime.now();
+    if (_conditionsChecked == null ||
+        now.difference(_conditionsChecked!) >= const Duration(seconds: 20)) {
+      _conditionsChecked = now;
+      unawaited(
+        repository.syncAutomaticDownloadConditions().catchError((Object _) {}),
+      );
+    }
     final request = _request;
     try {
       final jobs = await repository.downloads();

@@ -2,7 +2,11 @@ import '../../drama_details.dart';
 import '../../episode_routes.dart';
 
 export '../../episode_routes.dart'
-    show RouteEntry, EpisodeRoute, extractDetailRoutes, compactEpisodeLabel,
+    show
+        RouteEntry,
+        EpisodeRoute,
+        extractDetailRoutes,
+        compactEpisodeLabel,
         isDescriptiveEpisodeLabel;
 
 EpisodeScope resolveDetailEpisodeScope(
@@ -21,7 +25,10 @@ EpisodeScope resolveDetailEpisodeScope(
           (
             episode: episode,
             index: details.group * episodeGroupSize + offset,
-            label: compactEpisodeLabel(episode.title, episode.number),
+            label: compactEpisodeLabel(
+              episodeLabelWithoutRoute(episode.title, episode.number),
+              episode.number,
+            ),
           ),
       ],
       groupCount: details.groupCount,

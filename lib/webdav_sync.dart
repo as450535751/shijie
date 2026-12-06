@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -197,7 +198,8 @@ class WebDavSyncController extends ChangeNotifier {
     _notify();
   }
 
-  Future<WebDavSyncResult> syncNow() => _runExclusive(() => _sync(manual: true));
+  Future<WebDavSyncResult> syncNow() =>
+      _runExclusive(() => _sync(manual: true));
 
   Future<void> pushOverwrite() => _runExclusive(() async {
     _requireReady();
@@ -206,7 +208,9 @@ class WebDavSyncController extends ChangeNotifier {
     final fileName = _fileName(profileId);
     final startSeq = _localMutationSeq;
     final snapshot = await store.exportSyncSnapshot();
-    final etag = await _clientFactory(config).upload(fileName, snapshot.encode());
+    final etag = await _clientFactory(
+      config,
+    ).upload(fileName, snapshot.encode());
     _etag = etag;
     _etagProfile = profileId;
     if (_localMutationSeq == startSeq) _dirty = false;
@@ -281,55 +285,78 @@ class WebDavSyncController extends ChangeNotifier {
     final profileId = store.profile.id;
     final fileName = _fileName(profileId);
     final client = _clientFactory(config);
-    final startSeq = _localMutationSeq;
-
-    final canConditional =
-        !manual && !_dirty && _etag != null && _etagProfile == profileId;
-    final remoteResult = await client.download(
-      fileName,
-      ifNoneMatch: canConditional ? _etag : null,
-    );
-    if (remoteResult.notModified) {
-      _etag = remoteResult.etag ?? _etag;
-      _etagProfile = profileId;
-      await _recordSuccess();
-      return const WebDavSyncResult(skipped: true);
-    }
-
-    final local = await store.exportSyncSnapshot();
-    if (store.locked || store.profileEpoch != epoch) {
-      return const WebDavSyncResult(skipped: true);
-    }
-    final remote = remoteResult.notFound
-        ? SyncSnapshot.empty()
-        : SyncSnapshot.decode(remoteResult.content!);
-    final merged = mergeSyncSnapshots(local, remote, now: _clock());
-
     var downloaded = false;
-    var uploaded = false;
-    if (merged.localChanged) {
-      final applied = await store.applySyncSnapshot(merged.merged, epoch: epoch);
-      if (!applied) return const WebDavSyncResult(skipped: true);
-      downloaded = true;
-    }
-    if (remoteResult.notFound || merged.remoteChanged) {
-      final newEtag = await client.upload(fileName, merged.merged.encode());
-      _etag = newEtag;
-      _etagProfile = profileId;
-      uploaded = true;
-    } else {
-      _etag = remoteResult.etag;
-      _etagProfile = profileId;
-    }
-
-    if (_localMutationSeq == startSeq) _dirty = false;
-    await _recordSuccess();
-    if (downloaded || uploaded) {
-      DiaryService.add(
-        '[WebDAV] 同步完成（$fileName，拉取：$downloaded，上传：$uploaded）',
+    for (var attempt = 0; ; attempt++) {
+      final startSeq = _localMutationSeq;
+      final canConditional =
+          attempt == 0 &&
+          !manual &&
+          !_dirty &&
+          _etag != null &&
+          _etagProfile == profileId;
+      final remoteResult = await client.download(
+        fileName,
+        ifNoneMatch: canConditional ? _etag : null,
       );
+      if (store.locked || store.profileEpoch != epoch) {
+        return WebDavSyncResult(downloaded: downloaded, skipped: true);
+      }
+      if (remoteResult.notModified) {
+        _etag = remoteResult.etag ?? _etag;
+        _etagProfile = profileId;
+        await _recordSuccess();
+        return const WebDavSyncResult(skipped: true);
+      }
+
+      final remote = remoteResult.notFound
+          ? SyncSnapshot.empty()
+          : SyncSnapshot.decode(remoteResult.content!);
+      final merged = await store.mergeRemoteSyncSnapshot(
+        remote,
+        epoch: epoch,
+        now: _clock(),
+      );
+      if (merged == null || store.locked || store.profileEpoch != epoch) {
+        return WebDavSyncResult(downloaded: downloaded, skipped: true);
+      }
+      downloaded = downloaded || merged.localChanged;
+      final upload = remoteResult.notFound || merged.remoteChanged;
+      String? etag = remoteResult.etag;
+      if (upload) {
+        try {
+          etag = await client.upload(
+            fileName,
+            merged.merged.encode(),
+            ifMatch: etag,
+            onlyIfMissing: remoteResult.notFound,
+          );
+        } on WebDavException catch (failure) {
+          if (attempt < 2 &&
+              (failure.statusCode == HttpStatus.preconditionFailed ||
+                  failure.statusCode == HttpStatus.conflict) &&
+              !store.locked &&
+              store.profileEpoch == epoch) {
+            continue;
+          }
+          rethrow;
+        }
+      }
+      if (store.locked || store.profileEpoch != epoch) {
+        return WebDavSyncResult(
+          downloaded: downloaded,
+          uploaded: upload,
+          skipped: true,
+        );
+      }
+      _etag = etag;
+      _etagProfile = profileId;
+      if (_localMutationSeq == startSeq) _dirty = false;
+      await _recordSuccess();
+      if (downloaded || upload) {
+        DiaryService.add('[WebDAV] 同步完成（$fileName，拉取：$downloaded，上传：$upload）');
+      }
+      return WebDavSyncResult(downloaded: downloaded, uploaded: upload);
     }
-    return WebDavSyncResult(downloaded: downloaded, uploaded: uploaded);
   }
 
   Future<void> _recordSuccess() async {

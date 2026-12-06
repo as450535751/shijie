@@ -85,17 +85,16 @@ List<Future<Object?> Function()> _requests(
       state: {'k': 'v'},
       form: {'f': 1},
     ),
+    () => repository.moduleSite('hongguo', 'siteStatus'),
+    () => repository.moduleSite(
+      'hongguo',
+      'siteProbe',
+      url: 'https://x.example.com',
+    ),
     () => repository.tvboxStatus(),
     () => repository.tvboxSubscribe('url', name: 'n'),
     () => repository.tvboxClear('url'),
     () => repository.sourceChallengeUrl('hongguo'),
-    () => repository.registerWebViewBridge(
-      port: 1,
-      url: 'u',
-      source: 'hongguo',
-      cookies: 'c',
-      userAgent: 'ua',
-    ),
     () => repository.registerSpiderBridge(1),
     () => repository.setSourceNetworkMode('hongguo', 'auto'),
     () => repository.castDevices(),
@@ -122,13 +121,15 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('request encoding', () {
-    test('every typical request reaches the native boundary without a crash',
-        () async {
-      final repository = NativeRepository(background: true);
-      for (final request in _requests(repository, drama('1'))) {
-        await expectLater(request(), _nativeLoad);
-      }
-    });
+    test(
+      'every typical request reaches the native boundary without a crash',
+      () async {
+        final repository = NativeRepository(background: true);
+        for (final request in _requests(repository, drama('1'))) {
+          await expectLater(request(), _nativeLoad);
+        }
+      },
+    );
 
     test('drama payload serializes every field with defaults', () {
       final payload = drama('1').toJson();
@@ -280,27 +281,29 @@ void main() {
       expect(page.fresh, isFalse);
     });
 
-    test('PlaybackPlan.fromJson normalizes qualities, headers and routeCount',
-        () {
-      final empty = PlaybackPlan.fromJson(const {});
-      expect(empty.url, '');
-      expect(empty.routeCount, 1);
-      expect(empty.qualities, isEmpty);
-      expect(empty.headers, isEmpty);
+    test(
+      'PlaybackPlan.fromJson normalizes qualities, headers and routeCount',
+      () {
+        final empty = PlaybackPlan.fromJson(const {});
+        expect(empty.url, '');
+        expect(empty.routeCount, 1);
+        expect(empty.qualities, isEmpty);
+        expect(empty.headers, isEmpty);
 
-      final plan = PlaybackPlan.fromJson(const {
-        'url': null,
-        'qualities': ['1080', 720, 'junk'],
-        'headers': {'a': 1, 'b': true},
-        'routeCount': 0,
-        'expiresAt': 'x',
-      });
-      expect(plan.url, '');
-      expect(plan.qualities, [1080, 720, 0]);
-      expect(plan.headers, {'a': '1', 'b': 'true'});
-      expect(plan.routeCount, 1);
-      expect(plan.expiresAt, 0);
-    });
+        final plan = PlaybackPlan.fromJson(const {
+          'url': null,
+          'qualities': ['1080', 720, 'junk'],
+          'headers': {'a': 1, 'b': true},
+          'routeCount': 0,
+          'expiresAt': 'x',
+        });
+        expect(plan.url, '');
+        expect(plan.qualities, [1080, 720, 0]);
+        expect(plan.headers, {'a': '1', 'b': 'true'});
+        expect(plan.routeCount, 1);
+        expect(plan.expiresAt, 0);
+      },
+    );
 
     test('intValue degrades any scalar to a safe integer', () {
       expect(intValue(null), 0);
@@ -383,10 +386,7 @@ void main() {
     test('unavailable, cased and blank sources stop before native', () async {
       final repository = NativeRepository(background: true);
       for (final source in ['', 'HONGGUO', ' hongguo ', 'unknown', '红果']) {
-        await expectLater(
-          repository.catalog(source),
-          _failure('当前版本不包含此站源'),
-        );
+        await expectLater(repository.catalog(source), _failure('当前版本不包含此站源'));
       }
       await expectLater(
         repository.detail(drama('1', source: 'HONGGUO')),
@@ -397,7 +397,10 @@ void main() {
     test('overlong ids and queries survive request building', () async {
       final repository = NativeRepository(background: true);
       final long = 'x' * 100000;
-      await expectLater(repository.detail(drama('', source: 'hongguo')), _nativeLoad);
+      await expectLater(
+        repository.detail(drama('', source: 'hongguo')),
+        _nativeLoad,
+      );
       await expectLater(repository.detail(drama(long)), _nativeLoad);
       await expectLater(
         repository.catalog('hongguo', query: long, category: long, lane: long),
@@ -406,11 +409,13 @@ void main() {
       await expectLater(repository.suggestions('hongguo', long), _nativeLoad);
     });
 
-    test('diagnostic recording and empty session release never escape',
-        () async {
-      final repository = NativeRepository(background: true);
-      await repository.recordVideoDiagnostic('测试诊断');
-      await repository.release('');
-    });
+    test(
+      'diagnostic recording and empty session release never escape',
+      () async {
+        final repository = NativeRepository(background: true);
+        await repository.recordVideoDiagnostic('测试诊断');
+        await repository.release('');
+      },
+    );
   });
 }

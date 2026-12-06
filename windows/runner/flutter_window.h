@@ -9,11 +9,14 @@
 #include <shobjidl.h>
 #include <wrl/client.h>
 
+#include <chrono>
 #include <memory>
 
 #include "media_controls.h"
 #include "mini_edge_snap.h"
 #include "win32_window.h"
+
+class WebViewBridge;
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -30,7 +33,14 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  class ChildResizeDeferScope;
+
   void SetFullScreen(bool enabled);
+  void SyncChildSize();
+  bool ResizeChildView(int left, int top, int width, int height);
+  void ScheduleResizeRecovery();
+  void CancelResizeRecovery();
+  void RecoverStaleSurface();
   void EnterMiniWindow(double aspect, const flutter::EncodableMap& args);
   flutter::EncodableValue ExitMiniWindow();
   void KeepMiniAspect(WPARAM edge, RECT* frame);
@@ -46,9 +56,17 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> device_channel_;
   std::unique_ptr<MediaControls> media_controls_;
+  std::unique_ptr<WebViewBridge> webview_bridge_;
   Microsoft::WRL::ComPtr<ITaskbarList2> taskbar_;
   bool fullscreen_ = false;
   bool restore_maximized_ = false;
+  int child_resize_defer_depth_ = 0;
+  bool deferred_child_resize_ = false;
+  bool in_size_move_ = false;
+  bool has_resize_timeout_ = false;
+  std::chrono::steady_clock::time_point last_resize_timeout_{};
+  bool resize_recovery_pending_ = false;
+  int resize_recovery_attempts_ = 0;
   WINDOWPLACEMENT placement_before_fullscreen_{};
   bool mini_ = false;
   bool fullscreen_before_mini_ = false;

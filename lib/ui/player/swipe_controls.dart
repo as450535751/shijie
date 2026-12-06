@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -10,8 +10,6 @@ import '../../app_language.dart';
 import '../../playback_session.dart';
 import 'fade_presence.dart';
 import 'player_surface.dart';
-
-const _episodeSwipeDistance = 60.0;
 
 enum _Level { brightness, volume }
 
@@ -22,12 +20,14 @@ class SwipeControls extends StatefulWidget {
     this.enabled = true,
     this.levels = false,
     this.episodes = false,
+    this.mouseEpisodes = false,
     required this.child,
   });
   final PlaybackSession session;
   final bool enabled;
   final bool levels;
   final bool episodes;
+  final bool mouseEpisodes;
   final Widget child;
 
   @override
@@ -42,16 +42,22 @@ class _SwipeControlsState extends State<SwipeControls> {
   double? _value;
   double _pending = 0;
   double? _episodeOffset;
-
+  Size? _lastSize;
   PlaybackSession get _session => widget.session;
 
   @override
   void didUpdateWidget(SwipeControls oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.enabled) return;
-    _seekCancel();
-    _levelEnd();
-    _episodeCancel();
+    if (!widget.enabled) {
+      _seekCancel();
+      _levelEnd();
+      _episodeCancel();
+    } else if (oldWidget.episodes != widget.episodes ||
+        oldWidget.mouseEpisodes != widget.mouseEpisodes ||
+        oldWidget.levels != widget.levels) {
+      _levelEnd();
+      _episodeCancel();
+    }
   }
 
   int get _duration => _session.player.state.duration.inMilliseconds;
@@ -72,7 +78,7 @@ class _SwipeControlsState extends State<SwipeControls> {
     final size = context.size;
     if (from == null || size == null || size.width <= 0) return;
     final preferences = _session.store.playbackPreferences;
-    final span = math.min(_duration, preferences.swipeSeekSpan);
+    final span = preferences.swipeSeekSpan;
     final offset = _seekOffset + details.delta.dx / size.width * span;
     final clamped = offset.clamp(-from, _duration - from).toDouble();
     setState(() => _seekOffset = clamped);
@@ -154,11 +160,19 @@ class _SwipeControlsState extends State<SwipeControls> {
 
   int get _episodeStep {
     final offset = _episodeOffset ?? 0;
-    if (offset.abs() < _episodeSwipeDistance) return 0;
+    final threshold = _switchDistance;
+    if (offset.abs() < threshold) return 0;
     return offset < 0 ? 1 : -1;
   }
 
-  void _episodeStart(DragStartDetails _) => setState(() => _episodeOffset = 0);
+  double get _switchDistance => widget.mouseEpisodes
+      ? 80
+      : ((_lastSize?.height ?? 600) / 2).clamp(120.0, double.infinity);
+
+  void _episodeStart(DragStartDetails _) {
+    _lastSize = context.size;
+    setState(() => _episodeOffset = 0);
+  }
 
   void _episodeUpdate(DragUpdateDetails details) {
     final offset = _episodeOffset;
@@ -166,10 +180,21 @@ class _SwipeControlsState extends State<SwipeControls> {
     setState(() => _episodeOffset = offset + details.delta.dy);
   }
 
-  void _episodeEnd(DragEndDetails _) {
-    final step = _episodeStep;
+  void _episodeEnd(DragEndDetails details) {
+    var step = _episodeStep;
+    if (step == 0) {
+      final offset = _episodeOffset ?? 0;
+      final velocity = details.velocity.pixelsPerSecond.dy;
+      if (offset < 0 && velocity < -700) {
+        step = 1;
+      } else if (offset > 0 && velocity > 700) {
+        step = -1;
+      }
+    }
     _episodeCancel();
-    if (step != 0) unawaited(_session.play(_session.index + step));
+    if (step != 0) {
+      unawaited(step > 0 ? _session.next() : _session.previous());
+    }
   }
 
   void _episodeCancel() {
@@ -189,7 +214,8 @@ class _SwipeControlsState extends State<SwipeControls> {
         (defaultTargetPlatform == TargetPlatform.android ||
             defaultTargetPlatform == TargetPlatform.iOS);
     final levels = seek && widget.levels;
-    final episodes = seek && !levels && widget.episodes;
+    final mouseEpisodes = widget.enabled && widget.mouseEpisodes;
+    final switchItems = widget.episodes && (mouseEpisodes || seek && !levels);
     final episodeLabel = _episodeLabel();
     final level = _level;
     final value = _value;
@@ -197,28 +223,31 @@ class _SwipeControlsState extends State<SwipeControls> {
       fit: StackFit.expand,
       children: [
         GestureDetector(
+          supportedDevices: mouseEpisodes
+              ? const {PointerDeviceKind.mouse}
+              : null,
           onHorizontalDragStart: seek ? _seekStart : null,
           onHorizontalDragUpdate: seek ? _seekUpdate : null,
           onHorizontalDragEnd: seek ? _seekEnd : null,
           onHorizontalDragCancel: seek ? _seekCancel : null,
           onVerticalDragStart: levels
               ? (details) => unawaited(_levelStart(details))
-              : episodes
+              : switchItems
               ? _episodeStart
               : null,
           onVerticalDragUpdate: levels
               ? _levelUpdate
-              : episodes
+              : switchItems
               ? _episodeUpdate
               : null,
           onVerticalDragEnd: levels
               ? (_) => _levelEnd()
-              : episodes
+              : switchItems
               ? _episodeEnd
               : null,
           onVerticalDragCancel: levels
               ? _levelEnd
-              : episodes
+              : switchItems
               ? _episodeCancel
               : null,
           child: widget.child,

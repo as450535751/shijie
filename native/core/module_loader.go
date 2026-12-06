@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,20 +31,22 @@ const (
 var moduleIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 var moduleCapabilityTypes = map[string][]reflect.Type{
-	"search":          {reflect.TypeFor[Searcher](), reflect.TypeFor[WarningSearcher]()},
-	"account":         {reflect.TypeFor[AccountProvider]()},
-	"suggestions":     {reflect.TypeFor[Suggester]()},
-	"recommendations": {reflect.TypeFor[Recommender]()},
-	"danmaku":         {reflect.TypeFor[DanmakuProvider]()},
-	"comments":        {reflect.TypeFor[CommentProvider]()},
-	"live":            {reflect.TypeFor[LiveProvider]()},
-	"devices":         {reflect.TypeFor[DeviceProvider]()},
-	"rankings":        {reflect.TypeFor[Ranker]()},
-	"seasons":         {reflect.TypeFor[SeasonProvider]()},
-	"cover":           {reflect.TypeFor[CoverResolver]()},
-	"metadata":        {reflect.TypeFor[MetadataEnricher]()},
-	"catalogState":    {reflect.TypeFor[CatalogStateful]()},
-	"mediaAuth":       {reflect.TypeFor[MediaAuthorizer]()},
+	"search":               {reflect.TypeFor[Searcher](), reflect.TypeFor[WarningSearcher]()},
+	"account":              {reflect.TypeFor[AccountProvider]()},
+	"suggestions":          {reflect.TypeFor[Suggester]()},
+	"recommendations":      {reflect.TypeFor[Recommender]()},
+	"danmaku":              {reflect.TypeFor[DanmakuProvider]()},
+	"comments":             {reflect.TypeFor[CommentProvider]()},
+	"live":                 {reflect.TypeFor[LiveProvider]()},
+	"devices":              {reflect.TypeFor[DeviceProvider]()},
+	"rankings":             {reflect.TypeFor[Ranker]()},
+	"seasons":              {reflect.TypeFor[SeasonProvider]()},
+	"cover":                {reflect.TypeFor[CoverResolver]()},
+	"metadata":             {reflect.TypeFor[MetadataEnricher]()},
+	"catalogState":         {reflect.TypeFor[CatalogStateful]()},
+	"mediaAuth":            {reflect.TypeFor[MediaAuthorizer]()},
+	"imageTransform":       {reflect.TypeFor[imageTransformProvider]()},
+	moduleRenderCapability: {reflect.TypeFor[moduleRenderAccess]()},
 }
 
 type ModuleRanking struct {
@@ -71,10 +74,15 @@ type ModuleManifest struct {
 	Aliases            []string `json:"aliases"`
 	HostSuffixes       []string `json:"hostSuffixes"`
 	BaseURL            string   `json:"baseUrl"`
+	HealthProbe        *bool    `json:"healthProbe,omitempty"`
+	HealthProbePath    string   `json:"healthProbePath,omitempty"`
+	HealthProbeHost    string   `json:"healthProbeHost,omitempty"`
 	NoHostRotation     bool     `json:"noHostRotation"`
 	KeepDetailEpisodes bool     `json:"keepDetailEpisodes"`
 	ContinuousFeed     bool     `json:"continuousFeed"`
 	BrowserFingerprint bool     `json:"browserFingerprint"`
+	SessionCookies     bool     `json:"sessionCookies,omitempty"`
+	HostRotation       bool     `json:"hostRotation,omitempty"`
 
 	Rankings       []ModuleRanking `json:"rankings"`
 	MediaAuthPaths []string        `json:"mediaAuthPaths"`
@@ -97,6 +105,7 @@ type jsModule struct {
 	program      *goja.Program
 	capabilities map[reflect.Type]bool
 	active       atomic.Pointer[jsProvider]
+	revision     [32]byte
 }
 
 var loadedModules = struct {
@@ -143,6 +152,11 @@ func parseModule(raw, code []byte) (*jsModule, error) {
 	if manifest.Adult == nil {
 		return nil, errors.New("模块缺少 adult 声明")
 	}
+	if manifest.HealthProbePath != "" {
+		if _, err := parseHealthProbePath(manifest.HealthProbePath); err != nil {
+			return nil, err
+		}
+	}
 	capabilities := map[reflect.Type]bool{}
 	for _, name := range manifest.Capabilities {
 		types, known := moduleCapabilityTypes[name]
@@ -175,7 +189,20 @@ func parseModule(raw, code []byte) (*jsModule, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &jsModule{manifest: manifest, program: program, capabilities: capabilities}, nil
+	module := &jsModule{manifest: manifest, program: program, capabilities: capabilities}
+	hash := sha256.New()
+	_, _ = hash.Write(raw)
+	_, _ = hash.Write([]byte{0})
+	_, _ = hash.Write(code)
+	copy(module.revision[:], hash.Sum(nil))
+	if manifest.HealthProbeHost != "" {
+		host := strings.TrimSpace(manifest.HealthProbeHost)
+		if manifest.HealthProbePath == "" || !validHealthProbeHost(host) || !module.allowsHost(host) {
+			return nil, errors.New("healthProbeHost 须为 hosts 允许的具体域名，并与 healthProbePath 一起声明")
+		}
+		module.manifest.HealthProbeHost = host
+	}
+	return module, nil
 }
 
 func (module *jsModule) descriptor() SourceDescriptor {
@@ -191,16 +218,19 @@ func (module *jsModule) descriptor() SourceDescriptor {
 		AllowEmptyCatalog: module.manifest.AllowEmptyCatalog,
 		ValidCategory:     module.validCategory,
 
-		Group:              module.manifest.Group,
-		GroupName:          module.manifest.GroupName,
-		EntryName:          module.manifest.EntryName,
-		Adult:              *module.manifest.Adult,
-		SkipVIPPrompt:      module.manifest.SkipVIPPrompt,
-		Aliases:            module.manifest.Aliases,
+		Group:         module.manifest.Group,
+		GroupName:     module.manifest.GroupName,
+		EntryName:     module.manifest.EntryName,
+		Adult:         *module.manifest.Adult,
+		SkipVIPPrompt: module.manifest.SkipVIPPrompt,
+		Aliases:       module.manifest.Aliases,
 
 		Hosts:              append([]string(nil), module.manifest.Hosts...),
 		HostSuffixes:       module.manifest.HostSuffixes,
 		BaseURL:            module.manifest.BaseURL,
+		HealthProbe:        module.manifest.HealthProbe,
+		HealthProbePath:    module.manifest.HealthProbePath,
+		HealthProbeHost:    module.manifest.HealthProbeHost,
 		NoHostRotation:     module.manifest.NoHostRotation,
 		KeepDetailEpisodes: module.manifest.KeepDetailEpisodes,
 		ContinuousFeed:     module.manifest.ContinuousFeed,
@@ -229,6 +259,20 @@ func (d *Downloader) loadModules() {
 		Unregister(id)
 	}
 	clear(loadedModules.ids)
+	if entries, err := os.ReadDir(d.moduleRoot()); err == nil {
+		for _, entry := range entries {
+			id, found := strings.CutSuffix(strings.TrimPrefix(entry.Name(), "."), ".previous")
+			if !found || !entry.IsDir() || !strings.HasPrefix(entry.Name(), ".") || !moduleIDPattern.MatchString(id) {
+				continue
+			}
+			target := filepath.Join(d.moduleRoot(), id)
+			if _, err := os.Stat(target); errors.Is(err, fs.ErrNotExist) {
+				if err := os.Rename(d.previousModule(id), target); err != nil {
+					d.recordModuleFailure(id, err)
+				}
+			}
+		}
+	}
 	d.installBundledModulesLocked()
 	entries, err := os.ReadDir(d.moduleRoot())
 	if err != nil {

@@ -60,11 +60,13 @@ class DramaCover extends StatelessWidget {
     this.rank,
     this.showScore = false,
     this.exploreBlur = false,
+    this.thumbnail = false,
   });
   final Drama drama;
   final double radius;
   final bool details;
   final bool exploreBlur;
+  final bool thumbnail;
   final bool showScore;
   final int? rank;
   static const imagesDisabled = bool.fromEnvironment('DISABLE_REMOTE_IMAGES');
@@ -97,6 +99,7 @@ class DramaCover extends StatelessWidget {
             drama: drama,
             repository: AppScope.of(context).repository,
             placeholder: placeholder,
+            thumbnail: thumbnail,
           ),
       ],
     );
@@ -295,11 +298,13 @@ class CoverImage extends StatefulWidget {
     required this.repository,
     required this.placeholder,
     this.retryable = true,
+    this.thumbnail = false,
   });
   final Drama drama;
   final AppRepository repository;
   final Widget placeholder;
   final bool retryable;
+  final bool thumbnail;
 
   @override
   State<CoverImage> createState() => _CoverImageState();
@@ -314,6 +319,8 @@ class _CoverImageState extends State<CoverImage> {
   bool _failed = false;
   bool _retryOnFailure = false;
   bool _retryQueued = false;
+  bool _autoRetryScheduled = false;
+  int _autoRetries = 0;
   String? _failedPath;
 
   @override
@@ -332,9 +339,14 @@ class _CoverImageState extends State<CoverImage> {
       widget.repository.catalogUpdates.addListener(_metadataChanged);
     }
     if (oldWidget.repository != widget.repository ||
+        oldWidget.thumbnail != widget.thumbnail ||
+        oldWidget.drama.id != widget.drama.id ||
+        oldWidget.drama.cover != widget.drama.cover ||
         oldWidget.drama.source != widget.drama.source) {
       _failed = _retryOnFailure = false;
       _failedPath = null;
+      _autoRetryScheduled = false;
+      _autoRetries = 0;
       _revision = widget.repository.catalogUpdates.coverRevision(
         widget.drama.id,
       );
@@ -352,12 +364,20 @@ class _CoverImageState extends State<CoverImage> {
   void _load() {
     _request?.cancel();
     _request = null;
-    _known = widget.repository.knownCover(widget.drama);
-    _file = CoverLoader.cached(widget.repository, widget.drama);
+    _known = widget.repository.knownCover(
+      widget.drama,
+      thumbnail: widget.thumbnail,
+    );
+    _file = CoverLoader.cached(
+      widget.repository,
+      widget.drama,
+      thumbnail: widget.thumbnail,
+    );
     if (_file != null) return;
     final request = _request = CoverLoader.request(
       widget.repository,
       widget.drama,
+      thumbnail: widget.thumbnail,
     );
     _file = request.file;
   }
@@ -402,10 +422,12 @@ class _CoverImageState extends State<CoverImage> {
       _known = null;
       _failed = _retryOnFailure = false;
       _failedPath = null;
+      _autoRetryScheduled = false;
       final request = _request = CoverLoader.request(
         widget.repository,
         widget.repository.catalogUpdates.current(widget.drama),
         force: true,
+        thumbnail: widget.thumbnail,
       );
       _file = request.file;
     });
@@ -415,6 +437,15 @@ class _CoverImageState extends State<CoverImage> {
     _failed = true;
     _failedPath = path;
     if (_retryOnFailure) _queueRetry();
+    if (widget.retryable && !_autoRetryScheduled && _autoRetries < 2) {
+      _autoRetryScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_failed || _file == null) return;
+        _autoRetries++;
+        _retry(path);
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
     if (!widget.retryable) return widget.placeholder;
     return Center(
       child: IconButton(

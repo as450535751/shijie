@@ -18,7 +18,14 @@
   },
   "baseUrl": "https://www.iysgc1.com",
   "hosts": [
+    "dibgrt.com",
+    "fengbao14.com",
+    "iysgc.tv",
+    "iysgc1.com",
+    "xgplay20.com",
+    "yzzy37-play.vip",
     "*.daquanz.com",
+    "*.dibgrt.com",
     "*.dytt-see.com",
     "*.fengbao14.com",
     "*.hdslb.com",
@@ -27,15 +34,11 @@
     "*.qq.com",
     "*.xgplay20.com",
     "*.yzzy-play.vip",
-    "*.yzzy37-play.vip",
-    "fengbao14.com",
-    "iysgc.tv",
-    "iysgc1.com",
-    "xgplay20.com",
-    "yzzy37-play.vip"
+    "*.yzzy37-play.vip"
   ],
   "hostSuffixes": [
     "daquanz.com",
+    "dibgrt.com",
     "dytt-see.com",
     "fengbao14.com",
     "hdslb.com",
@@ -45,5 +48,6 @@
     "xgplay20.com",
     "yzzy-play.vip",
     "yzzy37-play.vip"
-  ]
+  ],
+  "hostRotation": true
 }

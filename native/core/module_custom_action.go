@@ -86,6 +86,10 @@ func (engine *nativeEngine) customAction(ctx context.Context, input nativeInput)
 	if !ok {
 		return nil, errors.New("站源未安装或已停用")
 	}
+	if siteGrantCommands[input.Command] {
+		js, _ := p.(*jsProvider)
+		return engine.moduleSiteCommand(ctx, js, input.Command, input.URL)
+	}
 	// 同 app_source_list：customAction 不进能力表，直接按接口断言。
 	renderer, ok := p.(CustomActionRenderer)
 	if !ok {

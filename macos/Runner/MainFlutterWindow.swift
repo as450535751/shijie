@@ -15,6 +15,15 @@ private func useSkiaRendering() {
 }
 #endif
 
+private func disableFirstMouseClickThrough(for view: NSView) {
+  let selector = #selector(NSView.acceptsFirstMouse(for:))
+  guard let cls: AnyClass = NSClassFromString("FlutterView") ?? object_getClass(view),
+        let method = class_getInstanceMethod(cls, selector) else { return }
+  let disabled: @convention(block) (AnyObject, NSEvent?) -> ObjCBool = { _, _ in false }
+  _ = class_replaceMethod(
+    cls, selector, imp_implementationWithBlock(disabled), method_getTypeEncoding(method))
+}
+
 private let bossKeyCodes: [String: Int] = [
   "A": kVK_ANSI_A, "B": kVK_ANSI_B, "C": kVK_ANSI_C, "D": kVK_ANSI_D, "E": kVK_ANSI_E,
   "F": kVK_ANSI_F, "G": kVK_ANSI_G, "H": kVK_ANSI_H, "I": kVK_ANSI_I, "J": kVK_ANSI_J,
@@ -79,6 +88,7 @@ class MainFlutterWindow: NSWindow {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
+    disableFirstMouseClickThrough(for: flutterViewController.view)
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
@@ -235,14 +245,9 @@ final class MediaControls {
   }
 }
 
-private final class WebViewBridge: NSObject, WKNavigationDelegate {
+private final class WebViewBridge: NSObject {
   private weak var window: NSWindow?
   private let channel: FlutterMethodChannel
-  private var hiddenWebView: WKWebView?
-  private var fetchQueue: [(url: String, result: FlutterResult)] = []
-  private var fetchBusy = false
-  private var activeFetch: (url: String, result: FlutterResult)?
-  private var fetchTimeout: DispatchWorkItem?
   private var activeChallenge: ChallengeWindowController?
 
   init(window: NSWindow, messenger: FlutterBinaryMessenger) {
@@ -257,18 +262,14 @@ private final class WebViewBridge: NSObject, WKNavigationDelegate {
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     let args = call.arguments as? [String: Any]
     let urlString = (args?["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !urlString.isEmpty, let url = URL(string: urlString) else {
+    guard let url = URL(string: urlString), url.scheme?.lowercased() == "https",
+          url.host != nil, url.user == nil, url.password == nil else {
       result(FlutterError(code: "invalid_args", message: "缺少有效地址", details: nil))
       return
     }
     switch call.method {
     case "openChallenge":
       DispatchQueue.main.async { self.presentChallenge(url: url, result: result) }
-    case "fetchHtml":
-      DispatchQueue.main.async {
-        self.fetchQueue.append((url.absoluteString, result))
-        self.pumpFetchQueue()
-      }
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -279,99 +280,25 @@ private final class WebViewBridge: NSObject, WKNavigationDelegate {
       result(["ok": false])
       return
     }
-    let controller = ChallengeWindowController(url: url) { [weak self] ok, cookies, userAgent in
+    let controller = ChallengeWindowController(url: url) { [weak self] ok in
       self?.activeChallenge = nil
-      if ok {
-        result(["ok": true, "cookies": cookies, "userAgent": userAgent])
-      } else {
-        result(["ok": false])
-      }
+      result(["ok": ok])
     }
     activeChallenge = controller
     controller.present(from: window)
-  }
-
-  private func ensureHiddenWebView() -> WKWebView {
-    if let existing = hiddenWebView { return existing }
-    let config = WKWebViewConfiguration()
-    config.websiteDataStore = .default()
-    let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: config)
-    wv.navigationDelegate = self
-    hiddenWebView = wv
-    return wv
-  }
-
-  private func pumpFetchQueue() {
-    guard !fetchBusy, !fetchQueue.isEmpty else { return }
-    fetchBusy = true
-    let item = fetchQueue.removeFirst()
-    activeFetch = item
-    guard let url = URL(string: item.url) else {
-      activeFetch = nil
-      fetchBusy = false
-      item.result(FlutterError(code: "invalid_args", message: "无效地址", details: nil))
-      pumpFetchQueue()
-      return
-    }
-    let work = DispatchWorkItem { [weak self] in
-      guard let self, let pending = self.activeFetch else { return }
-      self.activeFetch = nil
-      self.hiddenWebView?.stopLoading()
-      pending.result(FlutterError(code: "timeout", message: "WebView 请求超时", details: nil))
-      self.fetchBusy = false
-      self.pumpFetchQueue()
-    }
-    fetchTimeout = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + 22, execute: work)
-    ensureHiddenWebView().load(URLRequest(url: url))
-  }
-
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    guard activeFetch != nil else { return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-      guard let self, let pending = self.activeFetch else { return }
-      webView.evaluateJavaScript("document.documentElement ? document.documentElement.outerHTML : ''") { value, _ in
-        guard let current = self.activeFetch, current.url == pending.url else { return }
-        self.activeFetch = nil
-        self.fetchTimeout?.cancel()
-        self.fetchTimeout = nil
-        let html = value as? String ?? ""
-        current.result(["ok": true, "html": html, "url": webView.url?.absoluteString ?? pending.url])
-        self.fetchBusy = false
-        self.pumpFetchQueue()
-      }
-    }
-  }
-
-  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-    finishWithError(error)
-  }
-
-  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-    finishWithError(error)
-  }
-
-  private func finishWithError(_ error: Error) {
-    guard let pending = activeFetch else { return }
-    activeFetch = nil
-    fetchTimeout?.cancel()
-    fetchTimeout = nil
-    pending.result(FlutterError(code: "load_error", message: error.localizedDescription, details: nil))
-    fetchBusy = false
-    pumpFetchQueue()
   }
 }
 
 private final class ChallengeWindowController: NSObject, WKNavigationDelegate, NSWindowDelegate {
   private let targetURL: URL
-  private let completion: (Bool, String, String) -> Void
+  private let completion: (Bool) -> Void
   private weak var parentWindow: NSWindow?
   private let sheetWindow: NSWindow
   private let titleLabel: NSTextField
   private let webView: WKWebView
   private var finished = false
 
-  init(url: URL, completion: @escaping (Bool, String, String) -> Void) {
+  init(url: URL, completion: @escaping (Bool) -> Void) {
     self.targetURL = url
     self.completion = completion
 
@@ -465,21 +392,14 @@ private final class ChallengeWindowController: NSObject, WKNavigationDelegate, N
     }
   }
 
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    let host = (webView.url ?? targetURL).host ?? ""
-    WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
-      let hasClearance = cookies.contains {
-        $0.name == "cf_clearance" &&
-          (host.isEmpty || $0.domain.contains(host) || host.contains($0.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))))
-      }
-      let pageTitle = (webView.title ?? "").lowercased()
-      if hasClearance && !pageTitle.contains("just a moment") {
-        DispatchQueue.main.async {
-          self?.titleLabel.stringValue = "验证已通过，可点「完成」"
-          self?.titleLabel.textColor = NSColor(red: 1.0, green: 0.62, blue: 0.17, alpha: 1)
-        }
-      }
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    guard let url = navigationAction.request.url, url.scheme?.lowercased() == "https",
+          url.host != nil, url.user == nil, url.password == nil else {
+      decisionHandler(.cancel)
+      return
     }
+    decisionHandler(.allow)
   }
 
   @objc private func cancelTapped() {
@@ -504,27 +424,8 @@ private final class ChallengeWindowController: NSObject, WKNavigationDelegate, N
   private func finish(ok: Bool) {
     guard !finished else { return }
     finished = true
-    if !ok {
-      closeSheet()
-      completion(false, "", "")
-      return
-    }
-    let host = (webView.url ?? targetURL).host ?? ""
-    WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
-      let matched = cookies.filter { cookie in
-        let domain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        return host.isEmpty || host == domain || host.hasSuffix("." + domain)
-      }
-      let cookieHeader = matched.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-      DispatchQueue.main.async {
-        self.webView.evaluateJavaScript("navigator.userAgent") { uaVal, _ in
-          let ua = uaVal as? String ?? ""
-          DispatchQueue.main.async {
-            self.closeSheet()
-            self.completion(true, cookieHeader, ua)
-          }
-        }
-      }
-    }
+    webView.stopLoading()
+    closeSheet()
+    completion(ok)
   }
 }

@@ -3,12 +3,15 @@ import 'dart:io';
 
 Stream<({String user, String text})> kuaishouMessages(
   HttpClient client,
-  String streamId,
-  bool Function() active,
-) async* {
+  String streamId, {
+  required bool Function() active,
+  required Future<void> Function(Duration) wait,
+  required void Function(bool) onHealthChanged,
+}) async* {
   var cursor = '';
   final seen = <String>{};
   var failures = 0;
+  bool? healthy;
   while (active()) {
     var delay = 3;
     try {
@@ -45,6 +48,10 @@ Stream<({String user, String text})> kuaishouMessages(
         throw const FormatException();
       }
       failures = 0;
+      if (healthy != true) {
+        healthy = true;
+        onHealthChanged(true);
+      }
       cursor = data['cursor']?.toString() ?? cursor;
       delay = (int.tryParse('${data['pullCycleSeconds']}') ?? 3).clamp(1, 10);
       for (final item in (data['liveStreamFeeds'] as List? ?? const [])) {
@@ -69,8 +76,12 @@ Stream<({String user, String text})> kuaishouMessages(
     } catch (_) {
       if (!active()) return;
       if (++failures >= 4) rethrow;
-      delay = 1 << (failures - 1);
+      if (healthy != false) {
+        healthy = false;
+        onHealthChanged(false);
+      }
+      delay = 1 << failures;
     }
-    if (active()) await Future<void>.delayed(Duration(seconds: delay));
+    if (active()) await wait(Duration(seconds: delay));
   }
 }

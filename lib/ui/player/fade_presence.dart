@@ -10,6 +10,7 @@ class FadePresence extends StatefulWidget {
     super.key,
     required this.child,
     this.duration = Motion.short,
+    this.fadeIn = true,
     this.scaleFrom = 1,
     this.alignment = Alignment.center,
     this.slideFrom = Offset.zero,
@@ -17,6 +18,7 @@ class FadePresence extends StatefulWidget {
 
   final Widget? child;
   final Duration duration;
+  final bool fadeIn;
   final double scaleFrom;
   final Alignment alignment;
   final Offset slideFrom;
@@ -63,7 +65,9 @@ class _FadePresenceState extends State<FadePresence>
       ..reverseDuration = d;
     if (widget.child != null) {
       _last = widget.child;
-      if (_controller.status != AnimationStatus.completed &&
+      if (!widget.fadeIn) {
+        if (!_controller.isCompleted) _controller.value = 1;
+      } else if (_controller.status != AnimationStatus.completed &&
           _controller.status != AnimationStatus.forward) {
         _controller.forward();
       }

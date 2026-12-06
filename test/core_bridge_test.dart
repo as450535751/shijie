@@ -128,11 +128,7 @@ void main() {
     });
     final repository = NativeRepository()..access = store;
     expect(await repository.rankingBoards(), isEmpty);
-    const board = RankingBoard(
-      id: 'hot',
-      source: 'hongguo',
-      name: '热播榜',
-    );
+    const board = RankingBoard(id: 'hot', source: 'hongguo', name: '热播榜');
     for (final request in [
       () => repository.catalog('hongguo'),
       () => repository.catalog('hongguo', query: '测试'),
@@ -143,6 +139,12 @@ void main() {
       () => repository.rankings(board),
     ]) {
       await expectLater(request(), _failure('当前用户没有此操作权限'));
+    }
+    for (final action in ['captcha', 'login', 'logout']) {
+      await expectLater(
+        repository.sourceAccount('sorani', action),
+        _failure('仅管理员可登录或退出站源账号'),
+      );
     }
   });
 }

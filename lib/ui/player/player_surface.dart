@@ -8,9 +8,12 @@ import 'package:media_kit/media_kit.dart';
 
 import '../../app_language.dart';
 import '../../media_controls.dart';
+import '../../models.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
+import '../explore/custom_action_sheet.dart';
+import '../search/player_search.dart';
 import '../settings/sorani_account_view.dart';
 import '../theme/motion.dart';
 import '../widgets/contained_slider.dart';
@@ -75,6 +78,11 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   Timer? _closeTimer;
   Timer? _tapTimer;
   Timer? _streakTimer;
+  int? _primaryPointer;
+  Offset? _primaryDown;
+  int? _secondaryPointer;
+  Offset? _secondaryDown;
+  Offset? _lastDesktopTap;
   int _streak = 0;
   int _streakTaps = 0;
   bool _holding = false;
@@ -85,6 +93,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   double? _seekValue;
   double? _seekTarget;
   Timer? _seekTimer;
+  SeekDragHaptic? _seekHaptic;
   Player? _bound;
 
   PlaybackSession get _session => widget.handle.session;
@@ -275,6 +284,82 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     widget.onPointerDown?.call(event);
   }
 
+  void _desktopPointerDown(PointerDownEvent event) {
+    _pointerDown(event);
+    if (event.buttons == kPrimaryMouseButton) {
+      _primaryPointer = event.pointer;
+      _primaryDown = event.position;
+    } else if (event.buttons == kSecondaryMouseButton) {
+      _secondaryPointer = event.pointer;
+      _secondaryDown = event.position;
+    }
+  }
+
+  void _desktopPointerMove(PointerMoveEvent event) {
+    if (event.pointer == _primaryPointer &&
+        _primaryDown != null &&
+        (event.position - _primaryDown!).distance > kTouchSlop) {
+      _primaryPointer = null;
+      _primaryDown = null;
+    }
+    if (event.pointer == _secondaryPointer &&
+        _secondaryDown != null &&
+        (event.position - _secondaryDown!).distance > kTouchSlop) {
+      _secondaryPointer = null;
+      _secondaryDown = null;
+    }
+  }
+
+  void _desktopPointerUp(PointerUpEvent event) {
+    if (event.pointer == _primaryPointer) {
+      final down = _primaryDown;
+      _primaryPointer = null;
+      _primaryDown = null;
+      if (down == null || (event.position - down).distance > kTouchSlop) {
+        return;
+      }
+      if ((_tapTimer?.isActive ?? false) &&
+          _lastDesktopTap != null &&
+          (event.position - _lastDesktopTap!).distance <= kDoubleTapSlop) {
+        _tapTimer!.cancel();
+        _lastDesktopTap = null;
+        widget.onFullscreen();
+        return;
+      }
+      _lastDesktopTap = event.position;
+      _tapTimer?.cancel();
+      _tapTimer = Timer(kDoubleTapTimeout, () {
+        _lastDesktopTap = null;
+        if (!mounted) return;
+        widget.onSurface();
+        _session.togglePlayback();
+      });
+      return;
+    }
+    if (event.pointer == _secondaryPointer) {
+      final down = _secondaryDown;
+      _secondaryPointer = null;
+      _secondaryDown = null;
+      if (down == null ||
+          widget.fullscreen ||
+          (event.position - down).distance > kTouchSlop) {
+        return;
+      }
+      widget.onWide();
+    }
+  }
+
+  void _desktopPointerCancel(PointerCancelEvent event) {
+    if (event.pointer == _primaryPointer) {
+      _primaryPointer = null;
+      _primaryDown = null;
+    }
+    if (event.pointer == _secondaryPointer) {
+      _secondaryPointer = null;
+      _secondaryDown = null;
+    }
+  }
+
   void _startStreak(int side) {
     final duration = _session.player.state.duration;
     if (!_session.ready || duration <= Duration.zero) return;
@@ -396,17 +481,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               )
             else
               Listener(
+                behavior: HitTestBehavior.opaque,
                 onPointerSignal: _wheel,
-                onPointerDown: _pointerDown,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    widget.onSurface();
-                    _session.togglePlayback();
-                  },
-                  onDoubleTap: widget.onFullscreen,
-                  onSecondaryTap: widget.fullscreen ? null : widget.onWide,
-                ),
+                onPointerDown: _desktopPointerDown,
+                onPointerMove: _desktopPointerMove,
+                onPointerUp: _desktopPointerUp,
+                onPointerCancel: _desktopPointerCancel,
               ),
             FadePresence(
               duration: Motion.medium,
@@ -631,7 +711,8 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               activeTrackColor: colors.primary,
               thumbColor: colors.primary,
               inactiveTrackColor: Colors.white.withValues(alpha: .25),
-              secondaryActiveTrackColor: Colors.white.withValues(alpha: .4),
+              secondaryActiveTrackColor: Colors.white.withValues(alpha: .6),
+              trackShape: const RoundedRectSliderTrackShape(),
               thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
             ),
@@ -639,9 +720,10 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               slider: Slider(
                 value: position,
                 max: max,
-                secondaryTrackValue: state.buffer.inMilliseconds
-                    .toDouble()
-                    .clamp(0.0, max),
+                secondaryTrackValue: bufferedTrackEnd(
+                  state,
+                  displayedPosition: position,
+                ),
                 semanticFormatterCallback: (value) =>
                     formatClock(Duration(milliseconds: value.round())),
                 onChangeStart: _session.ready && duration > Duration.zero
@@ -649,12 +731,20 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                         _hideTimer?.cancel();
                         _seekTimer?.cancel();
                         _seekTarget = null;
+                        _seekHaptic = SeekDragHaptic(
+                          enabled:
+                              _session.store.playbackPreferences.seekDragHaptic,
+                        );
                       }
                     : null,
                 onChanged: _session.ready && duration > Duration.zero
-                    ? (value) => setState(() => _seekValue = value)
+                    ? (value) {
+                        setState(() => _seekValue = value);
+                        _seekHaptic?.update(value, max);
+                      }
                     : null,
                 onChangeEnd: (value) {
+                  _seekHaptic = null;
                   if (_session.ready && duration > Duration.zero) {
                     _seekTarget = value;
                     _seekTimer?.cancel();
@@ -667,6 +757,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                   } else {
                     setState(_endSeek);
                   }
+                  widget.onSurface();
                   _scheduleHide();
                 },
               ),
@@ -794,11 +885,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
           tr('下一集'),
           _session.hasNext ? () => unawaited(_session.next()) : null,
         ),
-        _icon(
-          _session.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-          _session.muted ? '取消静音' : '静音',
-          _session.toggleMute,
-        ),
+        if (widget.touch)
+          _icon(
+            _session.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+            _session.muted ? '取消静音' : '静音',
+            _session.toggleMute,
+          ),
         const Spacer(),
         Text(clock, maxLines: 1, style: clockStyle),
         const Spacer(),
@@ -1169,6 +1261,37 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   );
 }
 
+double? bufferedTrackEnd(PlayerState state, {double? displayedPosition}) {
+  final duration = state.duration.inMilliseconds.toDouble();
+  if (duration <= 0) return null;
+  final position = state.position.inMilliseconds.toDouble().clamp(
+    0.0,
+    duration,
+  );
+  final end = state.buffer.inMilliseconds.toDouble().clamp(0.0, duration);
+  final displayed = displayedPosition ?? position;
+  return displayed >= position && end > displayed ? end : null;
+}
+
+/// 拖动进度条调节进度时的刻度触感，与滑动快进的触感相互独立。
+class SeekDragHaptic {
+  SeekDragHaptic({required this.enabled});
+
+  final bool enabled;
+  int? _lastTick;
+
+  void reset() => _lastTick = null;
+
+  void update(double value, double max) {
+    if (!enabled || max <= 0) return;
+    final step = (max / 60).clamp(1.0, double.infinity);
+    final tick = (value / step).floor();
+    if (_lastTick != null && tick == _lastTick) return;
+    _lastTick = tick;
+    unawaited(HapticFeedback.selectionClick());
+  }
+}
+
 class PlaybackProgressBuilder extends StatefulWidget {
   const PlaybackProgressBuilder({
     super.key,
@@ -1213,7 +1336,7 @@ class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
     _cancel();
     if (!widget.active) return;
     final stream = widget.player.stream;
-    for (final changes in [stream.position, stream.buffer]) {
+    for (final changes in [stream.position, stream.buffer, stream.duration]) {
       _subscriptions.add(
         changes.listen((_) {
           if (mounted) setState(() {});
@@ -1270,6 +1393,13 @@ class PlaybackFailure extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final store = session.store;
+    final source = SourceSite.byId(session.detail.drama.source);
+    final canLogin =
+        session.loginRequired &&
+        source.account &&
+        store.profile.admin &&
+        store.allowsSource(source.id);
     return ColoredBox(
       color: Colors.black.withValues(alpha: .9),
       child: Center(
@@ -1296,7 +1426,7 @@ class PlaybackFailure extends StatelessWidget {
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 420),
                 child: Text(
-                  error,
+                  session.loginRequired && !canLogin ? tr('当前站源暂时无法播放') : error,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: Colors.white.withValues(alpha: .78),
@@ -1311,11 +1441,30 @@ class PlaybackFailure extends StatelessWidget {
                 runSpacing: 8,
                 alignment: WrapAlignment.center,
                 children: [
-                  if (session.loginRequired)
+                  if (canLogin)
                     FilledButton(
                       focusNode: retryFocus,
                       onPressed: () async {
-                        if (await showSoraniLogin(context) != null) {
+                        final epoch = store.profileEpoch;
+                        final drama = session.detail.drama.id;
+                        final episode = session.index;
+                        final loggedIn = source.id == 'sorani'
+                            ? (await showSoraniLogin(context))?.loggedIn == true
+                            : await CustomActionSheet.show(
+                                    context,
+                                    source: source.id,
+                                    title: '${source.name} · ${tr('登录')}',
+                                    account: true,
+                                    finishOnLogin: true,
+                                  ) ==
+                                  true;
+                        if (loggedIn &&
+                            context.mounted &&
+                            epoch == store.profileEpoch &&
+                            store.allowsSource(source.id) &&
+                            session.detail.drama.id == drama &&
+                            session.index == episode &&
+                            session.loginRequired) {
                           await session.retry();
                         }
                       },
@@ -1328,6 +1477,15 @@ class PlaybackFailure extends StatelessWidget {
                       child: Text(
                         session.localFailure ? tr('重试本地播放') : tr('重试'),
                       ),
+                    ),
+                  if (!canLogin)
+                    TextButton(
+                      onPressed: () => openPlayerSearch(
+                        context,
+                        session,
+                        alternateSource: true,
+                      ),
+                      child: Text(tr('换其它源')),
                     ),
                   if (!session.loginRequired && session.currentPosition > 0)
                     TextButton(

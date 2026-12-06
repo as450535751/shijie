@@ -132,7 +132,7 @@ class DanmakuOverlay extends StatelessWidget {
     this.style = const DanmakuStyle(),
     this.topLimit,
   });
-  final DanmakuController controller;
+  final DanmakuTimeline controller;
   final Size? video;
   final VideoFit fit;
   final DanmakuStyle style;
@@ -204,7 +204,7 @@ class _DanmakuLayer extends StatefulWidget {
     required this.style,
     required this.scaler,
   });
-  final DanmakuController controller;
+  final DanmakuTimeline controller;
   final double width;
   final int rows;
   final double rowHeight;

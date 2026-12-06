@@ -9,15 +9,43 @@ const desktopUA =
 
 const SITE = "https://zip0.com";
 
-// 分类（分类页是 SSR，直接解析）
+// 分类：一级是站点的 6 个频道（sitemap.xml 只有这 6 条 /category/ 路由），
+// 二级是站点卡片自带的 category 题材字段（上游 MacCMS 类型名）。
+// 站点没有题材筛选路由（/category/movie?genre=… 实测无效），所以题材分类走本地切片：
+// 抓该频道前几页建池、按题材过滤、每页 10 条。题材都在 3 页样本里核过条数。
 const CATEGORIES = [
-  ["movie", "电影"],
-  ["tv", "电视剧"],
-  ["variety", "综艺"],
-  ["short", "短剧"],
-  ["documentary", "纪录片"],
-  ["sports", "体育"],
+  { id: "movie", name: "电影", top: "movie", group: "电影" },
+  { id: "movie:剧情片", name: "剧情片", top: "movie", genre: "剧情片", group: "电影" },
+  { id: "movie:恐怖片", name: "恐怖片", top: "movie", genre: "恐怖片", group: "电影" },
+  { id: "movie:喜剧片", name: "喜剧片", top: "movie", genre: "喜剧片", group: "电影" },
+  { id: "movie:动作片", name: "动作片", top: "movie", genre: "动作片", group: "电影" },
+
+  { id: "tv", name: "电视剧", top: "tv", group: "剧集综艺" },
+  { id: "tv:欧美剧", name: "欧美剧", top: "tv", genre: "欧美剧", group: "剧集综艺" },
+  { id: "tv:日本剧", name: "日本剧", top: "tv", genre: "日本剧", group: "剧集综艺" },
+  { id: "tv:国产剧", name: "国产剧", top: "tv", genre: "国产剧", group: "剧集综艺" },
+  { id: "variety", name: "综艺", top: "variety", group: "剧集综艺" },
+  { id: "variety:大陆综艺", name: "大陆综艺", top: "variety", genre: "大陆综艺", group: "剧集综艺" },
+  { id: "variety:港台综艺", name: "港台综艺", top: "variety", genre: "港台综艺", group: "剧集综艺" },
+  { id: "variety:日韩综艺", name: "日韩综艺", top: "variety", genre: "日韩综艺", group: "剧集综艺" },
+
+  { id: "short", name: "短剧", top: "short", group: "短剧" },
+  { id: "short:现代都市", name: "现代都市", top: "short", genre: "现代都市", group: "短剧" },
+  { id: "short:爽文短剧", name: "爽文短剧", top: "short", genre: "爽文短剧", group: "短剧" },
+  { id: "short:反转爽文", name: "反转爽文", top: "short", genre: "反转爽文", group: "短剧" },
+  { id: "short:古装仙侠", name: "古装仙侠", top: "short", genre: "古装仙侠", group: "短剧" },
+
+  { id: "documentary", name: "纪录片", top: "documentary", group: "纪录体育" },
+  { id: "documentary:记录片", name: "记录片", top: "documentary", genre: "记录片", group: "纪录体育" },
+  { id: "sports", name: "体育", top: "sports", group: "纪录体育" },
+  { id: "sports:足球", name: "足球", top: "sports", genre: "足球", group: "纪录体育" },
+  { id: "sports:篮球", name: "篮球", top: "sports", genre: "篮球", group: "纪录体育" },
+  { id: "sports:斯诺克", name: "斯诺克", top: "sports", genre: "斯诺克", group: "纪录体育" },
 ];
+
+// 本地切片：每个题材页 10 条，池子最多建 3 个频道页
+const SLICE_PAGE = 10;
+const SLICE_POOL_PAGES = 3;
 
 // ===================== 公共工具 =====================
 function clean(text) {
@@ -100,7 +128,6 @@ function absolutizePlaylist(playlist, baseUrl) {
   }
   return out.join("\n");
 }
-const AD_MAX_RATIO = 0.02;
 const MAIN_MIN_RATIO = 0.5;
 function stripAdSegments(playlist) {
   const text = String(playlist || "");
@@ -141,7 +168,9 @@ function stripAdSegments(playlist) {
   let mainDir = "", mainCount = 0;
   for (const d of Object.keys(counts)) if (counts[d] > mainCount) { mainCount = counts[d]; mainDir = d; }
   if (mainDir === "" || mainCount / total < MAIN_MIN_RATIO) return text;
-  const adDirs = Object.keys(counts).filter(function (d) { return d !== mainDir && counts[d] / total < AD_MAX_RATIO; });
+  // 判据只看「哪个目录是正片」：主目录以外整组丢弃，不再设广告占比阈值
+  // （短清单上两片广告就超阈值，整份裁剪会静默失效）
+  const adDirs = Object.keys(counts).filter(function (d) { return d !== mainDir; });
   if (adDirs.length === 0) return text;
   const kept = [];
   for (const b of blocks) {
@@ -161,6 +190,23 @@ function stripAdSegments(playlist) {
   if (kept.length === 0) return text;
   return header.concat(kept.join("\n#EXT-X-DISCONTINUITY\n"), ["#EXT-X-ENDLIST"]).join("\n");
 }
+// 画面高度折算档位：常规比例按高度，超宽银幕（高/宽 < 0.5）按宽度档
+function qualityTier(value) {
+  const tiers = [144, 240, 360, 480, 540, 720, 1080, 1440, 2160];
+  const size = Number(value) || 0;
+  if (size <= 0) return 0;
+  for (const tier of tiers) if (Math.abs(size - tier) <= tier * 0.12) return tier;
+  return 0;
+}
+
+// 清晰度按画面高度取标准档（±12% 内归到最近的档）。
+// 对不上标准档的分辨率（如 1080x608）回 0：不显示标签，而不是编一个 608P。
+function qualityOf(width, height) {
+  const byHeight = qualityTier(height);
+  if (byHeight > 0) return byHeight;
+  if (Number(width) > 0 && Number(width) === Number(height)) return qualityTier(width);
+  return 0;
+}
 function parseVariants(master, baseUrl) {
   const out = [];
   let pending = "";
@@ -168,32 +214,58 @@ function parseVariants(master, baseUrl) {
     const line = raw.trim();
     if (line === "") continue;
     if (line.indexOf("#EXT-X-STREAM-INF") === 0) { pending = line; continue; }
-    if (line.charAt(0) === "#") continue;
-    if (pending === "") continue;
+    if (line.charAt(0) === "#" || pending === "") continue;
     const m = /RESOLUTION=(\d+)x(\d+)/i.exec(pending);
-    out.push({ url: absolute(baseUrl, line), quality: m ? Number(m[2]) : 0 });
+    out.push({ url: absolute(baseUrl, line), quality: m ? qualityOf(m[1], m[2]) : 0 });
     pending = "";
   }
   out.sort(function (a, b) { return b.quality - a.quality; });
   return out;
 }
-function buildMedia(address, referer, timeoutMs) {
-  const timeout = timeoutMs && timeoutMs > 0 ? timeoutMs : 7000;
-  const master = fetchText(address, referer, timeout);
-  if (master === "" || master.indexOf("#EXTM3U") !== 0) return { url: address, referer: referer };
+
+// 抓清单走 host.fetchPlaylist（真机不过 hosts 白名单），失败就降级成直连
+function playListOf(url) {
+  try {
+    const r = host.fetchPlaylist({ url: url, referer: SITE + "/" });
+    const text = String((r && r.playlist) || "");
+    return text.indexOf("#EXTM3U") === 0 ? text : "";
+  } catch (e) { return ""; }
+}
+
+function labelOf(quality) {
+  const q = Number(quality) || 0;
+  return q > 0 ? q + "P" : "";
+}
+
+function buildMedia(address, referer) {
+  const master = playListOf(address);
+  if (master === "") return { url: address, referer: referer };
   if (master.length < 400 && master.indexOf("tip.ts") >= 0) return { url: address, referer: referer };
-  if (master.indexOf("#EXT-X-STREAM-INF") < 0) {
+
+  const variants = parseVariants(master, address);
+  if (variants.length === 0) {
+    // 普通清单：单条即可，quality 0
     return { url: address, referer: referer, playlist: stripAdSegments(absolutizePlaylist(master, address)) };
   }
-  const variants = parseVariants(master, address);
-  if (variants.length === 0) return { url: address, referer: referer };
+  if (variants.length === 1) {
+    // 单档 master：不是多清晰度，不给 variants，但仍能读出这一档的画质
+    const only = variants[0];
+    const text = playListOf(only.url);
+    const media = { url: only.url, referer: referer, quality: only.quality };
+    const label = labelOf(only.quality);
+    if (label !== "") media.qualityLabel = label;
+    if (text !== "") media.playlist = stripAdSegments(absolutizePlaylist(text, only.url));
+    return media;
+  }
+
   const top = variants[0];
-  const topText = fetchText(top.url, referer, timeout);
+  const topText = playListOf(top.url);
   const list = [];
   for (const v of variants) {
-    const item = { url: v.url, referer: referer };
-    if (v.quality > 0) item.quality = v.quality;
-    if (v === top && topText !== "" && topText.indexOf("#EXTM3U") === 0) {
+    const item = { url: v.url, referer: referer, quality: Number(v.quality) || 0 };
+    const label = labelOf(v.quality);
+    if (label !== "") item.qualityLabel = label;
+    if (v === top && topText !== "") {
       item.playlist = stripAdSegments(absolutizePlaylist(topText, v.url));
     }
     list.push(item);
@@ -224,15 +296,19 @@ function collect(node, predicate, out) {
 function first(node, predicate) { return collect(node, predicate)[0] || null; }
 
 // ===================== 站点 =====================
+function entryOf(id) {
+  const v = String(id === null || id === undefined ? "" : id).trim();
+  for (const item of CATEGORIES) if (item.id === v) return item;
+  return null;
+}
 function categoryName(id) {
-  for (const item of CATEGORIES) if (item[0] === id) return item[1];
-  return "影视";
+  const entry = entryOf(id);
+  return entry === null ? "影视" : entry.name;
 }
 function validCategory(id) {
   const v = String(id === null || id === undefined ? "" : id).trim();
   if (v === "") return true;
-  for (const item of CATEGORIES) if (item[0] === v) return true;
-  return false;
+  return entryOf(v) !== null;
 }
 function categories(force) {
   if (force !== true) {
@@ -240,66 +316,113 @@ function categories(force) {
     if (cached) { try { const p = JSON.parse(String(cached)); if (Array.isArray(p) && p.length > 0) return p; } catch (e) {} }
   }
   const items = [];
-  for (const item of CATEGORIES) items.push({ id: item[0], name: item[1] });
+  for (const item of CATEGORIES) items.push({ id: item.id, name: item.name, group: item.group });
   host.cacheSet("categories", JSON.stringify(items), 12 * 3600 * 1000);
   return items;
 }
 
-// 卡片：article.video-card，链接 /watch?source=xx&id=yy&episode=1
-function parseCards(html, base) {
-  const tree = host.parseHtml(html);
-  const cards = collect(tree, function (n) { return n.tag === "article" && hasClass(n, "video-card"); });
-  const items = [];
+// 卡片：SSR 数据里每条 {id,source,sourceName,title,poster,year,remarks,category,area,score,...}
+// 直接读 RSC 载荷比解析 DOM 更省事，还能拿到评分/题材/集数
+function fieldOf(block, key) {
+  const re = new RegExp(key + ':"((?:[^"\\\\]|\\\\.)*)"');
+  const m = re.exec(String(block || ""));
+  if (!m) return "";
+  return m[1].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+}
+
+function parseSsrItems(html) {
+  const out = [];
   const seen = {};
-  for (const card of cards) {
-    const link = first(card, function (n) { return n.tag === "a" && attr(n, "href").indexOf("/watch?") >= 0; });
-    if (!link) continue;
-    const href = attr(link, "href").replace(/&amp;/g, "&");
-    const ms = /[?&]source=([^&]+)/.exec(href);
-    const mi = /[?&]id=([0-9]+)/.exec(href);
-    if (!ms || !mi) continue;
-    const nativeId = ms[1] + "|" + mi[1];
+  const marker = /\{id:"(\d+)",source:"([a-z0-9]+)"/g;
+  let m;
+  while ((m = marker.exec(String(html || ""))) !== null) {
+    const nativeId = m[2] + "|" + m[1];
     if (seen[nativeId]) continue;
-    seen[nativeId] = true;
-
-    const image = first(card, function (n) { return n.tag === "img"; });
-    let title = clean(attr(image, "alt")).replace(/^《|》封面$/g, "").replace(/封面$/, "");
-    if (title === "") {
-      const t = first(card, function (n) { return hasClass(n, "video-card__title"); });
-      title = clean(nodeText(t));
-    }
+    const block = html.slice(m.index, m.index + 1600);
+    const title = clean(fieldOf(block, "title"));
     if (title === "") continue;
-
-    const item = { nativeId: nativeId, title: title };
-    const cover = absolute(base, attr(image, "src") || attr(image, "data-src"));
-    if (cover !== "") item.cover = cover;
-    items.push(item);
+    seen[nativeId] = 1;
+    out.push({
+      nativeId: nativeId,
+      title: title,
+      cover: absolute(SITE, fieldOf(block, "poster")),
+      category: clean(fieldOf(block, "category")),
+      year: clean(fieldOf(block, "year")),
+      remarks: clean(fieldOf(block, "remarks")),
+      area: clean(fieldOf(block, "area")),
+      score: clean(fieldOf(block, "score")),
+      episodeCount: Number(fieldOf(block, "episodeCount")) || 0,
+      sourceName: clean(fieldOf(block, "sourceName")),
+    });
   }
-  return items;
+  return out;
+}
+
+function dramaOf(e, categoryLabel) {
+  const item = {
+    id: host.dramaId(e.nativeId),
+    source: host.source,
+    sourceId: e.nativeId,
+    title: e.title,
+    name: e.title,
+    cover: e.cover || "",
+    categoryName: e.category || categoryLabel || "",
+    category: e.category || categoryLabel || "",
+  };
+  // 站点卡片自带 score（字符串，如 "6.2"），0.0 表示未评分
+  const score = Number(e.score);
+  if (score > 0) item.score = String(score);
+  if (e.year !== "") item.onlineDate = e.year;
+  if (e.remarks !== "") item.badge = e.remarks;
+  if (e.episodeCount > 0) item.totalEpisode = e.episodeCount;
+  if (e.area !== "") item.tags = [e.area];
+  return item;
+}
+
+// 频道页原始条目
+function channelItems(top, page) {
+  const url = SITE + "/category/" + top + (page > 1 ? "?page=" + page : "");
+  const html = fetchText(url, SITE + "/", 20000);
+  if (html === "") return [];
+  return parseSsrItems(html);
+}
+
+// 题材分类的池子：抓频道前几页，按题材过滤后缓存
+function poolOf(top, genre) {
+  const key = "pool-" + top + "-" + genre;
+  const cached = host.cacheGet(key);
+  if (cached) {
+    try { const p = JSON.parse(String(cached)); if (Array.isArray(p)) return p; } catch (e) {}
+  }
+  const pool = [];
+  for (let page = 1; page <= SLICE_POOL_PAGES; page++) {
+    for (const e of channelItems(top, page)) if (e.category === genre) pool.push(e);
+    if (pool.length >= SLICE_PAGE * 4) break;
+  }
+  host.cacheSet(key, JSON.stringify(pool), 10 * 60 * 1000);
+  return pool;
 }
 
 function catalogPage(page, category) {
   const current = Math.max(1, Number(page) || 1);
-  const id = String(category === null || category === undefined ? "" : category).trim();
-  const cat = /^[a-z]+$/.test(id) ? id : "movie";
-  const url = SITE + "/category/" + cat + (current > 1 ? "?page=" + current : "");
-  const html = fetchText(url, SITE + "/", 20000);
-  if (html === "") throw new Error(siteName + "列表加载失败，稍后重试");
+  const entry = entryOf(category) || CATEGORIES[0];
+  const label = entry.name;
 
-  const raw = parseCards(html, SITE);
-  const items = [];
-  for (const e of raw) {
-    items.push({
-      id: host.dramaId(e.nativeId),
-      source: host.source,
-      sourceId: e.nativeId,
-      title: e.title,
-      cover: e.cover || "",
-      categoryName: categoryName(cat),
-      category: categoryName(cat),
-    });
+  if (!entry.genre) {
+    const raw = channelItems(entry.top, current);
+    if (raw.length === 0) throw new Error(siteName + "列表加载失败，稍后重试");
+    const items = [];
+    for (const e of raw) items.push(dramaOf(e, label));
+    return { items: items, hasMore: items.length >= 20 };
   }
-  return { items: items, hasMore: items.length >= 20 };
+
+  // 题材分类：本地切片，页内 10 条
+  const pool = poolOf(entry.top, entry.genre);
+  if (pool.length === 0) return { items: [], hasMore: false };
+  const start = (current - 1) * SLICE_PAGE;
+  const items = [];
+  for (let i = start; i < pool.length && i < start + SLICE_PAGE; i++) items.push(dramaOf(pool[i], label));
+  return { items: items, hasMore: start + items.length < pool.length };
 }
 
 // watch 页 SSR 数据：title / poster / episodes:[{name,url}]
@@ -337,8 +460,22 @@ function detail(sourceId) {
   if (title === "") title = nativeId.split("|").pop();
   const poster = String(extractField(html, "poster") || "").replace(/\\\//g, "/");
 
-  const drama = { title: title, sourceId: nativeId };
+  // SSR 详情：简介 description、评分 score、题材 category 都在同一个条目里
+  const intro = truncate(clean(extractField(html, "description")), 600);
+  const score = clean(extractField(html, "score"));
+  const genre = clean(extractField(html, "category"));
+  const year = clean(extractField(html, "year"));
+  const remarks = clean(extractField(html, "remarks"));
+  const area = clean(extractField(html, "area"));
+
+  const drama = { id: host.dramaId(nativeId), source: host.source, title: title, sourceId: nativeId };
   if (poster !== "") drama.cover = absolute(SITE, poster);
+  if (intro !== "") { drama.intro = intro; drama.desc = intro; }
+  if (Number(score) > 0) drama.score = String(Number(score));
+  if (genre !== "") { drama.categoryName = genre; drama.category = genre; }
+  if (year !== "") drama.onlineDate = year;
+  if (remarks !== "") drama.badge = remarks;
+  if (area !== "") drama.tags = [area];
   drama.totalEpisode = episodes.length;
 
   const chapters = [];
@@ -396,13 +533,20 @@ function search(page, query) {
     const nativeId = ms[1] + "|" + mi[1];
     const title = clean(row.title);
     if (title === "") continue;
-    items.push({
+    const item = {
       id: host.dramaId(nativeId),
       source: host.source,
       sourceId: nativeId,
       title: title,
+      categoryName: clean(row.category),
+      category: clean(row.category),
       badge: clean(row.remarks) || "",
-    });
+    };
+    const score = Number(row.score);
+    if (score > 0) item.score = String(score);
+    if (clean(row.year) !== "") item.onlineDate = clean(row.year);
+    if (Number(row.episodeCount) > 0) item.totalEpisode = Number(row.episodeCount);
+    items.push(item);
   }
   const pg = data.pagination || {};
   const hasMore = Number(pg.page || current) < Number(pg.pages || 0);

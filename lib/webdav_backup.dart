@@ -23,22 +23,18 @@ class WebDavClient {
       user,
       password,
     );
-    try {
-      final code = response.statusCode;
-      if (code == 401) {
-        throw AppFailure('WebDAV 认证失败（401），请检查用户名与应用密码');
-      }
-      if (code == 403) throw AppFailure('WebDAV 拒绝访问（403）');
-      if (code == 404) {
-        throw AppFailure('WebDAV 文件不存在（404），请检查服务器地址与备份目录');
-      }
-      if (code < 200 || code >= 300) {
-        throw AppFailure('WebDAV 下载失败（$code）');
-      }
-      return await _collect(response);
-    } finally {
-      await response.drain().catchError((Object _) {});
+    final code = response.statusCode;
+    if (code == 401) {
+      throw AppFailure('WebDAV 认证失败（401），请检查用户名与应用密码');
     }
+    if (code == 403) throw AppFailure('WebDAV 拒绝访问（403）');
+    if (code == 404) {
+      throw AppFailure('WebDAV 文件不存在（404），请检查服务器地址与备份目录');
+    }
+    if (code < 200 || code >= 300) {
+      throw AppFailure('WebDAV 下载失败（$code）');
+    }
+    return _collect(response);
   });
 
   Future<void> put(
@@ -130,22 +126,18 @@ class WebDavClient {
       },
       body: body,
     );
-    try {
-      final code = response.statusCode;
-      if (code == 401) {
-        throw AppFailure('WebDAV 认证失败（401），请检查用户名与应用密码');
-      }
-      if (code == 403) throw AppFailure('WebDAV 拒绝访问（403）');
-      if (code == 404) {
-        throw AppFailure('WebDAV 备份目录不存在（404），请先执行一次备份或确认目录');
-      }
-      if (code != 207 && (code < 200 || code >= 300)) {
-        throw AppFailure('WebDAV 列目录失败（$code）');
-      }
-      return _parseHrefs(utf8.decode(await _collect(response)));
-    } finally {
-      await response.drain().catchError((Object _) {});
+    final code = response.statusCode;
+    if (code == 401) {
+      throw AppFailure('WebDAV 认证失败（401），请检查用户名与应用密码');
     }
+    if (code == 403) throw AppFailure('WebDAV 拒绝访问（403）');
+    if (code == 404) {
+      throw AppFailure('WebDAV 备份目录不存在（404），请先执行一次备份或确认目录');
+    }
+    if (code != 207 && (code < 200 || code >= 300)) {
+      throw AppFailure('WebDAV 列目录失败（$code）');
+    }
+    return _parseHrefs(utf8.decode(await _collect(response)));
   });
 
   Future<T> _withClient<T>(Future<T> Function(HttpClient client) run) async {

@@ -20,6 +20,7 @@ import '../widgets/choice_panel.dart';
 import '../widgets/contained_slider.dart';
 import '../widgets/cover_backdrop.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/episode_layout_button.dart';
 import '../widgets/follow_button.dart';
 import 'cast_page.dart';
 import 'episode_grid.dart';
@@ -59,7 +60,9 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Player? _bound;
   double? _seekValue;
+  SeekDragHaptic? _seekHaptic;
   bool _showPlaylist = true;
+  bool _episodesSingleColumn = false;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -185,6 +188,10 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     context,
     (_) => EpisodeSheet(
       session: _session,
+      initialSingleColumn: _episodesSingleColumn,
+      onLayoutChanged: (value) {
+        if (mounted) setState(() => _episodesSingleColumn = value);
+      },
       onSeasons: () => unawaited(_openSeasons()),
       canDownload: _canDownload,
       onDownload: (indexes) => unawaited(
@@ -371,7 +378,6 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
       child: Scaffold(
         backgroundColor: Colors.black,
         body: DesktopPlayerShortcuts(
-          store: widget.store,
           controller: _inputs,
           child: Stack(
             fit: StackFit.expand,
@@ -583,6 +589,12 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                           label: Text(currentSeason?.label ?? tr('分季')),
                         ),
                       ),
+                    EpisodeLayoutButton(
+                      singleColumn: _episodesSingleColumn,
+                      onPressed: () => setState(() {
+                        _episodesSingleColumn = !_episodesSingleColumn;
+                      }),
+                    ),
                   ],
                 ),
               ),
@@ -595,6 +607,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                     selecting: false,
                     selected: const {},
                     touch: _touch,
+                    singleColumn: _episodesSingleColumn,
                     inset: 12,
                     onSelectionChanged: () {},
                     onPick: (index) {
@@ -625,12 +638,13 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
             spacing: 8,
             children: [
               IconButton(
-                onPressed: () => unawaited(Navigator.maybePop(context)),
+                onPressed: () => unawaited(widget.handle.maybePop(context)),
                 icon: const Icon(Icons.arrow_back_rounded),
                 color: Colors.white,
                 tooltip: tr('返回'),
               ),
-              if (home) const PlayerHomeButton(),
+              if (home)
+                PlayerHomeButton(saveProgress: _session.flushProgressOnExit),
               Expanded(
                 child: Row(
                   spacing: 8,
@@ -678,12 +692,13 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
         children: [
           const SizedBox(width: 4),
           IconButton(
-            onPressed: () => unawaited(Navigator.maybePop(context)),
+            onPressed: () => unawaited(widget.handle.maybePop(context)),
             icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
             color: Colors.white,
             tooltip: tr('返回'),
           ),
-          if (home) const PlayerHomeButton(),
+          if (home)
+            PlayerHomeButton(saveProgress: _session.flushProgressOnExit),
           Expanded(
             child: Text(
               source,
@@ -892,7 +907,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
               activeTrackColor: Colors.white.withValues(alpha: .9),
               thumbColor: Colors.white,
               inactiveTrackColor: Colors.white.withValues(alpha: .2),
-              secondaryActiveTrackColor: Colors.white.withValues(alpha: .35),
+              secondaryActiveTrackColor: Colors.white.withValues(alpha: .6),
               thumbShape: RoundSliderThumbShape(
                 enabledThumbRadius: dragging ? 8 : 5,
               ),
@@ -903,18 +918,29 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
               slider: Slider(
                 value: position,
                 max: max,
-                secondaryTrackValue: state.buffer.inMilliseconds
-                    .toDouble()
-                    .clamp(0.0, max),
+                secondaryTrackValue: bufferedTrackEnd(
+                  state,
+                  displayedPosition: position,
+                ),
                 semanticFormatterCallback: (value) =>
                     formatClock(Duration(milliseconds: value.round())),
                 onChangeStart: seekable
-                    ? (value) => setState(() => _seekValue = value)
+                    ? (value) {
+                        _seekHaptic = SeekDragHaptic(
+                          enabled:
+                              session.store.playbackPreferences.seekDragHaptic,
+                        );
+                        setState(() => _seekValue = value);
+                      }
                     : null,
                 onChanged: seekable
-                    ? (value) => setState(() => _seekValue = value)
+                    ? (value) {
+                        setState(() => _seekValue = value);
+                        _seekHaptic?.update(value, max);
+                      }
                     : null,
                 onChangeEnd: (value) async {
+                  _seekHaptic = null;
                   if (seekable) {
                     await session.seekTo(Duration(milliseconds: value.round()));
                   }

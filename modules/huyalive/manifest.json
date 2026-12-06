@@ -1,21 +1,21 @@
 {
   "id": "huyalive",
   "name": "虎牙直播",
-  "version": "1.0.1",
+  "version": "1.0.2",
+  "description": "虎牙直播源：公开分类 + 多页房间聚合 + FLV 直播流与弹幕",
   "runtime": "js",
   "api": 1,
   "adult": false,
-  "description": "公开推荐直播与备用线路。",
   "capabilities": [
-    "live"
+    "live",
+    "account"
   ],
   "group": "live",
   "groupName": "直播",
   "entryName": "虎牙直播",
-  "baseUrl": "https://www.huya.com",
-  "allowEmptyCatalog": true,
+  "baseUrl": "https://www.huya.com/",
   "hosts": [
-    "www.huya.com",
-    "mp.huya.com"
+    "*.huya.com",
+    "*.msstatic.com"
   ]
 }

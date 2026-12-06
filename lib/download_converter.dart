@@ -10,6 +10,7 @@ import 'download_export.dart';
 import 'download_overview.dart';
 import 'media_pipeline.dart';
 import 'models.dart';
+import 'platform_capabilities.dart';
 
 class DownloadConverter extends ChangeNotifier {
   DownloadConverter(this.repository, this.downloads, {MediaExecutor? executor})
@@ -85,8 +86,10 @@ class DownloadConverter extends ChangeNotifier {
     _progress = 0;
     _cancelled = false;
     notifyListeners();
+    final profileEpoch = downloads.store.profileEpoch;
     var result = 'cancel';
     var durationMs = 0;
+    var committed = false;
     try {
       final DownloadConversion work;
       try {
@@ -108,6 +111,10 @@ class DownloadConverter extends ChangeNotifier {
         },
       );
       final outputProbe = await executor.probe(work.output);
+      if (_cancelled) {
+        result = 'cancel';
+        return;
+      }
       verifyMediaDuration(outputProbe, duration);
       final resolvedDuration = outputProbe.duration > 0
           ? outputProbe.duration
@@ -131,6 +138,7 @@ class DownloadConverter extends ChangeNotifier {
           result,
           durationMs: durationMs,
         );
+        committed = result == 'done';
       } catch (_) {}
       _current = null;
       _progress = null;
@@ -140,13 +148,14 @@ class DownloadConverter extends ChangeNotifier {
         _sync();
       }
     }
-    if (result == 'done') {
+    final store = downloads.store;
+    if (committed && !_disposed && profileEpoch == store.profileEpoch) {
       final autoDeletes =
-          Platform.isAndroid &&
-          downloads.store.autoExport &&
-          downloads.store.deleteAfterAutoExport;
+          PlatformCapabilities.mediaLibraryExport &&
+          store.autoExport &&
+          store.deleteAfterAutoExport;
       if (!autoDeletes &&
-          downloads.store.downloadPreferences.downloadDanmaku &&
+          store.downloadPreferences.downloadDanmaku &&
           SourceSite.byId(job.drama.source).danmaku) {
         _enqueueDanmakuCache(job, durationMs);
       }
@@ -155,8 +164,7 @@ class DownloadConverter extends ChangeNotifier {
   }
 
   void _enqueueDanmakuCache(DownloadJob job, int durationMs) {
-    if (_disposed ||
-        _danmakuQueue.any((entry) => entry.job.id == job.id)) {
+    if (_disposed || _danmakuQueue.any((entry) => entry.job.id == job.id)) {
       return;
     }
     _danmakuQueue.add((job: job, durationMs: durationMs));
@@ -188,12 +196,20 @@ class DownloadConverter extends ChangeNotifier {
   }
 
   Future<void> _export(DownloadJob job) async {
-    if (!Platform.isAndroid || !downloads.store.autoExport || _disposed) return;
+    final store = downloads.store;
+    final directory =
+        PlatformCapabilities.directoryExport && store.windowsAutoExport
+        ? store.windowsAutoExportDirectory
+        : null;
+    final mediaLibrary =
+        PlatformCapabilities.mediaLibraryExport && store.autoExport;
+    if (!mediaLibrary && directory == null) return;
     try {
       await exportDownload(
         repository,
         job,
-        delete: downloads.store.deleteAfterAutoExport,
+        delete: mediaLibrary && store.deleteAfterAutoExport,
+        directory: directory,
       );
     } catch (error) {
       DiaryService.add(

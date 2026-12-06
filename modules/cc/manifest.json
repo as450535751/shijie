@@ -1,0 +1,26 @@
+{
+  "id": "cc",
+  "name": "网易CC直播",
+  "version": "1.0.1",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "网易CC直播：官方游戏分类与专题房间，支持列表分页。",
+  "capabilities": [
+    "live",
+    "account"
+  ],
+  "group": "live",
+  "groupName": "直播",
+  "entryName": "网易CC直播",
+  "baseUrl": "https://cc.163.com",
+  "allowEmptyCatalog": true,
+  "hosts": [
+    "cc.163.com",
+    "api.cc.163.com",
+    "inf.ds.163.com",
+    "inf-act.ds.163.com",
+    "*.163.com",
+    "*.netease.com"
+  ]
+}

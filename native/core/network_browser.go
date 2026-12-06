@@ -29,7 +29,7 @@ type huangguoBrowserTransport struct {
 	record    func(diagnosticEvent)
 	mu        sync.Mutex
 	clients   map[string]browserHTTPClient
-	newClient func(string) (browserHTTPClient, error)
+	newClient func(string, bool) (browserHTTPClient, error)
 }
 
 func newHuangguoBrowserTransport(base http.RoundTripper, downloader *Downloader) *huangguoBrowserTransport {
@@ -67,20 +67,26 @@ func (transport *huangguoBrowserTransport) source(address *url.URL) string {
 	return ""
 }
 
-func (transport *huangguoBrowserTransport) createClient(proxy string) (browserHTTPClient, error) {
+func (transport *huangguoBrowserTransport) createClient(proxy string, ownCookies bool) (browserHTTPClient, error) {
 	idleTimeout := 90 * time.Second
 	options := []tlsclient.HttpClientOption{
 		tlsclient.WithClientProfile(profiles.Chrome_150),
 		tlsclient.WithRandomTLSExtensionOrder(),
-		tlsclient.WithDisableHttp3(),
 		tlsclient.WithNotFollowRedirects(),
 		tlsclient.WithTimeoutSeconds(45),
 		tlsclient.WithProxyUrl(proxy),
-		tlsclient.WithCookieJar(tlsclient.NewCookieJar()),
 		tlsclient.WithTransportOptions(&tlsclient.TransportOptions{
 			IdleConnTimeout: &idleTimeout, MaxIdleConns: 8, MaxIdleConnsPerHost: 4,
 			MaxResponseHeaderBytes: 1 << 20,
 		}),
+	}
+	if proxy == "" {
+		options = append(options, tlsclient.WithProtocolRacing())
+	} else {
+		options = append(options, tlsclient.WithDisableHttp3())
+	}
+	if !ownCookies {
+		options = append(options, tlsclient.WithCookieJar(tlsclient.NewCookieJar()))
 	}
 	if transport.insecure {
 		options = append(options, tlsclient.WithInsecureSkipVerify())
@@ -99,11 +105,15 @@ func (transport *huangguoBrowserTransport) client(request *http.Request) (browse
 	if proxy != nil {
 		proxyURL = proxy.String()
 	}
+	ownCookies := moduleSessionFromContext(request.Context()) != nil
 	key := request.URL.Scheme + "://" + strings.ToLower(request.URL.Host) + "|" + proxyURL
+	if ownCookies {
+		key += "|module-session"
+	}
 	if client := transport.clients[key]; client != nil {
 		return client, nil
 	}
-	client, err := transport.newClient(proxyURL)
+	client, err := transport.newClient(proxyURL, ownCookies)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +193,11 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 	if err != nil {
 		if response != nil && response.Body != nil {
 			response.Body.Close()
+		}
+		if transport.record != nil {
+			failure := classifyTransportFailure(err)
+			transport.record(diagnosticEvent{Event: "network.browser_request", Level: "error", Source: transport.source(request.URL),
+				Host: request.URL.Hostname(), Client: huangguoBrowserProfile, Code: sourceErrorCode(failure), Message: diagnosticRequestFailure(failure)})
 		}
 		return nil, PublicError(err)
 	}

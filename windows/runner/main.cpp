@@ -7,6 +7,7 @@
 #include "flutter_window.h"
 #include "utils.h"
 #include "app_branding.h"
+#include "process_exit_marker.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -62,11 +63,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   window.SetQuitOnClose(true);
 
   ::MSG msg;
-  while (::GetMessage(&msg, nullptr, 0, 0)) {
+  BOOL status;
+  while ((status = ::GetMessage(&msg, nullptr, 0, 0)) > 0) {
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
   }
 
   ::CoUninitialize();
+  if (status < 0) return EXIT_FAILURE;
+  MarkWindowsExitClean();
   return EXIT_SUCCESS;
 }

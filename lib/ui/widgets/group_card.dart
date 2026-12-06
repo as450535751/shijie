@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../theme/operation_skin.dart';
 import 'focus_ring.dart';
 
 class GroupCard extends StatelessWidget {
@@ -8,12 +9,19 @@ class GroupCard extends StatelessWidget {
   final double spacing;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: Theme.of(context).colorScheme.surfaceContainer,
-    borderRadius: BorderRadius.circular(20),
-    clipBehavior: Clip.antiAlias,
-    child: Column(spacing: spacing, children: children),
-  );
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final radius = BorderRadius.circular(20);
+    final content = Column(spacing: spacing, children: children);
+    return OperationSkin.isFrosted(theme)
+        ? FrostedSurface(borderRadius: radius, blur: false, child: content)
+        : Material(
+            color: theme.colorScheme.surfaceContainer,
+            borderRadius: radius,
+            clipBehavior: Clip.antiAlias,
+            child: content,
+          );
+  }
 }
 
 class SettingsTile extends StatelessWidget {
@@ -26,6 +34,7 @@ class SettingsTile extends StatelessWidget {
     this.trailing,
     this.onTap,
     this.enabled = true,
+    this.minHeight,
   });
   final String title;
   final String? subtitle;
@@ -34,6 +43,7 @@ class SettingsTile extends StatelessWidget {
   final Widget? trailing;
   final VoidCallback? onTap;
   final bool enabled;
+  final double? minHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -41,7 +51,7 @@ class SettingsTile extends StatelessWidget {
     return TileFocus(
       builder: (focusNode) => ListTile(
         focusNode: focusNode,
-        minTileHeight: subtitle == null ? 54 : 62,
+        minTileHeight: minHeight ?? (subtitle == null ? 54 : 62),
         contentPadding: const EdgeInsets.fromLTRB(16, 0, 12, 0),
         horizontalTitleGap: 14,
         leading: icon == null

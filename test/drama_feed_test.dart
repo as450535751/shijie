@@ -105,6 +105,38 @@ void main() {
     expect(feed.items, [a, b]);
   });
 
+  test('source jumps replace the visible page only after success', () async {
+    final requests = <int>[];
+    var cancelled = true;
+    final feed = feedOf(
+      DramaFeed(
+        numberedPagination: true,
+        load: (_, _) async => CatalogPage([a]),
+        loadNumberedPage: (page, _) async {
+          requests.add(page);
+          return CatalogPage(
+            page == 6 ? [c] : [b],
+            page: page,
+            hasMore: page < 6,
+            pagination: CatalogPagination(page: page, totalPages: 6),
+          );
+        },
+      ),
+    );
+    await feed.reload();
+    expect(await feed.jumpToSourcePage(5, cancelled: () => cancelled), isFalse);
+    expect(feed.items, [a]);
+    cancelled = false;
+    expect(await feed.jumpToSourcePage(5, cancelled: () => cancelled), isTrue);
+    expect(feed.items, [b]);
+    expect(feed.sourceTotalPages, 6);
+    await feed.loadMore();
+    expect(requests, [5, 5, 6]);
+    expect(feed.items, [b, c]);
+    expect(feed.sourcePageAt(0), 5);
+    expect(feed.sourcePageAt(1), 6);
+  });
+
   test('an older answer never overwrites a newer reload', () async {
     final answers = <Completer<CatalogPage>>[];
     final feed = feedOf(

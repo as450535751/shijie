@@ -23,6 +23,8 @@ class SourceSite {
     this.danmaku = false,
     this.comments = false,
     this.live = false,
+    this.imageTransform = false,
+    this.siteRotation = false,
     this.devices = false,
     this.account = false,
     this.metadata = false,
@@ -48,6 +50,8 @@ class SourceSite {
     danmaku: json['danmaku'] == true,
     comments: json['comments'] == true,
     live: json['live'] == true,
+    imageTransform: json['imageTransform'] == true,
+    siteRotation: json['siteRotation'] == true,
     devices: json['devices'] == true,
     account: json['account'] == true,
     metadata: json['metadata'] == true,
@@ -73,12 +77,15 @@ class SourceSite {
   final bool danmaku;
   final bool comments;
   final bool live;
+  final bool imageTransform;
+  final bool siteRotation;
   final bool devices;
   final bool account;
   final bool metadata;
   final bool seasons;
   final bool adult;
   final bool vipPrompt;
+  bool get liveOnly => group.trim().toLowerCase() == 'live';
   bool get onlineSearch => pagedSearch;
   String get groupId => group.isEmpty ? id : group;
   String get groupName => groupLabel.isEmpty ? name : groupLabel;
@@ -147,22 +154,31 @@ class CatalogCategory {
     this.name, {
     this.local = false,
     this.group = '',
+    this.parent = '',
+    this.numberedPagination = false,
   });
   static const all = CatalogCategory('', '全部');
   final String id;
   final String name;
   final bool local;
   final String group;
+
+  final String parent;
+  final bool numberedPagination;
   factory CatalogCategory.fromJson(Map<String, dynamic> json) =>
       CatalogCategory(
         json['id'] as String? ?? '',
         json['name'] as String? ?? '全部',
         group: (json['group'] as String?)?.trim() ?? '',
+        parent: (json['parent'] as String?)?.trim() ?? '',
+        numberedPagination: json['numberedPagination'] == true,
       );
 }
 
 int intValue(Object? value) =>
     value is num ? value.toInt() : int.tryParse('$value') ?? 0;
+
+String stringValue(Object? value) => value?.toString() ?? '';
 
 class Drama {
   const Drama({
@@ -174,6 +190,7 @@ class Drama {
     this.cover = '',
     this.episodes = 0,
     this.category = '',
+    this.subtitle = '',
     bool? vip,
     this.heat = '',
     this.views = '',
@@ -191,6 +208,7 @@ class Drama {
   final String cover;
   final int episodes;
   final String category;
+  final String subtitle;
   final bool? vipStatus;
   bool get vip => vipStatus == true;
   final String heat;
@@ -200,6 +218,12 @@ class Drama {
   final List<String> tags;
   final String releaseStatus;
   final String badge;
+  String get subtitleLabel => subtitle.isNotEmpty
+      ? subtitle
+      : category.isEmpty
+      ? '未分类'
+      : category;
+
   String get releaseLabel => switch (releaseStatus) {
     'finished' || 'completed' => tr('已完结'),
     'ongoing' => tr('连载中'),
@@ -215,6 +239,7 @@ class Drama {
     cover: json['cover'] as String? ?? '',
     episodes: intValue(json['episodes']),
     category: json['category'] as String? ?? '',
+    subtitle: json['subtitle'] as String? ?? '',
     vip: json['vip'] == true
         ? true
         : json['vip'] == false &&
@@ -240,6 +265,7 @@ class Drama {
     'cover': cover,
     'episodes': episodes,
     'category': category,
+    'subtitle': subtitle,
     'vip': vipStatus,
     'heat': heat,
     'views': views,
@@ -250,7 +276,7 @@ class Drama {
     'badge': badge,
   };
 
-  Drama merge(Drama fresh) {
+  Drama merge(Drama fresh, {bool preserveCover = false}) {
     if (id != fresh.id) return fresh;
     const genericCategories = {
       '短剧',
@@ -269,7 +295,12 @@ class Drama {
       sourceId: fresh.sourceId.isEmpty ? sourceId : fresh.sourceId,
       title: fresh.title.isEmpty || fresh.title == '短剧' ? title : fresh.title,
       description: fresh.description.isEmpty ? description : fresh.description,
-      cover: fresh.cover.isEmpty || _sameImage(cover, fresh.cover)
+      cover:
+          fresh.cover.isEmpty ||
+              _sameImage(cover, fresh.cover) ||
+              preserveCover &&
+                  (_isPosterCandidate(cover) ||
+                      !_isPosterCandidate(fresh.cover))
           ? cover
           : fresh.cover,
       episodes: fresh.episodes > 0 ? fresh.episodes : episodes,
@@ -280,6 +311,7 @@ class Drama {
                   !genericCategories.contains(category)
           ? category
           : fresh.category,
+      subtitle: fresh.subtitle.isEmpty ? subtitle : fresh.subtitle,
       vip: fresh.vipStatus ?? vipStatus,
       heat: fresh.heat.isEmpty ? heat : fresh.heat,
       views: fresh.views.isEmpty ? views : fresh.views,
@@ -293,6 +325,15 @@ class Drama {
       badge: fresh.badge.isEmpty ? badge : fresh.badge,
     );
   }
+}
+
+bool _isPosterCandidate(String value) {
+  final uri = Uri.tryParse(value.trim());
+  return uri != null &&
+      (uri.scheme == 'http' || uri.scheme == 'https') &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty &&
+      !uri.path.toLowerCase().contains('cover-placeholder');
 }
 
 bool _sameImage(String a, String b) {
@@ -325,7 +366,7 @@ class Episode {
   final bool audio;
 
   static final _numbered = RegExp(
-    r'^(第|ep\.?|e)?\s*\d+\s*[集章话話回期节節]?$',
+    r'^(第|ep\.?|e)?\s*(\d+|[零〇一二两三四五六七八九十百千]+)\s*[集章话話回期节節]?$',
     caseSensitive: false,
   );
 
@@ -404,6 +445,24 @@ class DramaSeason {
   );
 }
 
+class CatalogPagination {
+  const CatalogPagination({required this.page, this.totalPages});
+
+  final int page;
+  final int? totalPages;
+
+  static CatalogPagination? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final page = json['page'];
+    if (page is! int || page < 1) return null;
+    final totalPages = json['totalPages'];
+    return CatalogPagination(
+      page: page,
+      totalPages: totalPages is int && totalPages >= page ? totalPages : null,
+    );
+  }
+}
+
 class CatalogPage {
   CatalogPage(
     this.items, {
@@ -411,12 +470,14 @@ class CatalogPage {
     this.warning = '',
     this.page = 1,
     this.fresh = false,
+    this.pagination,
   });
   final List<Drama> items;
   final bool hasMore;
   final String warning;
   final int page;
   final bool fresh;
+  final CatalogPagination? pagination;
   factory CatalogPage.fromJson(Map<String, dynamic> json) => CatalogPage(
     [
       for (final row in json['items'] as List? ?? const [])
@@ -426,6 +487,7 @@ class CatalogPage {
     warning: json['warning'] as String? ?? '',
     page: intValue(json['page']) > 0 ? intValue(json['page']) : 1,
     fresh: json['fresh'] == true,
+    pagination: CatalogPagination.fromJson(json['pagination']),
   );
 }
 
@@ -492,12 +554,14 @@ class WatchEntry {
     required this.position,
     required this.duration,
     required this.updatedAt,
+    this.singleEpisode,
   });
   final Drama drama;
   final int episode;
   final double position;
   final double duration;
   final DateTime updatedAt;
+  final bool? singleEpisode;
   bool get finished => duration > 1 && position >= duration - 1;
   Map<String, dynamic> toJson() => {
     'drama': drama.toJson(),
@@ -505,6 +569,7 @@ class WatchEntry {
     'position': position,
     'duration': duration,
     'updatedAt': updatedAt.toIso8601String(),
+    if (singleEpisode != null) 'singleEpisode': singleEpisode,
   };
   factory WatchEntry.fromJson(Map<String, dynamic> json) => WatchEntry(
     drama: Drama.fromJson(Map<String, dynamic>.from(json['drama'] as Map)),
@@ -513,6 +578,7 @@ class WatchEntry {
     duration: (json['duration'] as num?)?.toDouble() ?? 0,
     updatedAt:
         DateTime.tryParse(json['updatedAt'].toString()) ?? DateTime(2000),
+    singleEpisode: json['singleEpisode'] as bool?,
   );
 }
 
@@ -534,6 +600,7 @@ class DownloadJob {
     this.durationMs = 0,
     this.danmakuCached = false,
     this.danmakuCount = 0,
+    this.canRestart = false,
   });
   final int created;
   final int revision;
@@ -541,6 +608,7 @@ class DownloadJob {
   final int durationMs;
   final bool danmakuCached;
   final int danmakuCount;
+  final bool canRestart;
   final String id;
   final Drama drama;
   final Episode episode;
@@ -585,6 +653,7 @@ class DownloadJob {
     durationMs: intValue(value['durationMs']),
     danmakuCached: value['danmakuCached'] == true,
     danmakuCount: intValue(value['danmakuCount']),
+    canRestart: value['canRestart'] == true,
   );
 }
 
@@ -676,28 +745,130 @@ class CommentPage {
 }
 
 class LiveCategory {
-  const LiveCategory({required this.id, required this.name});
+  const LiveCategory({
+    required this.id,
+    required this.name,
+    this.icon = '',
+    this.children = const [],
+  });
   final String id;
   final String name;
+  final String icon;
+  final List<LiveCategory> children;
 
   factory LiveCategory.fromJson(Map<String, dynamic> json) => LiveCategory(
-    id: json['id'] as String? ?? '',
-    name: json['name'] as String? ?? '',
+    id: stringValue(json['id']),
+    name: stringValue(json['name']),
+    icon: stringValue(json['icon']),
+    children: [
+      for (final row
+          in (json['children'] as List? ?? const [])
+              .whereType<Map<String, dynamic>>())
+        LiveCategory.fromJson(row),
+    ],
   );
 }
 
 class LiveRoom {
-  const LiveRoom({required this.id, required this.name, this.logo = ''});
+  const LiveRoom({
+    required this.id,
+    required this.name,
+    this.logo = '',
+    this.cover = '',
+    this.nick = '',
+    this.avatar = '',
+    this.watching = 0,
+    this.popularity = 0,
+    this.area = '',
+    this.liveStatus,
+    this.shareUrl = '',
+  });
   final String id;
   final String name;
   final String logo;
+  final String cover;
+  final String nick;
+  final String avatar;
+  final int watching;
+  final int popularity;
+  final String area;
+  final bool? liveStatus;
+  final String shareUrl;
+
+  String get image => cover.isNotEmpty
+      ? cover
+      : logo.isNotEmpty
+      ? logo
+      : avatar;
 
   factory LiveRoom.fromJson(Map<String, dynamic> json) => LiveRoom(
-    id: json['id'] as String? ?? '',
-    name: json['name'] as String? ?? '',
-    logo: json['logo'] as String? ?? '',
+    id: stringValue(json['id']),
+    name: stringValue(json['name']),
+    logo: stringValue(json['logo']),
+    cover: stringValue(json['cover']),
+    nick: stringValue(json['nick']),
+    avatar: stringValue(json['avatar']),
+    watching: intValue(json['watching']),
+    popularity: intValue(json['popularity']),
+    area: stringValue(json['area']),
+    liveStatus: json['liveStatus'] as bool?,
+    shareUrl: stringValue(json['shareUrl']),
   );
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    if (logo.isNotEmpty) 'logo': logo,
+    if (cover.isNotEmpty) 'cover': cover,
+    if (nick.isNotEmpty) 'nick': nick,
+    if (avatar.isNotEmpty) 'avatar': avatar,
+    if (watching > 0) 'watching': watching,
+    if (popularity > 0) 'popularity': popularity,
+    if (area.isNotEmpty) 'area': area,
+    if (liveStatus != null) 'liveStatus': liveStatus,
+    if (shareUrl.isNotEmpty) 'shareUrl': shareUrl,
+  };
 }
+
+class LiveDirectoryPage {
+  const LiveDirectoryPage({
+    this.rooms = const [],
+    this.hasMore = false,
+    this.nextCursor = '',
+    this.supported = true,
+  });
+
+  final List<LiveRoom> rooms;
+  final bool hasMore;
+  final String nextCursor;
+  final bool supported;
+
+  factory LiveDirectoryPage.fromJson(Map<String, dynamic> json) =>
+      LiveDirectoryPage(
+        rooms: [
+          for (final row
+              in (json['rooms'] as List? ?? const [])
+                  .whereType<Map<String, dynamic>>())
+            LiveRoom.fromJson(row),
+          for (final row
+              in (json['anchors'] as List? ?? const [])
+                  .whereType<Map<String, dynamic>>())
+            if (stringValue(row['roomId']).isNotEmpty)
+              LiveRoom(
+                id: stringValue(row['roomId']),
+                name: stringValue(row['name']),
+                avatar: stringValue(row['avatar']),
+              ),
+        ],
+        hasMore: json['hasMore'] == true,
+        nextCursor: stringValue(json['nextCursor']),
+        supported: json['supported'] != false,
+      );
+}
+
+typedef LiveQuality = ({String id, String label, int rank});
+
+typedef LiveSuperChat = ({String id, String user, String text, String amount});
 
 class LiveChat {
   const LiveChat(this.url, this.subscribe, {this.protocol = 'json'});
@@ -711,13 +882,27 @@ class LiveMedia {
     required this.url,
     this.headers = const {},
     this.quality = 0,
+    this.qualityLabel = '',
+    this.audioOnly = false,
     this.variants = const [],
     this.chat,
   });
   final String url;
   final Map<String, String> headers;
   final int quality;
+  final String qualityLabel;
+  final bool audioOnly;
   final List<LiveMedia> variants;
+
+  bool get likelyAudioOnly {
+    if (audioOnly) return true;
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    return path.contains('/audio/') ||
+        path.contains('_audio') ||
+        path.endsWith('.aac') ||
+        path.endsWith('.mp3');
+  }
+
   final LiveChat? chat;
 
   factory LiveMedia.fromJson(Map<String, dynamic> json) {
@@ -760,6 +945,8 @@ class LiveMedia {
       url: json['url'] as String? ?? '',
       headers: headers,
       quality: intValue(json['quality']),
+      qualityLabel: stringValue(json['qualityLabel']),
+      audioOnly: json['audioOnly'] == true,
       chat: chat,
       variants: [
         if (json['variants'] case final List variants)

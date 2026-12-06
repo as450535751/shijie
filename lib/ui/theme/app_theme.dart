@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'motion.dart';
+import 'operation_skin.dart';
 
 abstract final class AppTheme {
   static List<String> get cjkFontFallback {
@@ -50,6 +51,7 @@ abstract final class AppTheme {
     Brightness brightness, {
     required bool television,
     bool pureBlack = false,
+    bool frostedSkin = false,
   }) {
     final white = seed == Colors.white;
     var seeded = ColorScheme.fromSeed(
@@ -75,6 +77,7 @@ abstract final class AppTheme {
         : seeded;
     final theme = ThemeData(
       useMaterial3: true,
+      extensions: [OperationSkin(frosted: frostedSkin)],
       colorScheme: scheme,
       fontFamilyFallback: cjkFontFallback,
       scaffoldBackgroundColor: scheme.surface,

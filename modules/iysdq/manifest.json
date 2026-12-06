@@ -16,34 +16,39 @@
     "label": "换源",
     "description": "从发布页抓最新线路并测速"
   },
-  "baseUrl": "https://www.iysdq1.com",
+  "baseUrl": "https://www.iysdq2.com",
   "hosts": [
+    "feifei-play.com",
+    "fengbao14.com",
+    "iysdq2.com",
+    "xgplay20.com",
+    "ysdqcn.com",
+    "yzzy37-play.vip",
     "*.daquanz.com",
+    "*.dibgrt.com",
     "*.dytt-see.com",
+    "*.feifei-play.com",
     "*.fengbao14.com",
     "*.hdslb.com",
-    "*.iysdq1.com",
+    "*.iysdq2.com",
     "*.qq.com",
     "*.xgplay20.com",
     "*.ysdqcn.com",
     "*.yzzy-play.vip",
-    "*.yzzy37-play.vip",
-    "fengbao14.com",
-    "iysdq1.com",
-    "xgplay20.com",
-    "ysdqcn.com",
-    "yzzy37-play.vip"
+    "*.yzzy37-play.vip"
   ],
   "hostSuffixes": [
     "daquanz.com",
     "dytt-see.com",
+    "feifei-play.com",
     "fengbao14.com",
     "hdslb.com",
-    "iysdq1.com",
+    "iysdq2.com",
     "qq.com",
     "xgplay20.com",
     "ysdqcn.com",
     "yzzy-play.vip",
     "yzzy37-play.vip"
-  ]
+  ],
+  "hostRotation": true
 }

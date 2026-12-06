@@ -882,6 +882,10 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     double fraction(Duration value) =>
         total > 0 ? (value.inMilliseconds / total).clamp(0.0, 1.0) : 0.0;
     final played = fraction(position);
+    final bufferedEnd = bufferedTrackEnd(
+      state,
+      displayedPosition: position.inMilliseconds.toDouble(),
+    );
     final thickness = focused
         ? 8.0
         : _seekShown
@@ -912,14 +916,15 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
                 borderRadius: BorderRadius.circular(thickness / 2),
               ),
             ),
-            Container(
-              width: width * fraction(state.buffer),
-              height: thickness,
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: .38),
-                borderRadius: BorderRadius.circular(thickness / 2),
+            if (bufferedEnd != null)
+              Container(
+                width: width * bufferedEnd / total,
+                height: thickness,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: .6),
+                  borderRadius: BorderRadius.circular(thickness / 2),
+                ),
               ),
-            ),
             Container(
               width: x,
               height: thickness,

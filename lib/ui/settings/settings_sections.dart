@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../app_device.dart';
@@ -11,6 +12,7 @@ import '../../local_store.dart';
 import '../../media_controls.dart';
 import '../../mini_edge_snap.dart';
 import '../../models.dart';
+import '../../platform_capabilities.dart';
 import '../../playback_preferences.dart';
 import '../../resource_settings.dart';
 import '../../resource_settings_editor.dart';
@@ -175,6 +177,9 @@ class SettingsSection extends StatelessWidget {
   List<Widget> _playback(BuildContext context) {
     final preferences = store.playbackPreferences;
     final television = AppScope.of(context).television;
+    final admin = store.profile.admin;
+    final settings = editor.settings;
+    final editable = settings != null && !editor.saving;
     void savePreferences(PlaybackPreferences next) =>
         saveSetting(context, () => store.setPlaybackPreferences(next));
     return [
@@ -221,14 +226,15 @@ class SettingsSection extends StatelessWidget {
             onChanged: (value) =>
                 savePreferences(preferences.copyWith(thumbnailPreview: value)),
           ),
-          SwitchTile(
-            title: '边下边播',
-            subtitle: '播放时后台下载整集，退出时可按需保留到已下载',
-            value: preferences.downloadWhilePlaying,
-            onChanged: (value) => savePreferences(
-              preferences.copyWith(downloadWhilePlaying: value),
+          if (store.canDownload)
+            SwitchTile(
+              title: tr('边下边播'),
+              subtitle: tr('播放时完整缓存本集，退出时可保存或继续后台下载'),
+              value: preferences.downloadWhilePlaying,
+              onChanged: (value) => savePreferences(
+                preferences.copyWith(downloadWhilePlaying: value),
+              ),
             ),
-          ),
           ValueTile<EqualizerPreset>(
             title: '均衡器预设',
             subtitle: '纯音频播放页生效',
@@ -286,8 +292,8 @@ class SettingsSection extends StatelessWidget {
           ),
           if (Platform.isAndroid) const _RenderingTile(),
           ValueTile<int>(
-            title: '预缓存时长',
-            subtitle: '按播放时长提前缓存视频，网络波动时更扛抖',
+            title: tr('预缓存时长'),
+            subtitle: tr('在线播放的前向缓存目标，实际时长受码率、网络和内存限制。重新打开播放器后生效'),
             options: const {
               60: '1 分钟',
               120: '2 分钟',
@@ -310,12 +316,111 @@ class SettingsSection extends StatelessWidget {
                 savePreferences(preferences.copyWith(preopen: value)),
           ),
           SwitchTile(
+            title: '预加载下一集',
+            subtitle: preferences.preopens(television: television)
+                ? '当前集缓存达标后，按预缓存时长提前缓存下一集'
+                : '开启「预开下一集」后可用',
+            value:
+                preferences.preopens(television: television) &&
+                preferences.preloadNextEpisode,
+            onChanged: preferences.preopens(television: television)
+                ? (value) => savePreferences(
+                    preferences.copyWith(preloadNextEpisode: value),
+                  )
+                : null,
+          ),
+          ?_editorError(),
+          SwitchTile(
+            title: tr('过滤 HLS 插播广告'),
+            subtitle: admin
+                ? tr('播放和下载时跳过 m3u8 中的插播广告切片；如个别视频缺段可关闭，下次打开或新建下载时生效')
+                : adminOnly,
+            value: settings?.filterHlsAds ?? true,
+            onChanged: editable
+                ? (value) => _saveResource(
+                    context,
+                    settings.copyWith(filterHlsAds: value),
+                  )
+                : null,
+          ),
+          SwitchTile(
             title: '播完自动下一集',
             subtitle: '关闭后播完停在当前集',
             value: preferences.autoAdvance,
             onChanged: (value) =>
                 savePreferences(preferences.copyWith(autoAdvance: value)),
           ),
+          SwitchTile(
+            title: tr('播完后显示推荐内容'),
+            subtitle: tr('从发现进入的作品播完最后一集后，随机推荐原分类的其他作品'),
+            value: preferences.recommendOnDiscoveryCompletion,
+            onChanged: (value) => saveSetting(
+              context,
+              () => store.setDiscoveryCompletionPreferences(recommend: value),
+            ),
+          ),
+          SwitchTile(
+            title: tr('播完后自动返回发现页'),
+            subtitle: tr('从发现进入的作品播完最后一集后，自动返回原分类'),
+            value: preferences.returnToDiscoveryOnCompletion,
+            onChanged: (value) => saveSetting(
+              context,
+              () => store.setDiscoveryCompletionPreferences(
+                returnAutomatically: value,
+              ),
+            ),
+          ),
+          SwitchTile(
+            title: tr('自动追剧'),
+            subtitle: tr('达到完播集数或单集观看时长后自动加入追剧'),
+            value: preferences.autoFollow,
+            onChanged: (value) => savePreferences(
+              store.playbackPreferences.copyWith(autoFollow: value),
+            ),
+          ),
+          if (preferences.autoFollow) ...[
+            _WatchThresholdTile(
+              title: tr('自动追剧完播集数'),
+              value: preferences.autoFollowEpisodes,
+              label: tr('{0} 集', [preferences.autoFollowEpisodes]),
+              minimum: 0,
+              maximum: maxAutoFollowEpisodes,
+              onSelected: (value) => savePreferences(
+                store.playbackPreferences.copyWith(autoFollowEpisodes: value),
+              ),
+            ),
+            _WatchThresholdTile(
+              title: tr('自动追剧单集观看时长'),
+              value: preferences.autoFollowSeconds,
+              label: tr('{0} 秒', [preferences.autoFollowSeconds]),
+              minimum: 0,
+              maximum: maxWatchThresholdSeconds,
+              onSelected: (value) => savePreferences(
+                store.playbackPreferences.copyWith(autoFollowSeconds: value),
+              ),
+            ),
+          ],
+          SwitchTile(
+            title: tr('未达观看时长不保存历史'),
+            subtitle: tr('短暂试看时不写入历史，已有的观看记录保持不变'),
+            value: preferences.limitWatchHistory,
+            onChanged: (value) => savePreferences(
+              store.playbackPreferences.copyWith(limitWatchHistory: value),
+            ),
+          ),
+          if (preferences.limitWatchHistory)
+            _WatchThresholdTile(
+              title: tr('保存历史所需观看时长'),
+              value: preferences.minimumWatchHistorySeconds,
+              label: tr('{0} 秒', [preferences.minimumWatchHistorySeconds]),
+              minimum: 1,
+              maximum: maxWatchThresholdSeconds,
+              onSelected: (value) => savePreferences(
+                store.playbackPreferences.copyWith(
+                  minimumWatchHistorySeconds: value,
+                ),
+              ),
+            ),
           SwitchTile(
             title: '播放失败自动换线路',
             subtitle: '这条线路播不出来时，自动换到下一条线路的同集重试',
@@ -390,6 +495,13 @@ class SettingsSection extends StatelessWidget {
               value: preferences.swipeSeekHaptic,
               onChanged: (value) =>
                   savePreferences(preferences.copyWith(swipeSeekHaptic: value)),
+            ),
+            SwitchTile(
+              title: '拖动进度条震动',
+              subtitle: '拖动进度条调节进度时按刻度轻震',
+              value: preferences.seekDragHaptic,
+              onChanged: (value) =>
+                  savePreferences(preferences.copyWith(seekDragHaptic: value)),
             ),
             SwitchTile(
               title: tr('滑动调节亮度/音量'),
@@ -498,6 +610,17 @@ class SettingsSection extends StatelessWidget {
                     saveSetting(context, () => setWindowOnTop(value)),
               ),
             ),
+            if (Platform.isWindows)
+              ValueListenableBuilder(
+                valueListenable: miniWindowOnTop,
+                builder: (context, enabled, _) => SwitchTile(
+                  title: tr('小窗置顶'),
+                  subtitle: tr('进入小窗播放时自动置顶窗口，关闭后小窗不再强制置顶'),
+                  value: enabled,
+                  onChanged: (value) =>
+                      saveSetting(context, () => setMiniWindowOnTop(value)),
+                ),
+              ),
           ],
         ),
     ];
@@ -571,6 +694,42 @@ class SettingsSection extends StatelessWidget {
                 : null,
           ),
           SwitchTile(
+            title: '自动下载追更新集',
+            subtitle: '发现新集后加入队列。优先级依次为边下边播、手动下载、追剧自动下载',
+            value: preferences.followUpdates,
+            onChanged: canDownload
+                ? (value) => savePreferences(
+                    preferences.copyWith(followUpdates: value),
+                  )
+                : null,
+          ),
+          if (supportsAutoDownloadDeviceConditions)
+            SwitchTile(
+              title: '自动下载仅限 Wi-Fi',
+              subtitle: '适用于追更新集和边播边下，条件不满足时等待',
+              value: preferences.wifiOnly,
+              onChanged: canDownload
+                  ? (value) =>
+                        savePreferences(preferences.copyWith(wifiOnly: value))
+                  : null,
+            ),
+          ValueTile<AutoDownloadWindow>(
+            title: '自动下载时段',
+            options: {
+              AutoDownloadWindow.anytime: '不限时段',
+              AutoDownloadWindow.night: '夜间（23:00–07:00）',
+              if (supportsAutoDownloadDeviceConditions) ...{
+                AutoDownloadWindow.charging: '充电时',
+                AutoDownloadWindow.nightOrCharging: '夜间或充电时',
+              },
+            },
+            value: preferences.window,
+            onChanged: canDownload
+                ? (value) =>
+                      savePreferences(preferences.copyWith(window: value))
+                : null,
+          ),
+          SwitchTile(
             title: tr('下载时同时缓存弹幕'),
             subtitle: canDownload
                 ? tr('支持弹幕的站源在视频下载完成后自动缓存弹幕，离线播放时优先使用')
@@ -612,7 +771,41 @@ class SettingsSection extends StatelessWidget {
           ),
         ],
       ),
-      if (Platform.isAndroid)
+      if (PlatformCapabilities.directoryExport)
+        SettingsCard(
+          children: [
+            SwitchTile(
+              title: tr('下载完成后自动导出'),
+              subtitle: canDownload
+                  ? tr('另存 MP4 到指定文件夹，保留 App 内离线副本')
+                  : _noDownload,
+              value: store.windowsAutoExport,
+              onChanged: canDownload
+                  ? (value) {
+                      if (value && store.windowsAutoExportDirectory == null) {
+                        _chooseWindowsExportDirectory(context, enable: true);
+                      } else {
+                        saveSetting(
+                          context,
+                          () => store.setWindowsAutoExport(value),
+                        );
+                      }
+                    }
+                  : null,
+            ),
+            SettingsTile(
+              title: tr('自动导出文件夹'),
+              subtitle: canDownload
+                  ? store.windowsAutoExportDirectory ?? tr('尚未选择文件夹')
+                  : _noDownload,
+              enabled: canDownload,
+              onTap: canDownload
+                  ? () => _chooseWindowsExportDirectory(context)
+                  : null,
+            ),
+          ],
+        ),
+      if (PlatformCapabilities.mediaLibraryExport)
         SettingsCard(
           children: [
             SwitchTile(
@@ -652,6 +845,26 @@ class SettingsSection extends StatelessWidget {
       if (Platform.isIOS) _Note(tr('iOS 下载和媒体处理需要保持应用在前台；切到后台会暂停，回到前台后可继续。')),
     ];
   }
+
+  Future<void> _chooseWindowsExportDirectory(
+    BuildContext context, {
+    bool enable = false,
+  }) => saveSetting(context, () async {
+    final profileEpoch = store.profileEpoch;
+    final directory = await FilePicker.getDirectoryPath(
+      dialogTitle: tr('选择自动导出文件夹'),
+      initialDirectory: store.windowsAutoExportDirectory,
+    );
+    if (directory == null ||
+        !context.mounted ||
+        profileEpoch != store.profileEpoch) {
+      return;
+    }
+    await store.setWindowsAutoExport(
+      enable || store.windowsAutoExport,
+      directory: directory,
+    );
+  });
 
   Future<void> _setAutoExport(BuildContext context, bool value) =>
       saveSetting(context, () async {
@@ -794,8 +1007,8 @@ class SettingsSection extends StatelessWidget {
     SettingsCard(
       children: [
         SettingsTile(
-          title: 'WebDAV 备份与恢复',
-          subtitle: '通过 WebDAV 将配置备份到坚果云等网盘',
+          title: 'WebDAV 手动备份与恢复',
+          subtitle: '手动保存或恢复用户、设置和观看记录的完整备份',
           onTap: () =>
               open('WebDAV 备份与恢复', (context) => WebDavView(store: store)),
         ),
@@ -813,9 +1026,9 @@ class SettingsSection extends StatelessWidget {
           onTap: () => open(tr('播放调试日记'), (_) => const DiaryView()),
         ),
         SettingsTile(
-          title: '崩溃记录',
-          subtitle: '查看应用闪退时自动记录的异常信息',
-          onTap: () => open('崩溃记录', (_) => const CrashView()),
+          title: '崩溃与退出记录',
+          subtitle: '查看应用异常、Android 系统退出记录和上次会话线索',
+          onTap: () => open('崩溃与退出记录', (_) => const CrashView()),
         ),
         SettingsTile(
           title: '模块调试',
@@ -1009,6 +1222,105 @@ class _ProxyDialogState extends State<_ProxyDialog> {
       ),
     ],
   );
+}
+
+class _WatchThresholdTile extends StatelessWidget {
+  const _WatchThresholdTile({
+    required this.title,
+    required this.value,
+    required this.label,
+    required this.minimum,
+    required this.maximum,
+    required this.onSelected,
+  });
+
+  final String title;
+  final int value;
+  final String label;
+  final int minimum;
+  final int maximum;
+  final ValueChanged<int> onSelected;
+
+  Future<void> _edit(BuildContext context) async {
+    final next = await showDialog<int>(
+      context: context,
+      builder: (context) => _WatchThresholdDialog(tile: this),
+    );
+    if (context.mounted && next != null && next != value) onSelected(next);
+  }
+
+  @override
+  Widget build(BuildContext context) => SettingsTile(
+    title: title,
+    value: value == 0 ? tr('停用') : label,
+    onTap: () => _edit(context),
+  );
+}
+
+class _WatchThresholdDialog extends StatefulWidget {
+  const _WatchThresholdDialog({required this.tile});
+
+  final _WatchThresholdTile tile;
+
+  @override
+  State<_WatchThresholdDialog> createState() => _WatchThresholdDialogState();
+}
+
+class _WatchThresholdDialogState extends State<_WatchThresholdDialog> {
+  late final _input = TextEditingController(text: '${widget.tile.value}');
+  bool _invalid = false;
+
+  void _submit() {
+    final value = int.tryParse(_input.text.trim());
+    if (value == null ||
+        value < widget.tile.minimum ||
+        value > widget.tile.maximum) {
+      setState(() => _invalid = true);
+      return;
+    }
+    Navigator.pop(context, value);
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tile = widget.tile;
+    final range = tr('输入 {0} 到 {1} 的整数', [tile.minimum, tile.maximum]);
+    return AlertDialog(
+      title: Text(tile.title),
+      content: FormTextField(
+        controller: _input,
+        autofocus: true,
+        maxLength: '${tile.maximum}'.length,
+        onChanged: (_) {
+          if (_invalid) setState(() => _invalid = false);
+        },
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(
+          helperText: tile.minimum == 0 ? tr('输入 0 可停用此条件') : range,
+          errorText: _invalid ? range : null,
+        ),
+      ),
+      actions: [
+        FocusRing(
+          radius: 20,
+          child: TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(tr('取消')),
+          ),
+        ),
+        FocusRing(
+          radius: 20,
+          child: FilledButton(onPressed: _submit, child: Text(tr('保存'))),
+        ),
+      ],
+    );
+  }
 }
 
 /// 双击快进/快退的秒数选择。

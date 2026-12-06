@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -40,12 +42,17 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
   List<SourceModule>? _modules;
   String? _selectedId;
   List<CatalogCategory> _categories = const [];
+  bool _showCategories = false;
   String? _categoryId;
   CatalogPage? _listPage;
   DramaDetail? _detail;
   PlaybackPlan? _playback;
   final _searchController = TextEditingController();
   final _logs = <_DebugLog>[];
+  Map<String, dynamic> _diagnostics = const {};
+  Timer? _diagnosticTimer;
+  bool _refreshingDiagnostics = false;
+  bool _onlyErrors = false;
   var _busy = false;
 
   @override
@@ -57,6 +64,7 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
 
   @override
   void dispose() {
+    _diagnosticTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -86,6 +94,17 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
     setState(() => _busy = true);
     String message;
     var error = false;
+    final source = _selectedId;
+    final repository = _repository;
+    if (source != null) {
+      try {
+        await repository.moduleDiagnostics(source, command: 'start');
+      } catch (_) {}
+      if (!mounted) return;
+      _diagnosticTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+        unawaited(_refreshDiagnostics());
+      });
+    }
     try {
       message = await task();
     } catch (failure) {
@@ -94,7 +113,14 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
           : '${failure.runtimeType}: $failure';
       error = true;
     }
+    _diagnosticTimer?.cancel();
+    if (source != null) {
+      try {
+        await repository.moduleDiagnostics(source, command: 'stop');
+      } catch (_) {}
+    }
     if (!mounted) return;
+    unawaited(_refreshDiagnostics());
     setState(() {
       _busy = false;
       _logs.insert(
@@ -110,6 +136,74 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
     });
   }
 
+  Future<void> _refreshDiagnostics({String command = ''}) async {
+    final source = _selectedId;
+    if (source == null || (_refreshingDiagnostics && command.isEmpty)) return;
+    _refreshingDiagnostics = true;
+    try {
+      final data = await _repository.moduleDiagnostics(
+        source,
+        command: command,
+      );
+      if (mounted && _selectedId == source) setState(() => _diagnostics = data);
+    } catch (error) {
+      if (mounted && command.isNotEmpty) _append('模块状态', '$error', error: true);
+    } finally {
+      _refreshingDiagnostics = false;
+    }
+  }
+
+  Future<void> _clearState() async {
+    if (!_ensureSource()) return;
+    final source = _selectedId;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清空模块状态'),
+        content: const Text('清除当前模块保存的状态和临时缓存。模块保存的登录状态可能需要重新登录。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('清空'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && confirm == true && source == _selectedId) {
+      await _refreshDiagnostics(command: 'clearState');
+    }
+  }
+
+  Future<void> _comparePages() {
+    if (!_ensureSource()) return Future.value();
+    final source = _selectedId!;
+    return _run('分页对比', () async {
+      final category = _categoryId ?? '';
+      final first = await _repository.catalog(
+        source,
+        page: 1,
+        category: category,
+        force: true,
+      );
+      if (first.items.isEmpty) return '第 1 页没有结果';
+      final second = await _repository.catalog(
+        source,
+        page: 2,
+        category: category,
+        force: true,
+      );
+      if (second.items.isEmpty) return '第 2 页没有结果';
+      if (first.items.first.id == second.items.first.id) {
+        return '两页首条 ID 相同，分页可能失效（${first.items.first.id}）';
+      }
+      return '两页首条 ID 不同（${first.items.first.id} / ${second.items.first.id}）';
+    });
+  }
+
   bool _ensureSource() {
     if (_selectedId != null) return true;
     _append('提示', '请先选择模块', error: true);
@@ -119,10 +213,12 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
   Future<void> _loadModules() => _run('加载模块', () async {
     final modules = await _repository.modules();
     _modules = modules;
-    if (_selectedId == null || !modules.any((module) => module.id == _selectedId)) {
+    if (_selectedId == null ||
+        !modules.any((module) => module.id == _selectedId)) {
       _selectedId = modules.isEmpty ? null : modules.first.id;
     }
     _categories = const [];
+    _showCategories = false;
     _categoryId = null;
     _listPage = null;
     _detail = null;
@@ -132,10 +228,15 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
 
   Future<void> _testCategories() {
     if (!_ensureSource()) return Future.value();
+    if (_categories.isNotEmpty) {
+      setState(() => _showCategories = !_showCategories);
+      return Future.value();
+    }
     final source = _selectedId!;
     return _run('测试分类', () async {
       final categories = await _repository.categories(source, force: false);
       _categories = categories;
+      _showCategories = true;
       _categoryId = categories.isEmpty ? null : categories.first.id;
       final names = categories.map((category) => category.name).join('、');
       return '分类 ${categories.length} 个：$names';
@@ -150,7 +251,7 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
         source,
         page: 1,
         category: _categoryId ?? '',
-        force: false,
+        force: true,
       );
       _listPage = page;
       _detail = null;
@@ -189,7 +290,10 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
     final detail = await _repository.detail(drama);
     _detail = detail;
     _playback = null;
-    final titles = detail.episodes.take(3).map((episode) => episode.label).join('、');
+    final titles = detail.episodes
+        .take(3)
+        .map((episode) => episode.label)
+        .join('、');
     final more = detail.episodes.length > 3 ? '…' : '';
     return '《${detail.drama.title}》分集 ${detail.episodes.length}，前几集：$titles$more';
   });
@@ -206,7 +310,7 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
       final quality = plan.qualities.isEmpty
           ? '${plan.quality}'
           : '${plan.quality}（可选 ${plan.qualities.join('/')}）';
-      return '第 ${episode.number} 集画质 $quality，URL ${plan.url}';
+      return '第 ${episode.number} 集画质 $quality';
     });
   }
 
@@ -266,12 +370,15 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
                           if (value == null) return;
                           setState(() {
                             _selectedId = value;
+                            _diagnostics = const {};
                             _categories = const [];
+                            _showCategories = false;
                             _categoryId = null;
                             _listPage = null;
                             _detail = null;
                             _playback = null;
                           });
+                          unawaited(_refreshDiagnostics());
                         },
                 ),
               ),
@@ -359,7 +466,11 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
                 runSpacing: 8,
                 children: [
                   _stepButton(
-                    '测试分类',
+                    _showCategories
+                        ? '收起分类'
+                        : _categories.isEmpty
+                        ? '测试分类'
+                        : '展开分类',
                     Icons.category_outlined,
                     () => _testCategories(),
                   ),
@@ -367,6 +478,11 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
                     '测试列表',
                     Icons.view_list_outlined,
                     () => _testCatalog(),
+                  ),
+                  _stepButton(
+                    '对比第 2 页',
+                    Icons.compare_arrows_rounded,
+                    _comparePages,
                   ),
                   _stepButton(
                     '测试取流（第一集）',
@@ -426,9 +542,7 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     title: Text(drama.title),
-                    subtitle: Text(
-                      '集数 ${drama.episodes} · ${drama.sourceId}',
-                    ),
+                    subtitle: Text('集数 ${drama.episodes} · ${drama.sourceId}'),
                     onTap: _busy ? null : () => _testDetail(drama),
                   ),
             ],
@@ -486,7 +600,10 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
                   Expanded(
                     child: SelectableText(
                       playback.url,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                   IconButton(
@@ -509,7 +626,9 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('${log.step} · ${log.elapsed}ms'),
+        title: Text(
+          log.elapsed > 0 ? '${log.step} · ${log.elapsed}ms' : log.step,
+        ),
         content: SingleChildScrollView(
           child: SelectableText(
             log.message,
@@ -540,6 +659,137 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
     );
   }
 
+  Widget _runtimeCard() {
+    final module = _modules
+        ?.where((module) => module.id == _selectedId)
+        .firstOrNull;
+    final events = (_diagnostics['items'] as List? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .where((event) => !_onlyErrors || event['level'] == 'error')
+        .toList();
+    final preview = _diagnostics['preview'] as String? ?? '';
+    final saved = (_diagnostics['saved'] as List? ?? const []).join('、');
+    final cached = (_diagnostics['cached'] as List? ?? const []).join('、');
+    return GroupCard(
+      children: [
+        if (module != null)
+          ExpansionTile(
+            title: const Text('模块信息与状态'),
+            subtitle: Text('${module.id} · ${module.version}'),
+            children: [
+              ListTile(
+                subtitle: SelectableText(
+                  [
+                    '能力 ${module.capabilities.isEmpty ? '无' : module.capabilities.join('、')}',
+                    '域名 ${module.hosts.length} 个',
+                    if (module.baseUrl.isNotEmpty) '基址 ${module.baseUrl}',
+                    '持久状态 ${saved.isEmpty ? '无' : saved}',
+                    '内存缓存 ${cached.isEmpty ? '无' : cached}',
+                  ].join('\n'),
+                  maxLines: 6,
+                ),
+                trailing: IconButton(
+                  tooltip: '清空模块状态',
+                  onPressed: _busy ? null : _clearState,
+                  icon: const Icon(Icons.delete_outline),
+                ),
+              ),
+            ],
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(
+            children: [
+              FilterChip(
+                label: const Text('仅看失败'),
+                selected: _onlyErrors,
+                onSelected: (selected) =>
+                    setState(() => _onlyErrors = selected),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: '刷新运行日志',
+                onPressed: _refreshingDiagnostics ? null : _refreshDiagnostics,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: events.isEmpty
+              ? Center(
+                  child: Text(_onlyErrors ? '暂无失败记录' : '运行模块测试后显示宿主请求和模块日志'),
+                )
+              : ListView.builder(
+                  reverse: true,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  itemCount: events.length,
+                  itemBuilder: (context, index) {
+                    final event = events[events.length - 1 - index];
+                    final time = DateTime.tryParse(
+                      event['time'] as String? ?? '',
+                    );
+                    final flags = [
+                      if (event['blocked'] == true) 'blocked',
+                      if (event['oversized'] == true) 'oversized',
+                      if (event['backoff'] == true) 'backoff',
+                    ];
+                    final text =
+                        [
+                              if (time != null) '[${_clock(time.toLocal())}]',
+                              event['host'],
+                              event['message'],
+                              if (event['httpStatus'] != null)
+                                'HTTP ${event['httpStatus']}',
+                              event['code'],
+                              event['client'],
+                              event['protocol'],
+                              event['responseType'],
+                              if (event['elapsedMs'] != null)
+                                '${event['elapsedMs']} ms',
+                              ...flags,
+                            ]
+                            .whereType<String>()
+                            .where((word) => word.isNotEmpty)
+                            .join(' ');
+                    final log = _DebugLog(
+                      time: time == null ? '' : _clock(time.toLocal()),
+                      step: event['event'] as String? ?? '',
+                      elapsed: event['elapsedMs'] as int? ?? 0,
+                      message: text,
+                      error: event['level'] == 'error',
+                    );
+                    return ListTile(
+                      dense: true,
+                      title: Text(
+                        text,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () => _showLogDetail(log),
+                    );
+                  },
+                ),
+        ),
+        if (preview.isNotEmpty)
+          ListTile(
+            dense: true,
+            title: const Text('最近失败响应摘要'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _showLogDetail(
+              _DebugLog(
+                time: '',
+                step: '最近失败响应摘要',
+                elapsed: 0,
+                message: preview,
+                error: true,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _logCard() {
     final colors = Theme.of(context).colorScheme;
     return GroupCard(
@@ -549,7 +799,10 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
           child: Row(
             children: [
               Expanded(
-                child: Text('执行日志', style: Theme.of(context).textTheme.titleSmall),
+                child: Text(
+                  '执行日志',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
               ),
               TextButton.icon(
                 onPressed: _logs.isEmpty
@@ -561,8 +814,7 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
             ],
           ),
         ),
-        SizedBox(
-          height: 300,
+        Expanded(
           child: _logs.isEmpty
               ? const StatusView(
                   title: '暂无日志',
@@ -600,23 +852,57 @@ class _ModuleDebugPageState extends State<ModuleDebugPage> {
     );
   }
 
+  Widget _testPanel() => ListView(
+    key: const PageStorageKey('module-debug-tests'),
+    padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
+    children: [
+      _stepsCard(),
+      if (_showCategories && _categories.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        _categoryCard(),
+      ],
+      if (_listPage != null || _detail != null || _playback != null) ...[
+        const SizedBox(height: 8),
+        _resultCard(),
+      ],
+    ],
+  );
+
   @override
-  Widget build(BuildContext context) {
-    final children = <Widget>[
-      _moduleCard(),
-      const SizedBox(height: 8),
-    ];
-    if (_categories.isNotEmpty) {
-      children.addAll([_categoryCard(), const SizedBox(height: 8)]);
-    }
-    children.addAll([_stepsCard(), const SizedBox(height: 8)]);
-    if (_listPage != null || _detail != null || _playback != null) {
-      children.addAll([_resultCard(), const SizedBox(height: 8)]);
-    }
-    children.add(_logCard());
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
-      children: children,
-    );
-  }
+  Widget build(BuildContext context) => DefaultTabController(
+    length: 3,
+    child: Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 960),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: _moduleCard(),
+            ),
+            const TabBar(
+              tabs: [
+                Tab(text: '测试'),
+                Tab(text: '运行日志'),
+                Tab(text: '执行日志'),
+              ],
+            ),
+            if (_busy) const LinearProgressIndicator(),
+            Expanded(
+              child: TabBarView(
+                children: [
+                  _testPanel(),
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: _runtimeCard(),
+                  ),
+                  Padding(padding: const EdgeInsets.all(12), child: _logCard()),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

@@ -369,28 +369,39 @@ function apiGet(url, timeoutMs) {
 
 // 分类表：[id, 显示名, rid]。rid=-1 表示走热门接口（可翻页），其余走排行榜分区。
 // rid 已实测：13(番剧)/202(资讯)/71(综艺) 返回 -400，故不列。
+// 分类表：[id, 名称, 入口类型, 参数, 二级分组]
+//   popular  → /x/web-interface/popular?pn=N，站点真分页
+//   ranking  → /x/web-interface/ranking/v2?rid=X&type=Y，一次给 ~100 条且不认页码，本地切页
+//   precious → /x/web-interface/popular/precious，入站必刷固定 98 条，本地切页
+// 站点（UGC）没有 10 分制评分：ranking 的 score 字段实测全为 0，不拿它冒充评分。
+const popularGroup = "热门推荐";
+const zoneGroup = "分区排行";
+
 const CATEGORY_DEFS = [
-  ["hot", "热门", -1],
-  ["rank", "综合排行", 0],
-  ["rank-anime", "动画", 1],
-  ["rank-guochuang", "国创", 168],
-  ["rank-music", "音乐", 3],
-  ["rank-dance", "舞蹈", 129],
-  ["rank-game", "游戏", 4],
-  ["rank-knowledge", "知识", 36],
-  ["rank-tech", "科技", 188],
-  ["rank-sports", "运动", 234],
-  ["rank-car", "汽车", 223],
-  ["rank-life", "生活", 160],
-  ["rank-food", "美食", 211],
-  ["rank-animal", "动物", 217],
-  ["rank-kichiku", "鬼畜", 119],
-  ["rank-fashion", "时尚", 155],
-  ["rank-ent", "娱乐", 5],
-  ["rank-cinecism", "影视", 181],
-  ["rank-movie", "电影", 23],
-  ["rank-tv", "电视剧", 11],
-  ["rank-documentary", "纪录片", 177],
+  ["hot", "热门", "popular", 0, popularGroup],
+  ["rank", "综合排行", "ranking", "0:all", popularGroup],
+  ["rank-origin", "原创榜", "ranking", "0:origin", popularGroup],
+  ["rank-rookie", "新人榜", "ranking", "0:rookie", popularGroup],
+  ["precious", "入站必刷", "precious", 0, popularGroup],
+  ["rank-anime", "动画", "ranking", "1:all", zoneGroup],
+  ["rank-guochuang", "国创", "ranking", "168:all", zoneGroup],
+  ["rank-music", "音乐", "ranking", "3:all", zoneGroup],
+  ["rank-dance", "舞蹈", "ranking", "129:all", zoneGroup],
+  ["rank-game", "游戏", "ranking", "4:all", zoneGroup],
+  ["rank-knowledge", "知识", "ranking", "36:all", zoneGroup],
+  ["rank-tech", "科技", "ranking", "188:all", zoneGroup],
+  ["rank-sports", "运动", "ranking", "234:all", zoneGroup],
+  ["rank-car", "汽车", "ranking", "223:all", zoneGroup],
+  ["rank-life", "生活", "ranking", "160:all", zoneGroup],
+  ["rank-food", "美食", "ranking", "211:all", zoneGroup],
+  ["rank-animal", "动物", "ranking", "217:all", zoneGroup],
+  ["rank-kichiku", "鬼畜", "ranking", "119:all", zoneGroup],
+  ["rank-fashion", "时尚", "ranking", "155:all", zoneGroup],
+  ["rank-ent", "娱乐", "ranking", "5:all", zoneGroup],
+  ["rank-cinecism", "影视", "ranking", "181:all", zoneGroup],
+  ["rank-movie", "电影", "ranking", "23:all", zoneGroup],
+  ["rank-tv", "电视剧", "ranking", "11:all", zoneGroup],
+  ["rank-documentary", "纪录片", "ranking", "177:all", zoneGroup],
 ];
 
 function categoryDef(id) {
@@ -400,67 +411,22 @@ function categoryDef(id) {
   return null;
 }
 
-const SEASON_CATEGORIES = [
-  ["season-anime", "番剧更新", 1],
-  ["season-china", "国创新番", 4],
-];
-
-function categories() {
-  return [
-    ...SEASON_CATEGORIES.map(def => ({ id: def[0], name: def[1], group: "番剧／动漫" })),
-    ...CATEGORY_DEFS.map(def => ({
-      id: def[0], name: def[1],
-      group: def[0] === "hot" ? "推荐" :
-        def[0] === "rank-anime" || def[0] === "rank-guochuang" ? "番剧／动漫" : "排行榜",
-    })),
-  ];
-}
-
-function seasonCatalog(page, def) {
-  const key = "timeline:" + def[2];
-  const cached = page > 1 ? host.cacheGet(key) : null;
-  const result = cached ? JSON.parse(String(cached))
-    : apiGet("https://api.bilibili.com/pgc/web/timeline?types=" + def[2] + "&before=6&after=6", 15000);
-  if (!cached) host.cacheSet(key, JSON.stringify(result), 10 * 60 * 1000);
-  const seen = new Set();
-  const days = Array.isArray(result.result) ? result.result : [];
-  const items = [];
-  for (const day of days.slice().reverse()) {
-    for (const entry of day.episodes || []) {
-      const id = String(entry.season_id || "");
-      if (!id || !entry.published || seen.has(id)) continue;
-      seen.add(id);
-      items.push({
-        id: host.dramaId("ss:" + id), source: host.source, sourceId: "ss:" + id,
-        title: clean(entry.title), cover: toHttps(entry.cover),
-        badge: clean(entry.pub_index), category: def[1],
-      });
+function categories(force) {
+  if (force !== true) {
+    const cached = host.cacheGet("categories");
+    if (cached) {
+      try {
+        const items = JSON.parse(String(cached));
+        if (Array.isArray(items) && items.length > 0) return items;
+      } catch (error) {
+        // 重建
+      }
     }
   }
-  const end = page * 20;
-  return { items: items.slice(end - 20, end), hasMore: end < items.length };
-}
-
-function seasonDetail(id) {
-  const info = apiGet("https://api.bilibili.com/pgc/view/web/season?season_id=" + id, 18000).result || {};
-  const sourceId = "ss:" + id;
-  const chapters = [];
-  for (const episode of info.episodes || []) {
-    const episodeId = String(episode.id || "");
-    if (!episodeId || !episode.cid) continue;
-    chapters.push({
-      id: host.chapterId(sourceId, "ep_" + episodeId),
-      source: host.source, title: clean(episode.long_title || episode.title),
-      currentEpisode: chapters.length + 1,
-      videoUrl: String(episode.aid || 0) + "|" + episode.cid + "|" + episodeId,
-      referer: REFERER,
-    });
-  }
-  return {
-    drama: { title: clean(info.title), description: clean(info.evaluate), cover: toHttps(info.cover),
-      category: clean(info.season_type_name || "番剧"), totalEpisode: chapters.length, sourceId: sourceId },
-    chapters: chapters,
-  };
+  const items = [];
+  for (const def of CATEGORY_DEFS) items.push({ id: def[0], name: def[1], group: def[4] });
+  host.cacheSet("categories", JSON.stringify(items), 12 * 3600 * 1000);
+  return items;
 }
 
 // ===================== 列表 =====================
@@ -475,67 +441,80 @@ function videoItemOf(entry) {
     nativeId: bvid,
     title: title,
     cover: toHttps(entry.pic),
-    description: truncate(clean(entry.desc || entry.description || ""), 900),
   };
   const owner = entry.owner && entry.owner.name;
   if (owner) item.subtitle = clean(owner);
   if (entry.duration) item.badge = formatDuration(entry.duration);
+  const views = Number((entry.stat && entry.stat.view) || entry.play || 0);
+  if (views > 0) item.views = String(views);
+  const intro = listIntro(entry);
+  if (intro !== "") item.intro = intro;
   return item;
+}
+
+function listIntro(entry) {
+  let text = String(entry.desc || entry.description || entry.dynamic || "").trim();
+  text = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+  if (text.length > 600) text = text.slice(0, 600).trim();
+  return text;
+}
+
+// 单次返回的榜单（ranking / precious）不认页码，按 20 条一页本地切片，
+// 保证 page=2 首条与 page=1 不同，用户能继续往下翻。
+function sliced(items, page) {
+  const start = (page - 1) * 20;
+  return { items: items.slice(start, start + 20), hasMore: start + 20 < items.length };
 }
 
 function catalogPage(page, category) {
   const current = Math.max(1, Number(page) || 1);
   const id = String(category === null || category === undefined ? "" : category).trim();
 
-  const season = SEASON_CATEGORIES.find(def => def[0] === id);
-  if (season) return seasonCatalog(current, season);
   const def = categoryDef(id) || CATEGORY_DEFS[0];
   const categoryName = def[1];
-  const rid = def[2];
-  const url = rid < 0
-    ? "https://api.bilibili.com/x/web-interface/popular?ps=20&pn=" + current
-    : "https://api.bilibili.com/x/web-interface/ranking/v2?rid=" + rid + "&type=all";
+  const kind = def[2];
+
+  let url;
+  if (kind === "popular") {
+    url = "https://api.bilibili.com/x/web-interface/popular?ps=20&pn=" + current;
+  } else if (kind === "precious") {
+    url = "https://api.bilibili.com/x/web-interface/popular/precious?page_size=100&page=1";
+  } else {
+    const split = String(def[3]).split(":");
+    url = "https://api.bilibili.com/x/web-interface/ranking/v2?rid=" + split[0] + "&type=" + split[1];
+  }
 
   let data;
   try {
-    if (rid < 0) {
-      data = apiGet(url, 20000);
-    } else {
-      const key = "ranking:" + rid;
-      const cached = current > 1 ? host.cacheGet(key) : null;
-      data = cached ? JSON.parse(String(cached)) : apiGet(url, 20000);
-      if (!cached) host.cacheSet(key, JSON.stringify(data), 10 * 60 * 1000);
-    }
+    data = apiGet(url, 20000);
   } catch (error) {
     // 单个分类失败（风控等）不要整页报错，给空列表 + 提示
     return { items: [], hasMore: false, warning: categoryName + "加载失败：" + error.message };
   }
   const payload = data.data || {};
   const list = payload.list || payload.archives || [];
-  const start = (current - 1) * 20;
-  const entries = rid < 0 ? list : list.slice(start, start + 20);
 
   const items = [];
-  for (const entry of entries) {
+  for (const entry of list) {
     const item = videoItemOf(entry);
     if (item === null) continue;
-    items.push({
+    const row = {
       id: host.dramaId(item.nativeId),
       source: host.source,
       sourceId: item.nativeId,
       title: item.title,
       cover: item.cover || "",
       badge: item.badge || "",
-      description: item.description,
       categoryName: categoryName,
       category: categoryName,
-    });
+    };
+    if (item.views) row.views = item.views;
+    if (item.intro) row.intro = item.intro;
+    items.push(row);
   }
 
-  const hasMore = rid < 0
-    ? payload.no_more !== true && list.length >= 20
-    : start + entries.length < list.length && entries.length > 0;
-  return { items: items, hasMore: hasMore };
+  if (kind === "popular") return { items: items, hasMore: items.length >= 20 };
+  return sliced(items, current);
 }
 
 // ===================== 详情 =====================
@@ -549,14 +528,16 @@ function detail(sourceId) {
   const bvid = String(sourceId === null || sourceId === undefined ? "" : sourceId).trim();
   if (bvid === "") throw new Error(siteName + "视频标识无效，请刷新列表后重试");
 
-  if (/^ss:\d+$/.test(bvid)) return seasonDetail(bvid.slice(3));
   const info = viewOf(bvid);
   if (!info.aid) throw new Error(siteName + "没有找到这个视频，可能已下架");
 
   const drama = {
+    id: host.dramaId(bvid),
+    source: host.source,
     title: clean(info.title) || bvid,
     cover: toHttps(info.pic),
-    description: truncate(clean(info.desc || (info.desc_v2 || []).map(part => part.raw_text || "").join("")), 900),
+    intro: truncate(clean(info.desc), 900),
+    desc: truncate(clean(info.desc), 900),
     score: "",
     categoryName: clean((info.tname || "")),
     tags: [],
@@ -606,12 +587,14 @@ function detail(sourceId) {
 
 // ===================== 播放 =====================
 
-function playUrlOf(aid, cid, qn, episodeId) {
-  if (episodeId) {
-    const result = apiGet("https://api.bilibili.com/pgc/player/web/playurl?ep_id=" +
-      encodeURIComponent(episodeId) + "&cid=" + encodeURIComponent(cid) + "&qn=" + qn + "&fnval=1", 18000);
-    return { data: result.result || result.data || {} };
-  }
+// 清晰度文字：优先官方档位名（1080P/4K/HDR…），没有档位名就用高度拼
+function qualityLabelOf(qnCode, height) {
+  const label = QN_LABEL[Number(qnCode)];
+  if (label) return label;
+  return height > 0 ? height + "P" : "";
+}
+
+function playUrlOf(aid, cid, qn) {
   const url =
     "https://api.bilibili.com/x/player/playurl?avid=" + encodeURIComponent(aid) +
     "&cid=" + encodeURIComponent(cid) +
@@ -628,8 +611,7 @@ function resolveMedia(task) {
   if (aid === "" || cid === "") throw new Error(siteName + "该集播放信息缺失，换一集试试");
 
   // 先请求最高档，拿 accept_quality 列表
-  const episodeId = parts[2] || "";
-  const first = playUrlOf(aid, cid, 127, episodeId);
+  const first = playUrlOf(aid, cid, 127);
   const payload1 = first.data || {};
   const qualities = Array.isArray(payload1.accept_quality) ? payload1.accept_quality : [];
 
@@ -643,7 +625,7 @@ function resolveMedia(task) {
       data = payload1;
     } else {
       try {
-        data = playUrlOf(aid, cid, qn, episodeId).data || {};
+        data = playUrlOf(aid, cid, qn).data || {};
       } catch (error) {
         continue;
       }
@@ -654,8 +636,14 @@ function resolveMedia(task) {
     if (address === "" || seen[address]) continue;
     seen[address] = true;
 
-    const quality = QN_HEIGHT[Number(data.quality)] || QN_HEIGHT[Number(qn)] || 0;
-    variants.push({ url: address, referer: REFERER, quality: quality });
+    const qnCode = Number(data.quality) || Number(qn);
+    const quality = QN_HEIGHT[qnCode] || 0;
+    variants.push({
+      url: address,
+      referer: REFERER,
+      quality: quality,
+      qualityLabel: qualityLabelOf(qnCode, quality),
+    });
   }
 
   if (variants.length === 0) {
@@ -666,7 +654,13 @@ function resolveMedia(task) {
       for (const video of videos) {
         const address = String(video.baseUrl || (video.base_url || "")).trim();
         if (address === "") continue;
-        variants.push({ url: address, referer: REFERER, quality: QN_HEIGHT[Number(video.id)] || 0 });
+        const dashQuality = QN_HEIGHT[Number(video.id)] || 0;
+        variants.push({
+          url: address,
+          referer: REFERER,
+          quality: dashQuality,
+          qualityLabel: qualityLabelOf(Number(video.id), dashQuality),
+        });
       }
     }
   }
@@ -683,9 +677,8 @@ function search(page, query) {
   const keyword = String(query === null || query === undefined ? "" : query).trim();
   if (keyword === "") return { items: [], hasMore: false };
 
-  // 前缀覆盖用户在定制面板选择的默认搜索类型。
-  const prefs = readState("preferences");
-  let type = Object.values(SEARCH_TYPES).includes(prefs.searchType) ? prefs.searchType : "video";
+  // 支持前缀：@用户 %视频 #专栏 &直播 *番剧 ?影视
+  let type = "video";
   let word = keyword;
   const head = keyword.slice(0, 1);
   if (head === "@") { type = "bili_user"; word = keyword.slice(1); }
@@ -699,8 +692,7 @@ function search(page, query) {
   const current = Math.max(1, Number(page) || 1);
   const url =
     "https://api.bilibili.com/x/web-interface/search/type?search_type=" + type +
-    "&keyword=" + encodeURIComponent(word) + "&page=" + current +
-    "&order=" + encodeURIComponent(prefs.searchOrder || "totalrank");
+    "&keyword=" + encodeURIComponent(word) + "&page=" + current;
   const data = apiGet(url, 20000);
   const payload = data.data || {};
   const list = payload.result || [];
@@ -734,16 +726,9 @@ function search(page, query) {
       });
       continue;
     }
-    if (type === "media_bangumi" || type === "media_ft") {
-      const id = String(entry.season_id || "");
-      if (!id) continue;
-      items.push({id:host.dramaId("ss:" + id),source:host.source,sourceId:"ss:" + id,
-        title:clean(entry.title),cover:toHttps(entry.cover),description:clean(entry.desc),category:"番剧"});
-      continue;
-    }
     const bvid = String(entry.bvid || "").trim();
     if (bvid === "") continue;
-    items.push({
+    const hit = {
       id: host.dramaId(bvid),
       source: host.source,
       sourceId: bvid,
@@ -751,7 +736,12 @@ function search(page, query) {
       cover: toHttps(entry.pic),
       badge: entry.duration ? formatDuration(entry.duration) : "",
       categoryName: "搜索",
-    });
+    };
+    const hitIntro = listIntro({ description: entry.description });
+    if (hitIntro !== "") hit.intro = hitIntro;
+    const hitViews = Number(entry.play);
+    if (hitViews > 0) hit.views = String(hitViews);
+    items.push(hit);
   }
   return { items: items, hasMore: items.length >= 20 };
 }
@@ -956,9 +946,10 @@ function accountStatus() {
   }
 }
 
-function accountUi(status) {
+function customActionUi(state) {
+  const current = (state && typeof state === "object") ? state : {};
   const session = readState("session");
-  status = status || accountStatus();
+  const status = accountStatus();
   const rows = [];
 
   rows.push({
@@ -969,17 +960,17 @@ function accountUi(status) {
   });
 
   rows.push({
-    type: "password",
+    type: "text",
     key: "sessdata",
     name: "SESSDATA",
-    value: "",
+    value: session.sessdata ? "已设置（重新粘贴可更换）" : "",
     hint: "浏览器登录 bilibili.com 后，从 Cookie 里复制 SESSDATA",
   });
   rows.push({
-    type: "password",
+    type: "text",
     key: "bili_jct",
     name: "bili_jct（可选）",
-    value: "",
+    value: session.bili_jct ? "已设置" : "",
     hint: "与 SESSDATA 一起复制，用于点赞等操作",
   });
   rows.push({ type: "button", name: "保存并校验登录", action: "saveCookie" });
@@ -991,8 +982,8 @@ function accountUi(status) {
   return { rows: rows };
 }
 
-function account(action, form) {
-  const current = {};
+function customAction(action, state, form) {
+  const current = (state && typeof state === "object") ? state : {};
   const input = form && typeof form === "object" ? form : {};
 
   if (action === "saveCookie") {
@@ -1000,28 +991,22 @@ function account(action, form) {
     const biliJct = String(input.bili_jct || "").trim();
     if (sessdata === "") return { error: { message: "请粘贴 SESSDATA" } };
 
-    if (/[^\x21-\x7E]/.test(sessdata) || /[;\r\n]/.test(sessdata) || /[^a-z0-9]/i.test(biliJct)) {
-      return { error: { message: "登录凭据格式不正确" } };
-    }
-    const response = host.fetch({
-      url: "https://api.bilibili.com/x/web-interface/nav",
-      headers: { "User-Agent": desktopUA, Referer: REFERER, Cookie: "SESSDATA=" + sessdata },
-      timeoutMs: 15000,
-    });
-    const check = JSON.parse(String(response.body || "{}"));
-    if (Number(check.code) !== 0 || !check.data || check.data.isLogin !== true) {
-      return { error: { message: "SESSDATA 校验未通过，请确认复制完整或已过期" } };
-    }
     host.exclusive(() => {
       const session = readState("session");
       session.sessdata = sessdata;
       if (biliJct !== "") session.bili_jct = biliJct;
-      else delete session.bili_jct;
       session.savedAt = Date.now();
       writeState("session", session);
     });
 
-    return { loggedIn: true, ui: accountUi() };
+    const status = accountStatus();
+    if (!status.loggedIn) {
+      return {
+        error: { message: "SESSDATA 校验未通过，请确认复制完整或已过期" },
+        state: current,
+      };
+    }
+    return { state: current, ui: customActionUi(current) };
   }
 
   if (action === "logout") {
@@ -1031,7 +1016,7 @@ function account(action, form) {
       delete session.bili_jct;
       writeState("session", session);
     });
-    return { state: current, ui: accountUi() };
+    return { state: current, ui: customActionUi(current) };
   }
 
   if (action === "qrLogin") {
@@ -1042,9 +1027,8 @@ function account(action, form) {
     return pollQrLogin(action.slice(7), current);
   }
 
-  if (action === "refresh" || action === "status") {
-    const status = accountStatus();
-    return Object.assign(status, { ui: accountUi(status) });
+  if (action === "refresh") {
+    return { state: current, ui: customActionUi(current) };
   }
 
   return { state: current };
@@ -1069,7 +1053,7 @@ function startQrLogin(state) {
 
   const rows = [
     { type: "label", name: "用 B站 App 扫码登录：" },
-    { type: "qr", value: String(payload.url || "") },
+    { type: "label", name: String(payload.url || "") },
     { type: "label", name: "扫码后点下面的按钮确认" },
     { type: "button", name: "我已扫码，检查结果", action: "qrPoll:" + payload.qrcode_key },
     { type: "button", name: "返回", action: "refresh" },
@@ -1113,39 +1097,7 @@ function pollQrLogin(qrcodeKey, state) {
     session.savedAt = Date.now();
     writeState("session", session);
   });
-  return { state: state || {}, ui: accountUi() };
-}
-
-const SEARCH_TYPES = {"视频": "video", "番剧": "media_bangumi", "影视": "media_ft"};
-const SEARCH_ORDERS = {"综合": "totalrank", "最新发布": "pubdate", "最多播放": "click", "最多弹幕": "dm"};
-
-function customActionUi() {
-  const prefs = readState("preferences");
-  const selected = Object.keys(SEARCH_ORDERS).find(label => SEARCH_ORDERS[label] === prefs.searchOrder) || "综合";
-  const type = Object.keys(SEARCH_TYPES).find(label => SEARCH_TYPES[label] === prefs.searchType) || "视频";
-  return {rows: [
-    {type: "select", key: "type", name: "默认搜索类型", options: Object.keys(SEARCH_TYPES), value: type},
-    {type: "select", key: "order", name: "搜索结果排序", options: Object.keys(SEARCH_ORDERS), value: selected},
-    {type: "button", name: "保存搜索设置", action: "saveSearch"},
-    {type: "button", name: "恢复搜索默认值", action: "resetSearch"},
-  ]};
-}
-
-function customAction(action, state, form) {
-  if (action !== "saveSearch" && action !== "resetSearch") return {error: {message: "未知设置操作"}};
-  const key = form && form.order;
-  const type = form && form.type;
-  if (action === "saveSearch" && (!Object.prototype.hasOwnProperty.call(SEARCH_ORDERS, key) ||
-      !Object.prototype.hasOwnProperty.call(SEARCH_TYPES, type))) {
-    return {error: {message: "请选择有效的搜索类型和排序"}};
-  }
-  host.exclusive(() => {
-    const options = readState("preferences");
-    options.searchOrder = action === "resetSearch" ? "totalrank" : SEARCH_ORDERS[key];
-    options.searchType = action === "resetSearch" ? "video" : SEARCH_TYPES[type];
-    writeState("preferences", options);
-  });
-  return {state: state || {}, ui: customActionUi()};
+  return { state: state || {}, ui: customActionUi(state || {}) };
 }
 
 function parseCookieFromUrl(url) {
@@ -1244,15 +1196,8 @@ function aidOf(bvid) {
   const cached = host.cacheGet(key);
   if (cached) return String(cached);
 
-  let aid = "";
-  if (/^ss:\d+$/.test(bvid)) {
-    const data = apiGet("https://api.bilibili.com/pgc/view/web/season?season_id=" + bvid.slice(3), 15000);
-    const episode = (data.result && data.result.episodes || []).find(item => item.aid);
-    aid = String(episode && episode.aid || "");
-  } else {
-    const data = apiGet("https://api.bilibili.com/x/web-interface/view?bvid=" + encodeURIComponent(bvid), 20000);
-    aid = String((data.data && data.data.aid) || "");
-  }
+  const data = apiGet("https://api.bilibili.com/x/web-interface/view?bvid=" + encodeURIComponent(bvid), 20000);
+  const aid = String((data.data && data.data.aid) || "");
   if (aid !== "") host.cacheSet(key, aid, 24 * 3600 * 1000);
   return aid;
 }
@@ -1261,8 +1206,13 @@ function comments(drama, cursor) {
   const bvid = String((drama && drama.sourceId) || "").trim();
   if (bvid === "") return { items: [], hasMore: false, nextCursor: "", total: 0 };
 
-  const aid = aidOf(bvid);
-  if (aid === "") throw new Error(siteName + "未返回视频编号，无法加载评论");
+  let aid = "";
+  try {
+    aid = aidOf(bvid);
+  } catch (error) {
+    return { items: [], hasMore: false, nextCursor: "", total: 0 };
+  }
+  if (aid === "") return { items: [], hasMore: false, nextCursor: "", total: 0 };
 
   // cursor 就是 B站的分页 offset，首屏为空串
   const offset = String(cursor || "");
@@ -1293,16 +1243,14 @@ function comments(drama, cursor) {
     });
     data = JSON.parse(String(response.body || "{}"));
   } catch (error) {
-    throw new Error(siteName + "评论请求失败：" + error.message);
+    return { items: [], hasMore: false, nextCursor: "", total: 0 };
   }
   if (!data || Number(data.code) !== 0) {
-    throw new Error(siteName + "评论加载失败：" + ((data && data.message) || "接口未返回有效数据"));
+    return { items: [], hasMore: false, nextCursor: "", total: 0 };
   }
 
   const payload = data.data || {};
-  const replies = offset === ""
-    ? (payload.replies || []).concat(payload.top_replies || [])
-    : payload.replies || [];
+  const replies = payload.replies || [];
   const cur = payload.cursor || {};
   const nextOffset = String((cur.pagination_reply && cur.pagination_reply.next_offset) || "");
   const isEnd = cur.is_end === true;
@@ -1345,7 +1293,7 @@ function comments(drama, cursor) {
 function validCategory(id) {
   const value = String(id === null || id === undefined ? "" : id).trim();
   if (value === "") return true;
-  return categoryDef(value) !== null || SEASON_CATEGORIES.some(def => def[0] === value);
+  return categoryDef(value) !== null;
 }
 
 module.exports = {
@@ -1358,7 +1306,6 @@ module.exports = {
   danmakuIds: danmakuIds,
   danmaku: danmaku,
   comments: comments,
-  account: account,
   customActionUi: customActionUi,
   customAction: customAction,
 };

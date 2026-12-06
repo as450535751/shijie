@@ -32,14 +32,18 @@ const DANMAKU_API = "https://danmu.v2player.top:8989/cxvbsfhapi.php/barrage/inde
 const mobileUA =
   "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
-// 分类：站点 6 个主分类
+// 分类：站点真实分区就是 6 个（/type/1|2|3|4|5|24.html，标题分别为
+// 日漫/国漫/美漫/特摄/动画/剧场），全部覆盖；统一挂在「动漫分区」二级下。
+// 年份（?year=）与排序（?by=hits|time|score）只在该分区内生效，没有全站合流入口；
+// 全站筛选页 /show/... 被混淆 JS 挑战拦住（带 PHPSESSID 也是 系统安全验证），故不凭空造年份分类。
+const categoryGroup = "动漫分区";
 const categories = [
-  { id: "t1", name: "日漫", typeId: 1 },
-  { id: "t2", name: "国漫", typeId: 2 },
-  { id: "t5", name: "动画", typeId: 5 },
-  { id: "t24", name: "剧场", typeId: 24 },
-  { id: "t4", name: "特摄", typeId: 4 },
-  { id: "t3", name: "美漫", typeId: 3 },
+  { id: "t1", name: "日漫", group: categoryGroup, typeId: 1 },
+  { id: "t2", name: "国漫", group: categoryGroup, typeId: 2 },
+  { id: "t5", name: "动画", group: categoryGroup, typeId: 5 },
+  { id: "t24", name: "剧场", group: categoryGroup, typeId: 24 },
+  { id: "t4", name: "特摄", group: categoryGroup, typeId: 4 },
+  { id: "t3", name: "美漫", group: categoryGroup, typeId: 3 },
 ];
 
 // verify_check 的混淆密钥（站点用它对时间戳做异或再 base64）
@@ -181,6 +185,8 @@ function candidateBases() {
     if ((Number(failedUntil[base]) || 0) > now) return;
     order.push(base);
   };
+  const granted = clean(host.preferredSite());
+  if (usableBase(granted)) push(granted);
   if (typeof state.base === "string") push(state.base);
   for (const base of state.bases || []) push(base);
   for (const base of storedLines()) push(base);
@@ -192,6 +198,8 @@ function candidateBases() {
 }
 
 function currentSite() {
+  const granted = clean(host.preferredSite());
+  if (usableBase(granted)) return granted;
   const state = readState(stateName);
   const cached = typeof state.base === "string" ? state.base : "";
   const cachedAt = Number(state.baseAt) || 0;
@@ -328,6 +336,17 @@ function responseHeaderCookie(response) {
   return match ? "PHPSESSID=" + match[1] : "";
 }
 
+// 简介清洗：解实体、去 &nbsp; 与零宽字符，压空白后截到 600 字
+function cleanIntro(text) {
+  let value = decodeEntities(text)
+    .replace(/&nbsp;/gi, " ")
+    .replace(/[\u200b-\u200f\u2028\u2029\ufeff]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (value.length > 600) value = value.slice(0, 600).trim();
+  return value;
+}
+
 // ---------- 取页面 ----------
 function fetchPage(path, needCookie) {
   const tried = [];
@@ -457,10 +476,14 @@ function detailOf(sourceId) {
   const image = first(tree, (node) => node.tag === "img" && attr(node, "data-original") !== "");
   if (image) cover = absolute(attr(image, "data-original"));
 
-  // 简介
+  // 简介：detail-content 里大量 &nbsp; 占位，且常带站点口播，统一走 cleanIntro
   let intro = "";
   const introNode = first(tree, (node) => hasClass(node, "detail-content"));
-  if (introNode) intro = clean(nodeText(introNode));
+  if (introNode) intro = cleanIntro(nodeText(introNode));
+  if (intro === "") {
+    const meta = /<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i.exec(html);
+    if (meta) intro = cleanIntro(meta[1]);
+  }
 
   // 线路名：<a href="#playlist1" data-toggle="tab">精品<span>219</span></a>
   const lineNames = {};
@@ -917,6 +940,35 @@ function switchTo(base) {
   return { ok: true, base: value };
 }
 
+// ---------- 换源授权（宿主驱动）----------
+// 纯解析：发布页线路藏在混淆 JS 里，按宽松域名捞候选；宿主负责抓取和测速。
+function siteCandidates(publish, html) {
+  const out = [];
+  const body = String(html || "");
+  for (const host of pickHosts(body)) {
+    if (/^(fb\.|art\.|low\.|danmu\.|as\.|s6\.)/.test(host)) continue;
+    if (/\.(jpg|png|css|js|ico|webp)$/.test(host)) continue;
+    const line = "https://" + host;
+    if (out.indexOf(line) < 0) out.push(line);
+  }
+  for (const line of siteSeeds) {
+    if (out.indexOf(line) < 0) out.push(line);
+  }
+  return out.slice(0, 12);
+}
+
+// 纯校验：候选首页必须带 /anime/ 路由，避免把任意站点当目标源。
+function siteVerify(url, html) {
+  const body = String(html || "");
+  if (body.length < 20000) return false;
+  return body.indexOf("/anime/") >= 0;
+}
+
+// 默认发布页：宿主换源面板预填用。
+function sitePublishPage() {
+  return publishPages[0];
+}
+
 // ---------- 导出 ----------
 module.exports = {
   validCategory(category) {
@@ -926,7 +978,7 @@ module.exports = {
   },
 
   categories() {
-    return categories.map((entry) => ({ id: entry.id, name: entry.name }));
+    return categories.map((entry) => ({ id: entry.id, name: entry.name, group: entry.group }));
   },
 
   catalogPage(page, category) {
@@ -1171,4 +1223,8 @@ module.exports = {
 
     return { state: current, ui: { rows: panelRows(current) } };
   },
+
+  siteCandidates: siteCandidates,
+  siteVerify: siteVerify,
+  sitePublishPage: sitePublishPage,
 };

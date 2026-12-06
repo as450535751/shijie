@@ -6,6 +6,7 @@ class SourceModule {
     required this.name,
     this.version = '',
     this.description = '',
+    this.baseUrl = '',
     this.hosts = const [],
     this.capabilities = const [],
     this.adult = false,
@@ -19,6 +20,7 @@ class SourceModule {
     name: json['name'] as String? ?? '',
     version: json['version'] as String? ?? '',
     description: json['description'] as String? ?? '',
+    baseUrl: json['baseUrl'] as String? ?? '',
     hosts: (json['hosts'] as List? ?? const []).whereType<String>().toList(),
     capabilities: (json['capabilities'] as List? ?? const [])
         .whereType<String>()
@@ -33,6 +35,7 @@ class SourceModule {
   final String name;
   final String version;
   final String description;
+  final String baseUrl;
   final List<String> hosts;
   final List<String> capabilities;
   final bool adult;
@@ -40,6 +43,51 @@ class SourceModule {
   final String previous;
   final String token;
   final String error;
+}
+
+class ModuleHealth {
+  const ModuleHealth({
+    required this.source,
+    required this.checkedAt,
+    required this.ok,
+    required this.latencyMs,
+    required this.failures,
+    required this.statusCode,
+    required this.error,
+    this.inconclusive = false,
+    this.basis = '',
+  });
+
+  factory ModuleHealth.fromJson(Map<String, dynamic> json) => ModuleHealth(
+    source: json['source'] as String? ?? '',
+    checkedAt: DateTime.tryParse(json['checkedAt'] as String? ?? '')?.toLocal(),
+    ok: json['ok'] == true,
+    latencyMs: json['latencyMs'] as int? ?? 0,
+    failures: json['failures'] as int? ?? 0,
+    statusCode: json['statusCode'] as int? ?? 0,
+    error: json['error'] as String? ?? '',
+    inconclusive: json['inconclusive'] == true,
+    basis: json['basis'] as String? ?? '',
+  );
+
+  final String source;
+  final DateTime? checkedAt;
+  final bool ok;
+  final int latencyMs;
+  final int failures;
+  final int statusCode;
+  final String error;
+
+  final bool inconclusive;
+  final String basis;
+
+  String get label => ok
+      ? (basis == 'catalog' ? '列表或搜索可用 · $latencyMs ms' : '$latencyMs ms')
+      : inconclusive
+      ? '状态待确认'
+      : failures >= 2
+      ? '可能失效'
+      : '连接失败';
 }
 
 class ModuleIndexEntry {

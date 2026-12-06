@@ -25,8 +25,13 @@ import 'window_frame.dart';
 import 'window_on_top.dart';
 import 'windows_data_migration.dart';
 
-Future<void> main() async {
+void main() {
+  runZonedGuarded(_startApplication, CrashReporter.zoneError);
+}
+
+Future<void> _startApplication() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows) enablePortableData();
   await CrashReporter.install();
   PaintingBinding.instance.imageCache.maximumSize = 1200;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 256 << 20;
@@ -35,8 +40,8 @@ Future<void> main() async {
     SystemChrome.setSystemUIOverlayStyle(AppTheme.systemBars(Brightness.dark));
   }
   if (Platform.isWindows) {
-    enablePortableData();
     if (portableDataPath == null) await migrateWindowsData();
+    await CrashReporter.startWindowsDiagnostics();
     await windowManager.ensureInitialized();
     await rememberWindowFrame(rememberMaximized: true);
   }
@@ -72,10 +77,7 @@ Future<void> main() async {
     '[App] 应用启动，版本: ${device.version}, '
     '平台: ${Platform.operatingSystem}$rendering',
   );
-  runZonedGuarded(
-    () => runApp(AppBootstrap(device: device)),
-    CrashReporter.zoneError,
-  );
+  runApp(AppBootstrap(device: device));
 }
 
 String? _bundledLinuxLibmpv() {
@@ -152,6 +154,13 @@ class _AppBootstrapState extends State<AppBootstrap>
       final local = await LocalStore.open(
         preferences,
         LocalFiles(Directory(path.join(support.path, 'store'))),
+      );
+      final netdisk = await repository.netdiskStatus().catchError(
+        (Object _) => <String, dynamic>{},
+      );
+      final ready = netdisk['ready'];
+      local.updateNetdiskReady(
+        ready is Map && (ready['quark'] == true || ready['uc'] == true),
       );
       if (!mounted) return;
       setState(() {

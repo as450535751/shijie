@@ -198,12 +198,15 @@ class DramaTile extends StatelessWidget {
     double width, {
     double coverAspect = defaultCoverAspect,
     int titleLines = 2,
+    bool showSubtitle = true,
   }) {
     final scaler = MediaQuery.textScalerOf(context);
     final title =
         scaler.scale(titleStyle(context).fontSize!) * 1.3 * titleLines;
-    final subtitle = scaler.scale(subtitleStyle(context).fontSize!) * 1.3;
-    return (width / coverAspect + 4 + title + 2 + subtitle).ceilToDouble();
+    final subtitle = showSubtitle
+        ? 2 + scaler.scale(subtitleStyle(context).fontSize!) * 1.3
+        : 0.0;
+    return (width / coverAspect + 4 + title + subtitle).ceilToDouble();
   }
 
   @override
@@ -216,6 +219,7 @@ class DramaTile extends StatelessWidget {
       rank: rank,
       showScore: showScore,
       exploreBlur: exploreBlur,
+      thumbnail: exploreBlur,
     ),
     label: [
       if (rank != null) tr('第{0}名', [rank]),
@@ -239,7 +243,12 @@ class DramaTile extends StatelessWidget {
       ),
       if (showSubtitle) ...[
         const SizedBox(height: 2),
-        _line(context, subtitle ?? drama.category, subtitleStyle(context), 1),
+        _line(
+          context,
+          subtitle ?? drama.subtitleLabel,
+          subtitleStyle(context),
+          1,
+        ),
       ],
     ],
   );

@@ -21,5 +21,6 @@
   "customAction": {
     "label": "换源",
     "description": "线路打不开时从发布页抓新地址"
-  }
+  },
+  "hostRotation": true
 }

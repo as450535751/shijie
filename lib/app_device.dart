@@ -231,6 +231,14 @@ class AppDevice {
     } catch (_) {}
   }
 
+  static Future<bool> usingWifi() async {
+    try {
+      return await channel.invokeMethod<bool>('usingWifi') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<({int level, bool charging})?> battery() async {
     try {
       final data = await channel.invokeMapMethod<String, dynamic>('battery');

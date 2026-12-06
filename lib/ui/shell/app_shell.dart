@@ -13,6 +13,7 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../webview_bridge.dart';
 import '../app_scope.dart';
+import '../exploration/exploration_page.dart';
 import '../explore/explore_page.dart';
 import '../explore/source_actions.dart';
 import '../follow/follow_page.dart';
@@ -22,6 +23,7 @@ import '../update_prompt.dart';
 import '../modules/module_install.dart';
 import '../widgets/bar_button.dart';
 import '../theme/motion.dart';
+import '../theme/operation_skin.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/source_bar.dart';
@@ -29,6 +31,7 @@ import '../widgets/source_bar.dart';
 enum AppTab {
   explore('发现', Icons.explore_outlined, Icons.explore),
   follow('追剧', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
+  exploration('探索', Icons.auto_awesome_outlined, Icons.auto_awesome_rounded),
   history('历史', Icons.history_rounded, Icons.history_rounded),
   mine('我的', Icons.person_outline_rounded, Icons.person_rounded);
 
@@ -52,9 +55,11 @@ class ShellForeground extends InheritedWidget {
   const ShellForeground({
     super.key,
     required this.foreground,
+    this.otherTabSelected = false,
     required super.child,
   });
   final bool foreground;
+  final bool otherTabSelected;
 
   static bool of(BuildContext context) =>
       context
@@ -62,12 +67,27 @@ class ShellForeground extends InheritedWidget {
           ?.foreground ??
       true;
 
+  static bool otherTabSelectedOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<ShellForeground>()
+          ?.otherTabSelected ??
+      false;
+
   @override
   bool updateShouldNotify(ShellForeground oldWidget) =>
-      foreground != oldWidget.foreground;
+      foreground != oldWidget.foreground ||
+      otherTabSelected != oldWidget.otherTabSelected;
 }
 
 class ShellBars extends InheritedNotifier<ValueNotifier<bool>> {
+  static const navigationBarHeight = 60.0;
+
+  static double bottomInsetOf(BuildContext context) =>
+      OperationSkin.isFrosted(Theme.of(context)) &&
+          context.dependOnInheritedWidgetOfExactType<ShellBars>() != null
+      ? MediaQuery.paddingOf(context).bottom
+      : 0;
+
   const ShellBars({super.key, required super.notifier, required super.child});
 
   static bool shown(BuildContext context) =>
@@ -130,12 +150,15 @@ class _AppShellState extends State<AppShell> {
   final _header = FocusNode();
   final _televisionTabs = GlobalKey();
   final _explore = GlobalKey<ExplorePageState>();
+  final _exploration = GlobalKey<ExplorationPageState>();
   static const _revealVelocity = 400.0;
   final _barsShown = ValueNotifier(true);
   final _scrollClock = Stopwatch()..start();
   var _scrollVelocity = VelocityTracker.withKind(PointerDeviceKind.touch);
   late var _tab = widget.store.canBrowse ? AppTab.explore : AppTab.follow;
   var _headerFocused = false;
+  var _explorationReturnTab = AppTab.explore;
+  late bool _startupExplorationPending;
   FocusNode? _lastFocus;
   Timer? _exitWindow;
   DownloadOverview? _downloads;
@@ -149,6 +172,8 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     FocusManager.instance.addListener(_followFocus);
+    _startupExplorationPending =
+        widget.store.explorationPreferences.launchOnStartup;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(
@@ -160,6 +185,33 @@ class _AppShellState extends State<AppShell> {
       runStartupChecks(context, widget.store);
     });
   }
+
+  void _startExploration() {
+    if (!mounted ||
+        !_startupExplorationPending ||
+        widget.store.locked ||
+        ModalRoute.of(context)?.isCurrent == false ||
+        _navigator?.canPop() == true) {
+      return;
+    }
+    _startupExplorationPending = false;
+    if (widget.store.explorationPreferences.launchOnStartup &&
+        widget.store.eligibleExplorationGroup != null &&
+        _tabIsAvailable(AppTab.exploration)) {
+      _select(AppTab.exploration);
+    }
+  }
+
+  bool _tabIsAvailable(AppTab tab) => switch (tab) {
+    AppTab.explore => widget.store.canBrowse,
+    AppTab.exploration =>
+      widget.store.canBrowse &&
+          widget.store.explorationPreferences.enabled &&
+          !AppScope.of(context).television,
+    AppTab.history =>
+      widget.store.historyTab && !AppScope.of(context).television,
+    AppTab.follow || AppTab.mine => true,
+  };
 
   @override
   void didChangeDependencies() {
@@ -203,19 +255,24 @@ class _AppShellState extends State<AppShell> {
 
   List<AppTab> get _tabs => [
     for (final tab in AppTab.values)
-      if (switch (tab) {
-        AppTab.explore => widget.store.canBrowse,
-        AppTab.history =>
-          widget.store.historyTab && !AppScope.of(context).television,
-        AppTab.follow || AppTab.mine => true,
-      })
-        tab,
+      if (_tabIsAvailable(tab)) tab,
   ];
 
   void _select(AppTab tab) {
+    _startupExplorationPending = false;
+    if (tab != _tab) {
+      if (tab == AppTab.exploration) _explorationReturnTab = _tab;
+      if (_tab == AppTab.exploration) _exploration.currentState?.leaveTab();
+    }
     _barsShown.value = true;
     setState(() => _tab = tab);
   }
+
+  void _leaveExploration() => _select(
+    _tabIsAvailable(_explorationReturnTab)
+        ? _explorationReturnTab
+        : _tabs.first,
+  );
 
   /// 弹层（站源面板、选择面板等）打开时，页面本身不该跟着滚动的通知收起顶/底栏。
   bool _scrolled(ScrollNotification notification) {
@@ -252,6 +309,9 @@ class _AppShellState extends State<AppShell> {
       return navigator.popUntil((route) => route.isFirst);
     }
     if (tab == AppTab.explore) return _explore.currentState?.reselect();
+    if (tab == AppTab.exploration) {
+      return _exploration.currentState?.reselect();
+    }
     for (final position in _tabScrolls[tab.index].positions) {
       if (position.pixels <= position.minScrollExtent) continue;
       unawaited(
@@ -290,9 +350,19 @@ class _AppShellState extends State<AppShell> {
   }
 
   Future<void> _back() async {
+    final tab = _tab;
     final navigator = _navigator;
     if (navigator != null && await navigator.maybePop()) return;
-    if (!mounted) return;
+    if (!mounted || tab != _tab) return;
+    if (tab == AppTab.exploration) {
+      final exploration = _exploration.currentState;
+      if (exploration == null) {
+        _leaveExploration();
+      } else {
+        exploration.back();
+      }
+      return;
+    }
     final television = AppScope.of(context).television;
     final home = _tabs.first;
     if (_tab == home && (!television || _headerFocused)) {
@@ -326,6 +396,12 @@ class _AppShellState extends State<AppShell> {
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
     ),
     AppTab.history => HistoryPage(store: widget.store, root: true),
+    AppTab.exploration => ExplorationPage(
+      key: _exploration,
+      store: widget.store,
+      onBack: _leaveExploration,
+      onHome: () => _select(AppTab.explore),
+    ),
     AppTab.mine => MinePage(
       store: widget.store,
       downloads: _downloads!,
@@ -337,12 +413,25 @@ class _AppShellState extends State<AppShell> {
   };
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.store,
+    builder: (context, _) => _buildShell(context),
+  );
+
+  Widget _buildShell(BuildContext context) {
     final television = AppScope.of(context).television;
     final tabs = _tabs;
     final home = tabs.first;
-    if (!tabs.contains(_tab)) _tab = home;
-    final stack = NotificationListener<NavigationNotification>(
+    if (!tabs.contains(_tab)) {
+      _tab = _tab == AppTab.exploration && tabs.contains(_explorationReturnTab)
+          ? _explorationReturnTab
+          : home;
+    }
+    final foreground = ModalRoute.isCurrentOf(context) ?? true;
+    if (_startupExplorationPending && foreground) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _startExploration());
+    }
+    final pages = NotificationListener<NavigationNotification>(
       onNotification: (_) {
         setState(() {});
         return false;
@@ -351,34 +440,41 @@ class _AppShellState extends State<AppShell> {
         index: _tab.index,
         children: [
           for (final tab in AppTab.values)
-            if (tab == AppTab.explore && !widget.store.canBrowse)
+            if (!_tabIsAvailable(tab))
               const SizedBox.shrink()
             else
               _TabFade(
                 selected: tab == _tab,
-                child: Navigator(
-                  key: _navigators[tab.index],
-                  routeTraversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
-                  routeDirectionalTraversalEdgeBehavior:
-                      TraversalEdgeBehavior.parentScope,
-                  onGenerateInitialRoutes: (_, _) => [
-                    MaterialPageRoute<void>(
-                      builder: (_) => PrimaryScrollController(
-                        controller: _tabScrolls[tab.index],
-                        child: _root(tab),
+                child: ShellForeground(
+                  foreground:
+                      foreground && (tab != AppTab.exploration || tab == _tab),
+                  otherTabSelected:
+                      foreground && tab == AppTab.exploration && tab != _tab,
+                  child: Navigator(
+                    key: _navigators[tab.index],
+                    routeTraversalEdgeBehavior:
+                        TraversalEdgeBehavior.parentScope,
+                    routeDirectionalTraversalEdgeBehavior:
+                        TraversalEdgeBehavior.parentScope,
+                    onGenerateInitialRoutes: (_, _) => [
+                      MaterialPageRoute<void>(
+                        builder: (_) => PrimaryScrollController(
+                          controller: _tabScrolls[tab.index],
+                          child: _root(tab),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
         ],
       ),
     );
-    final pages = ShellForeground(
-      foreground: ModalRoute.of(context)?.isCurrent ?? true,
-      child: stack,
-    );
     final covered = _navigator?.canPop() ?? false;
+    final exploring =
+        _tab == AppTab.exploration &&
+        widget.store.eligibleExplorationGroup != null;
+    final frosted = OperationSkin.isFrosted(Theme.of(context));
     return PopScope(
       canPop:
           _exitWindow != null &&
@@ -392,32 +488,21 @@ class _AppShellState extends State<AppShell> {
         FormFactor.phone => ShellBars(
           notifier: _barsShown,
           child: Scaffold(
+            extendBody: frosted && !covered,
             body: NotificationListener<ScrollNotification>(
               onNotification: _scrolled,
               child: pages,
             ),
-            bottomNavigationBar: covered
+            bottomNavigationBar: covered || exploring
                 ? null
                 : HideOnScroll(
                     alignment: Alignment.topCenter,
-                    child: NavigationBar(
-                      height: 72,
-                      selectedIndex: tabs.indexOf(_tab),
-                      onDestinationSelected: (index) => _tap(tabs[index]),
-                      destinations: [
-                        for (final tab in tabs)
-                          NavigationDestination(
-                            key: ValueKey('nav-${tab.name}'),
-                            icon: _badged(tab, Icon(tab.icon)),
-                            selectedIcon: _badged(tab, Icon(tab.selectedIcon)),
-                            label: tab.label,
-                          ),
-                      ],
-                    ),
+                    child: _bottomBar(tabs, frosted: frosted),
                   ),
           ),
         ),
-        FormFactor.pad || FormFactor.window => _wide(pages),
+        FormFactor.pad => exploring ? pages : _wide(pages),
+        FormFactor.window => _wide(pages),
         FormFactor.television => Scaffold(
           body: SafeArea(
             child: Column(
@@ -440,7 +525,9 @@ class _AppShellState extends State<AppShell> {
                         final entry = switch (_tab) {
                           AppTab.follow => _followEntry,
                           AppTab.mine => _mineEntry,
-                          AppTab.explore || AppTab.history => null,
+                          AppTab.explore ||
+                          AppTab.exploration ||
+                          AppTab.history => null,
                         };
                         if (event is KeyUpEvent ||
                             event.logicalKey != LogicalKeyboardKey.arrowDown ||
@@ -460,6 +547,32 @@ class _AppShellState extends State<AppShell> {
         ),
       },
     );
+  }
+
+  Widget _bottomBar(List<AppTab> tabs, {required bool frosted}) {
+    final bar = NavigationBar(
+      height: ShellBars.navigationBarHeight,
+      backgroundColor: frosted ? Colors.transparent : null,
+      surfaceTintColor: frosted ? Colors.transparent : null,
+      elevation: frosted ? 0 : null,
+      selectedIndex: tabs.indexOf(_tab),
+      onDestinationSelected: (index) => _tap(tabs[index]),
+      destinations: [
+        for (final tab in tabs)
+          NavigationDestination(
+            key: ValueKey('nav-${tab.name}'),
+            icon: _badged(tab, Icon(tab.icon)),
+            selectedIcon: _badged(tab, Icon(tab.selectedIcon)),
+            label: tab.label,
+          ),
+      ],
+    );
+    return frosted
+        ? FrostedSurface(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            child: bar,
+          )
+        : bar;
   }
 
   Widget _badged(AppTab tab, Widget icon) => tab == AppTab.mine
@@ -501,30 +614,32 @@ class _AppShellState extends State<AppShell> {
     final roomy = MediaQuery.sizeOf(context).width >= 840;
     final expanded = roomy && widget.store.sideBarExpanded;
     return Scaffold(
-      body: Row(
-        children: [
-          _SideBar(
-            tabs: _tabs,
-            selected: _tab,
-            expanded: expanded,
-            badged: _badged,
-            onSelect: _tap,
-            onToggle: roomy
-                ? () => widget.store.setSideBarExpanded(!expanded)
-                : null,
-          ),
-          Expanded(
-            child: RepaintBoundary(
-              child: Builder(
-                builder: (body) => MediaQuery.removePadding(
-                  context: body,
-                  removeLeft: true,
-                  child: pages,
+      body: OperationBackdrop(
+        child: Row(
+          children: [
+            _SideBar(
+              tabs: _tabs,
+              selected: _tab,
+              expanded: expanded,
+              badged: _badged,
+              onSelect: _tap,
+              onToggle: roomy
+                  ? () => widget.store.setSideBarExpanded(!expanded)
+                  : null,
+            ),
+            Expanded(
+              child: RepaintBoundary(
+                child: Builder(
+                  builder: (body) => MediaQuery.removePadding(
+                    context: body,
+                    removeLeft: true,
+                    child: pages,
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -615,62 +730,69 @@ class _SideBarState extends State<_SideBar> {
     final expanded = widget.expanded;
     final onToggle = widget.onToggle;
     final metrics = _sideMetrics(desktop: desktop, expanded: expanded);
-    return Material(
-      color: Theme.of(context).colorScheme.surfaceContainer,
-      child: SafeArea(
-        right: false,
-        child: AnimatedContainer(
-          key: const ValueKey('side-bar'),
-          duration: animate
-              ? Motion.of(context, expanded ? Motion.long : Motion.medium)
-              : Duration.zero,
-          curve: expanded ? Motion.enter : Motion.exit,
-          width: metrics.width,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              metrics.inset,
-              metrics.top,
-              metrics.inset,
-              12,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: metrics.spacing,
-              children: [
-                Padding(
-                  padding: EdgeInsets.only(bottom: metrics.menuGap),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: SizedBox(
-                      width: 56,
-                      height: 48,
-                      child: onToggle == null
-                          ? null
-                          : Center(
-                              child: BarButton(
-                                icon: Icons.menu_rounded,
-                                tooltip: expanded ? tr('收起侧栏') : tr('展开侧栏'),
-                                onPressed: onToggle,
-                              ),
+    final theme = Theme.of(context);
+    final sidebar = SafeArea(
+      right: false,
+      child: AnimatedContainer(
+        key: const ValueKey('side-bar'),
+        duration: animate
+            ? Motion.of(context, expanded ? Motion.long : Motion.medium)
+            : Duration.zero,
+        curve: expanded ? Motion.enter : Motion.exit,
+        width: metrics.width,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            metrics.inset,
+            metrics.top,
+            metrics.inset,
+            12,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: metrics.spacing,
+            children: [
+              Padding(
+                padding: EdgeInsets.only(bottom: metrics.menuGap),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: SizedBox(
+                    width: 56,
+                    height: 48,
+                    child: onToggle == null
+                        ? null
+                        : Center(
+                            child: BarButton(
+                              icon: Icons.menu_rounded,
+                              tooltip: expanded ? tr('收起侧栏') : tr('展开侧栏'),
+                              onPressed: onToggle,
                             ),
-                    ),
+                          ),
                   ),
                 ),
-                for (final tab in widget.tabs)
-                  _SideItem(
-                    tab: tab,
-                    selected: tab == widget.selected,
-                    expanded: expanded,
-                    metrics: metrics,
-                    badged: widget.badged,
-                    onTap: () => widget.onSelect(tab),
-                  ),
-              ],
-            ),
+              ),
+              for (final tab in widget.tabs)
+                _SideItem(
+                  tab: tab,
+                  selected: tab == widget.selected,
+                  expanded: expanded,
+                  metrics: metrics,
+                  badged: widget.badged,
+                  onTap: () => widget.onSelect(tab),
+                ),
+            ],
           ),
         ),
       ),
     );
+    return OperationSkin.isFrosted(theme)
+        ? FrostedSurface(
+            borderRadius: const BorderRadius.horizontal(
+              right: Radius.circular(18),
+            ),
+            blur: false,
+            child: sidebar,
+          )
+        : Material(color: theme.colorScheme.surfaceContainer, child: sidebar);
   }
 }
 

@@ -3,7 +3,6 @@ package core
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-
 	"strings"
 	"time"
 )
@@ -51,10 +49,64 @@ type HTTPRequest struct {
 
 type HTTPResponse struct {
 	Status    int
+	Code      string
 	Header    map[string][]string
 	Body      []byte
+	Protocol  string
+	URL       string
 	Blocked   bool
 	Oversized bool
+}
+
+func (d *Downloader) ResolveRedirect(ctx context.Context, raw string) (string, error) {
+	if !IsProviderHTTPMediaURL(raw) {
+		return "", errors.New("请求地址无效")
+	}
+	client := *d.directClient()
+	client.Timeout = 8 * time.Second
+	client.Jar = nil
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	current := raw
+	for hop := 0; hop < 5; hop++ {
+		request, err := http.NewRequestWithContext(ctx, http.MethodHead, current, nil)
+		if err != nil {
+			return "", err
+		}
+		request.Header.Set("User-Agent", UserAgent)
+		response, err := client.Do(request)
+		if err != nil {
+			if response != nil && response.Body != nil {
+				response.Body.Close()
+			}
+			return "", err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		response.Body.Close()
+		switch response.StatusCode {
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+			location := strings.TrimSpace(response.Header.Get("Location"))
+			if location == "" {
+				return "", errors.New("重定向缺少目标地址")
+			}
+			next, err := request.URL.Parse(location)
+			if err != nil || !IsProviderHTTPMediaURL(next.String()) {
+				return "", errors.New("重定向目标地址无效")
+			}
+			target := next.String()
+			if !strings.EqualFold(next.Host, request.URL.Host) {
+				return target, nil
+			}
+			current = target
+		default:
+			if response.StatusCode >= 200 && response.StatusCode < 300 {
+				return current, nil
+			}
+			return "", fmt.Errorf("HTTP %d", response.StatusCode)
+		}
+	}
+	return "", errors.New("重定向次数过多")
 }
 
 type PlaylistError struct{ Body []byte }
@@ -68,6 +120,7 @@ type Host interface {
 	Retries() int
 	MaxPages() int
 	Fetch(ctx context.Context, request HTTPRequest) (HTTPResponse, error)
+	ResolveRedirect(ctx context.Context, raw string) (string, error)
 	BaseURL(source string) string
 	PreferredSite(source string) string
 	RememberSite(source, site string)
@@ -125,7 +178,7 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 	if limit <= 0 {
 		limit = 4 << 20
 	}
-	if background, _ := ctx.Value(BackgroundCatalogKey{}).(bool); background && (timeout <= 0 || timeout > 8*time.Second) {
+	if backgroundRequest(ctx) && (timeout <= 0 || timeout > 8*time.Second) {
 		timeout = 8 * time.Second
 	}
 	if timeout > 0 {
@@ -145,14 +198,6 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 		request.Header.Set(name, value)
 	}
 
-	if bridgeCookie, bridgeUA := webViewBridgeHeaders(input.URL); bridgeCookie != "" || bridgeUA != "" {
-		if bridgeCookie != "" && request.Header.Get("Cookie") == "" {
-			request.Header.Set("Cookie", bridgeCookie)
-		}
-		if bridgeUA != "" && request.Header.Get("User-Agent") == "" {
-			request.Header.Set("User-Agent", bridgeUA)
-		}
-	}
 	if input.Ticket != 0 {
 		release, reserved := d.takeReservation(input.Ticket)
 		if !reserved {
@@ -173,7 +218,9 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 	transport := *base
 	if !input.FollowRedirects {
 		origin := ProviderMediaOrigin(request.URL)
-		transport.Jar = nil
+		if moduleSessionFromContext(ctx) == nil {
+			transport.Jar = nil
+		}
 		previousRedirect := transport.CheckRedirect
 		transport.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 			if len(via) >= 5 || ProviderMediaOrigin(next.URL) != origin {
@@ -185,51 +232,59 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 			return nil
 		}
 	}
-	response, err := transport.Do(request)
+	response, err := moduleSessionClient(&transport, request).Do(request)
 	if err != nil {
-		return HTTPResponse{}, fmt.Errorf("%s连接失败：%w", input.Label, PublicError(err))
+		return HTTPResponse{}, fmt.Errorf("%s：%w", input.Label, classifyTransportFailure(err))
 	}
 	defer response.Body.Close()
-	data, readErr := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	oversized := readErr != nil || int64(len(data)) > limit
-	blocked := catalogResponseBlockReason(response, data) != ""
-	result := HTTPResponse{Status: response.StatusCode, Header: response.Header.Clone(), Blocked: blocked}
-	if !oversized {
-		result.Body = data
-
-	}
-	if blocked && (input.Method == "" || strings.EqualFold(input.Method, http.MethodGet)) && len(input.Body) == 0 {
-		if html, _, handled, bridgeErr := webViewBridgeFetch(ctx, input.URL); handled {
-			if bridgeErr == nil {
-				return HTTPResponse{
-					Status: http.StatusOK,
-					Header: http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
-					Body:   []byte(html),
-				}, nil
-			}
-			return HTTPResponse{Status: response.StatusCode, Header: response.Header.Clone(), Blocked: true}, bridgeErr
-		}
-	}
-	if slices.Contains(input.AcceptJSONStatus, response.StatusCode) && !oversized && !blocked && json.Valid(data) {
-		return result, nil
-	}
 	if d.limiter != nil {
 		d.limiter.observe(request, response)
 	}
-	if !input.AnyStatus && (response.StatusCode < 200 || response.StatusCode >= 300 || blocked) {
-		return result, d.catalogResponseError(request, response, data)
+	result, failure, bodyErr := readSourceResponse(response, limit)
+	result.URL = request.URL.String()
+	if response.Request != nil && response.Request.URL != nil {
+		result.URL = response.Request.URL.String()
 	}
-	if oversized {
-		return HTTPResponse{Oversized: true}, fmt.Errorf("%s返回的数据过大或读取失败", input.Label)
+	if bodyErr == nil && slices.Contains(input.AcceptJSONStatus, result.Status) && !result.Blocked && json.Valid(result.Body) {
+		return result, nil
 	}
-	return result, nil
+	if result.Blocked || !input.AnyStatus && (result.Status < 200 || result.Status >= 300) {
+		if bodyErr != nil && !input.AnyStatus {
+			return result, errors.Join(bodyErr, failure)
+		}
+		if bodyErr == nil {
+			statusErr := d.catalogResponseError(request, response, result.Body)
+			if !input.AnyStatus {
+				return result, statusErr
+			}
+		}
+	}
+	return result, bodyErr
+}
+
+func safeStateFileName(name string) string {
+	var builder strings.Builder
+	for index := 0; index < len(name); index++ {
+		character := name[index]
+		if character < 0x20 || character == 0x7f ||
+			strings.ContainsRune(`<>:"/\|?*`, rune(character)) {
+			builder.WriteString(fmt.Sprintf("%%%02X", character))
+			continue
+		}
+		builder.WriteByte(character)
+	}
+	return builder.String()
 }
 
 func (d *Downloader) statePath(name string) (string, error) {
-	if name == "" || name == "." || name == ".." || name != filepath.Base(name) {
+	if name == "" {
 		return "", errors.New("站源状态名无效")
 	}
-	return filepath.Join(d.cfg.dataDir, name), nil
+	safe := safeStateFileName(name)
+	if safe == "." || safe == ".." || safe != filepath.Base(safe) {
+		return "", errors.New("站源状态名无效")
+	}
+	return filepath.Join(d.cfg.dataDir, safe), nil
 }
 
 func (d *Downloader) LoadState(name string) ([]byte, error) {
@@ -274,13 +329,22 @@ func (d *Downloader) SaveState(name string, data []byte) error {
 func (d *Downloader) directClient() *http.Client {
 	d.directOnce.Do(func() {
 		if d.client != nil && d.client.Transport != nil {
-			if _, production := d.client.Transport.(*huangguoBrowserTransport); !production {
-				d.direct = &http.Client{Transport: d.client.Transport}
-				return
+			client := *d.client
+			switch transport := client.Transport.(type) {
+			case *http3FallbackTransport:
+				client.Transport = transport.cdn.base
+			case *huangguoBrowserTransport:
+				if cdn, ok := transport.base.(*cdnTransport); ok {
+					client.Transport = cdn.base
+				} else {
+					client.Transport = transport.base
+				}
 			}
+			d.direct = &client
+			return
 		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		transport.TLSClientConfig = baseTLSConfig()
 		if d.cfg.InsecureTLS {
 			transport.TLSClientConfig.InsecureSkipVerify = true
 		}
@@ -330,13 +394,19 @@ func (d *Downloader) Reserve(ctx context.Context, address, lane string) (uint64,
 	if d.reservations == nil {
 		d.reservations = map[uint64]func(){}
 	}
-	d.reservations[ticket] = release
-	d.reserveMu.Unlock()
-	time.AfterFunc(reservationLifetime, func() {
+	expire := func() {
 		if release, reserved := d.takeReservation(ticket); reserved {
 			release()
 		}
-	})
+	}
+	timer := time.AfterFunc(reservationLifetime, expire)
+	stop := context.AfterFunc(ctx, expire)
+	d.reservations[ticket] = func() {
+		timer.Stop()
+		stop()
+		release()
+	}
+	d.reserveMu.Unlock()
 	return ticket, nil
 }
 

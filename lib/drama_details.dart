@@ -3,20 +3,73 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import 'core_bridge.dart';
+import 'episode_routes.dart';
 import 'follow_state.dart';
 import 'local_store.dart';
 import 'models.dart';
-import 'ui/detail/detail_routes.dart';
+
+typedef DetailResume = ({
+  int episode,
+  double position,
+  bool finished,
+  String? label,
+});
 
 const episodeGroupSize = 30;
+const _detailCacheLifetime = Duration(minutes: 5);
+const _detailCacheLimit = 32;
+
+typedef _DetailKey = (String, SourceSite);
+
+class _DetailCache {
+  _DetailCache(this.repository, this.epoch, this.revision);
+
+  final AppRepository repository;
+  final int epoch;
+  final int revision;
+  final _clock = Stopwatch()..start();
+  final _details = <_DetailKey, (Duration, DramaDetail)>{};
+  final _seasons = <_DetailKey, (Duration, List<DramaSeason>)>{};
+
+  T? _read<T>(Map<_DetailKey, (Duration, T)> entries, _DetailKey key) {
+    final entry = entries.remove(key);
+    if (entry == null || _clock.elapsed - entry.$1 >= _detailCacheLifetime) {
+      return null;
+    }
+    entries[key] = entry;
+    return entry.$2;
+  }
+
+  void _save<T>(
+    Map<_DetailKey, (Duration, T)> entries,
+    _DetailKey key,
+    T data,
+  ) {
+    entries.remove(key);
+    entries[key] = (_clock.elapsed, data);
+    if (entries.length > _detailCacheLimit) entries.remove(entries.keys.first);
+  }
+}
 
 class DramaDetails extends ChangeNotifier {
-  DramaDetails(this.repository, this.store, Drama drama)
-    : _drama = repository.catalogUpdates.current(drama),
-      _epoch = store.profileEpoch {
+  DramaDetails(
+    this.repository,
+    this.store,
+    Drama drama, {
+    this.initialEpisode,
+    this.initialResume,
+    DramaDetail? initialDetail,
+  }) : _drama = repository.catalogUpdates.current(drama),
+       _epoch = store.profileEpoch,
+       _watchAtOpen = _watchProgress(store.watched(drama.id)) {
     store.addListener(_onStoreChanged);
-    load();
+    load(initialDetail: initialDetail, preferCache: true);
   }
+  static final _caches = Expando<_DetailCache>();
+  final int? initialEpisode;
+  final DetailResume? initialResume;
+  final (int, double, double, DateTime)? _watchAtOpen;
+  bool _resumeDismissed = false;
   final AppRepository repository;
   final LocalStore store;
   final int _epoch;
@@ -30,6 +83,7 @@ class DramaDetails extends ChangeNotifier {
   List<DramaSeason> _seasons = const [];
   String _warning = '';
   String? _error;
+  AppFailure? _failure;
   bool _loading = false;
   int _group = 0;
   String _routeName = '';
@@ -41,6 +95,7 @@ class DramaDetails extends ChangeNotifier {
   List<DramaSeason> get seasons => _seasons;
   String get warning => _warning;
   String? get error => _error;
+  AppFailure? get failure => _failure;
   bool get loading => _loading;
   bool get allowed =>
       store.profileEpoch == _epoch && store.allowsSource(_drama.source);
@@ -66,6 +121,14 @@ class DramaDetails extends ChangeNotifier {
     }
     // 没选过线路时跟着观看记录走。这里**不能**调 _watchedGlobalIndex：
     // 它内部要用 routeName 判偏好线路，会互相递归到栈溢出。
+    final transferred = _transferIndex;
+    if (transferred != null) {
+      return list
+          .firstWhere(
+            (route) => route.entries.any((entry) => entry.index == transferred),
+          )
+          .name;
+    }
     final number = watch?.episode;
     if (number != null) {
       for (final route in list) {
@@ -97,7 +160,10 @@ class DramaDetails extends ChangeNotifier {
           (
             episode: _episodes[i],
             index: i,
-            label: _episodes[i].title,
+            label: episodeLabelWithoutRoute(
+              _episodes[i].title,
+              _episodes[i].number,
+            ),
           ),
       ];
     }
@@ -129,8 +195,98 @@ class DramaDetails extends ChangeNotifier {
     _notify();
   }
 
+  static (int, double, double, DateTime)? _watchProgress(WatchEntry? entry) =>
+      entry == null
+      ? null
+      : (entry.episode, entry.position, entry.duration, entry.updatedAt);
+
+  DetailResume? get _transferredResume =>
+      !_resumeDismissed && _watchProgress(watch) == _watchAtOpen
+      ? initialResume
+      : null;
+
+  static String? resumeEpisodeLabel(Episode? episode) {
+    if (episode == null || !episode.named) return null;
+    final label = episode.label;
+    return isDescriptiveEpisodeLabel(label, episode.number)
+        ? label.toLowerCase()
+        : null;
+  }
+
+  int? get _transferIndex {
+    final transfer = _transferredResume;
+    if (transfer == null) return null;
+    final index = _episodes.indexWhere(
+      (episode) =>
+          episode.number == transfer.episode &&
+          (transfer.label == null ||
+              resumeEpisodeLabel(episode) == transfer.label),
+    );
+    return index < 0 ? null : index;
+  }
+
+  DetailResume? get searchResume {
+    if (_transferredResume case final transfer? when _transferIndex != null) {
+      return transfer;
+    }
+    final entry = watch;
+    if (entry == null) return null;
+    final index = _watchedGlobalIndex;
+    return (
+      episode: entry.episode,
+      position: entry.position,
+      finished: entry.finished,
+      label: index == null ? null : resumeEpisodeLabel(_episodes[index]),
+    );
+  }
+
+  bool get hasResume => watch != null || _transferIndex != null;
+  bool get canAutoplay => _transferredResume == null || _transferIndex != null;
+
+  double resumePositionAt(int index, {bool useHistory = true}) {
+    if (_transferredResume case final transfer? when _transferIndex != null) {
+      return !transfer.finished && _transferIndex == index
+          ? transfer.position
+          : 0;
+    }
+    final entry = useHistory ? watch : null;
+    return entry != null &&
+            !entry.finished &&
+            entry.episode == _episodes[index].number
+        ? entry.position
+        : 0;
+  }
+
   /// 续播用的**全局**索引（`_play` 需要它）。
-  int get resumeIndex => resumeEpisodeIndex(_episodes, watch);
+  int get resumeIndex {
+    if (_transferIndex case final index?) {
+      final transfer = _transferredResume!;
+      if (!transfer.finished) return index;
+      final next = routeEntries
+          .where(
+            (entry) =>
+                entry.index > index && entry.episode.number > transfer.episode,
+          )
+          .firstOrNull;
+      return next?.index ?? index;
+    }
+    if (initialEpisode case final number? when _initialSelection) {
+      final index = _episodes.indexWhere((episode) => episode.number == number);
+      if (index >= 0) return index;
+      final first = _episodes.indexWhere((episode) => episode.number == 1);
+      return first < 0 ? 0 : first;
+    }
+    return resumeEpisodeIndex(_episodes, watch);
+  }
+
+  bool _initialSelection = true;
+
+  void consumeInitialEpisode({int? playedIndex}) {
+    _initialSelection = false;
+    if (playedIndex != null && playedIndex != resumeIndex) {
+      _resumeDismissed = true;
+    }
+  }
 
   /// 续播集在当前线路内的位置（展示用）。
   int get resumeRouteIndex {
@@ -141,6 +297,8 @@ class DramaDetails extends ChangeNotifier {
 
   /// 观看记录落在哪一集（全局索引）。集号跨线路重复，按「看过的那条线路」判。
   int? get _watchedGlobalIndex {
+    final transferred = _transferIndex;
+    if (transferred != null) return transferred;
     final number = watch?.episode;
     if (number == null) return null;
     final list = routes;
@@ -186,7 +344,8 @@ class DramaDetails extends ChangeNotifier {
   List<Episode> episodesIn(int group) {
     final entries = routeEntries;
     return [
-      for (final entry in entries.skip(group * episodeGroupSize).take(episodeGroupSize))
+      for (final entry
+          in entries.skip(group * episodeGroupSize).take(episodeGroupSize))
         entry.episode,
     ];
   }
@@ -205,41 +364,86 @@ class DramaDetails extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> load() async {
+  Future<void> load({
+    DramaDetail? initialDetail,
+    bool preferCache = false,
+  }) async {
     if (!allowed) return;
+    final revision = repository.catalogUpdates.detailRevision;
+    var cache = _caches[store];
+    if (cache == null ||
+        cache.repository != repository ||
+        cache.epoch != _epoch ||
+        cache.revision != revision) {
+      cache = _caches[store] = _DetailCache(repository, _epoch, revision);
+    }
+    final requested = _drama;
+    final key = (requested.id, SourceSite.byId(requested.source));
     final generation = ++_generation;
     _loading = true;
     _error = null;
+    _failure = null;
     _notify();
-    if (!_seasons.any((season) => season.drama.id == _drama.id)) {
-      unawaited(_loadSeasons(generation));
+    if (!preferCache ||
+        !_seasons.any((season) => season.drama.id == requested.id)) {
+      final seasons = preferCache ? cache._read(cache._seasons, key) : null;
+      if (seasons != null) {
+        _seasons = seasons;
+        scheduleMicrotask(() {
+          if (_current(generation)) _seedFollowSeasons();
+        });
+      } else {
+        unawaited(_loadSeasons(generation, requested, cache, key));
+      }
     }
     try {
-      final detail = await repository.detail(_drama);
+      final cached = preferCache ? cache._read(cache._details, key) : null;
+      final available = initialDetail ?? cached;
+      final detail = available ?? await repository.detail(requested);
       if (!_current(generation)) return;
-      _drama = repository.catalogUpdates.current(_drama).merge(detail.drama);
+      if (detail.episodes.isNotEmpty &&
+          detail.drama.source == requested.source &&
+          (initialDetail != null || cached == null)) {
+        cache._save(cache._details, key, detail);
+      }
+      _drama = repository.catalogUpdates
+          .current(_drama)
+          .merge(detail.drama, preserveCover: true);
       _episodes = detail.episodes;
       _invalidateRoutes();
       _warning = detail.warning;
-      _group = groupCount == 0 ? 0 : resumeIndex ~/ episodeGroupSize;
+      _group = groupCount == 0 ? 0 : resumeRouteIndex ~/ episodeGroupSize;
       _loading = false;
       _notify();
-      repository.catalogUpdates.publish(_drama, retryCover: true);
-      unawaited(store.refreshDrama(_drama).catchError((Object _) {}));
-      unawaited(_supplement(generation));
+      if (available != null) await Future<void>.value();
+      if (!_current(generation)) return;
+      if (cached == null || initialDetail != null) {
+        repository.catalogUpdates.publish(_drama, retryCover: true);
+        unawaited(store.refreshDrama(_drama).catchError((Object _) {}));
+      }
+      if (initialDetail != null || cached == null) {
+        unawaited(_supplement(generation));
+      }
     } catch (error) {
       if (!_current(generation)) return;
       _error = error.toString();
+      _failure = error is AppFailure ? error : null;
       _loading = false;
       _notify();
       repository.catalogUpdates.publish(_drama, retryCover: true);
     }
   }
 
-  Future<void> _loadSeasons(int generation) async {
+  Future<void> _loadSeasons(
+    int generation,
+    Drama requested,
+    _DetailCache cache,
+    _DetailKey key,
+  ) async {
     try {
-      final seasons = await repository.seasons(_drama);
+      final seasons = await repository.seasons(requested);
       if (!_current(generation)) return;
+      cache._save(cache._seasons, key, seasons);
       _seasons = seasons;
       _notify();
       _seedFollowSeasons();
@@ -267,13 +471,14 @@ class DramaDetails extends ChangeNotifier {
 
   Future<void> selectSeason(DramaSeason season) async {
     if (!allowed || season.drama.id == _drama.id) return;
+    _initialSelection = false;
+    _resumeDismissed = true;
     _drama = repository.catalogUpdates.current(season.drama);
     _episodes = const [];
     _invalidateRoutes();
     _warning = '';
     _group = 0;
-    _notify();
-    await load();
+    await load(preferCache: true);
   }
 
   Future<void> _supplement(int generation) async {

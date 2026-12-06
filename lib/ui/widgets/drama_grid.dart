@@ -16,44 +16,64 @@ import 'motion/motion_widgets.dart';
 
 (int, double, double) _gridLayout(
   BuildContext context,
-  double width, [
-  int override = 0,
-]) => switch (AppScope.formFactorOf(context)) {
-  FormFactor.phone => (override > 0 ? override : 3, 6.0, 6.0),
-  FormFactor.television => (
-    override > 0 ? override : ((width + 20) / 120).floor().clamp(3, 8),
-    20.0,
-    12.0,
-  ),
-  FormFactor.window => (
-    override > 0 ? override : math.max(2, ((width + 18) / 178).floor()),
-    18.0,
-    12.0,
-  ),
-  FormFactor.pad => (
-    override > 0 ? override : (width / 180).floor().clamp(4, 9),
-    18.0,
-    10.0,
-  ),
-};
+  double width,
+  int override, {
+  bool wideCovers = false,
+}) {
+  final form = AppScope.formFactorOf(context);
+  final (defaultColumns, spacing, runSpacing) = switch (form) {
+    FormFactor.phone => (3, 6.0, 6.0),
+    FormFactor.television => (
+      ((width + 20) / 120).floor().clamp(3, 8),
+      20.0,
+      12.0,
+    ),
+    FormFactor.window => (
+      math.max(2, ((width + 18) / 178).floor()),
+      18.0,
+      12.0,
+    ),
+    FormFactor.pad => ((width / 180).floor().clamp(4, 9), 18.0, 10.0),
+  };
+  final columns = switch ((override, wideCovers, form)) {
+    (> 0, _, _) => override,
+    (_, false, _) => defaultColumns,
+    (_, true, FormFactor.phone) => 2,
+    (_, true, _) => ((width + spacing) / (220 + spacing)).floor().clamp(2, 6),
+  };
+  return (columns, spacing, runSpacing);
+}
 
 double dramaTileWidth(BuildContext context, double width, [int override = 0]) {
   final (columns, spacing, _) = _gridLayout(context, width, override);
   return (width - (columns - 1) * spacing) / columns;
 }
 
-SliverGridDelegate dramaGridDelegate(
+SliverGridDelegateWithFixedCrossAxisCount dramaGridDelegate(
   BuildContext context,
-  double width, [
-  int override = 0,
-]) {
-  final (columns, spacing, runSpacing) = _gridLayout(context, width, override);
-  final tile = dramaTileWidth(context, width, override);
+  double width, {
+  required int columns,
+  required bool showSubtitle,
+  required bool wideCovers,
+}) {
+  final (count, spacing, runSpacing) = _gridLayout(
+    context,
+    width,
+    columns,
+    wideCovers: wideCovers,
+  );
+  final tile = (width - (count - 1) * spacing) / count;
   return SliverGridDelegateWithFixedCrossAxisCount(
-    crossAxisCount: columns,
+    crossAxisCount: count,
     crossAxisSpacing: spacing,
     mainAxisSpacing: runSpacing,
-    mainAxisExtent: DramaTile.extentFor(context, tile),
+    mainAxisExtent: DramaTile.extentFor(
+      context,
+      tile,
+      showSubtitle: showSubtitle,
+      coverAspect: wideCovers ? listCoverAspect : defaultCoverAspect,
+      titleLines: 1,
+    ),
   );
 }
 
@@ -89,14 +109,18 @@ class DramaSliverGrid extends StatelessWidget {
     this.exploreBlur = false,
     this.heroScope,
     this.subtitleOf,
+    this.showSubtitle = true,
     this.columns = 0,
+    this.wideCovers = false,
   });
 
   /// 自定义列数；0 表示按屏幕宽度自动。
   final int columns;
+  final bool wideCovers;
   final bool exploreBlur;
   final String? heroScope;
   final String? Function(Drama drama)? subtitleOf;
+  final bool showSubtitle;
   final double width;
   final List<Drama> items;
   final ValueChanged<Drama> onOpen;
@@ -109,9 +133,15 @@ class DramaSliverGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (columns, _, _) = _gridLayout(context, width, this.columns);
+    final delegate = dramaGridDelegate(
+      context,
+      width,
+      columns: columns,
+      showSubtitle: showSubtitle,
+      wideCovers: wideCovers,
+    );
     return SliverGrid.builder(
-      gridDelegate: dramaGridDelegate(context, width, this.columns),
+      gridDelegate: delegate,
       itemCount: items.length,
       itemBuilder: (context, index) {
         final drama = items[index];
@@ -120,16 +150,19 @@ class DramaSliverGrid extends StatelessWidget {
           canRequestFocus: false,
           skipTraversal: true,
           onKeyEvent: (_, event) =>
-              wrapGridRow(index, columns, items.length, event),
+              wrapGridRow(index, delegate.crossAxisCount, items.length, event),
           child: DramaTile(
             drama: drama,
             radius: 6,
+            coverAspect: wideCovers ? listCoverAspect : defaultCoverAspect,
+            titleLines: 1,
             rank: rankOf?.call(drama),
             watched: watchedOf?.call(drama) ?? false,
             autofocus: autofocus && index == 0,
             showScore: showScore,
             exploreBlur: exploreBlur,
             subtitle: subtitleOf?.call(drama),
+            showSubtitle: showSubtitle,
             onTap: () => onOpen(drama),
             onMore: onMore == null ? null : () => onMore!(drama),
           ),
@@ -149,9 +182,15 @@ class DramaSliverGrid extends StatelessWidget {
 }
 
 class AutoLoadMore extends StatefulWidget {
-  const AutoLoadMore({super.key, required this.feed, required this.child});
+  const AutoLoadMore({
+    super.key,
+    required this.feed,
+    required this.child,
+    this.paused = false,
+  });
   final DramaFeed feed;
   final Widget child;
+  final bool paused;
 
   @override
   State<AutoLoadMore> createState() => _AutoLoadMoreState();
@@ -169,9 +208,11 @@ class _AutoLoadMoreState extends State<AutoLoadMore> {
   @override
   void didUpdateWidget(covariant AutoLoadMore oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.feed == widget.feed) return;
-    oldWidget.feed.removeListener(_feedChanged);
-    widget.feed.addListener(_feedChanged);
+    if (oldWidget.feed != widget.feed) {
+      oldWidget.feed.removeListener(_feedChanged);
+      widget.feed.addListener(_feedChanged);
+    }
+    if (oldWidget.paused && !widget.paused) _feedChanged();
   }
 
   @override
@@ -181,7 +222,7 @@ class _AutoLoadMoreState extends State<AutoLoadMore> {
   }
 
   void _feedChanged() {
-    if (!widget.feed.canLoadMore) return;
+    if (widget.paused || !widget.feed.canLoadMore) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final scrollable = _scrollable;
       if (!mounted || scrollable == null || !scrollable.mounted) return;
@@ -197,8 +238,12 @@ class _AutoLoadMoreState extends State<AutoLoadMore> {
     if (depth != 0 || metrics.axis != Axis.vertical) return false;
     _scrollable = context;
     final feed = widget.feed;
-    if (metrics.extentAfter < 600 && feed.canLoadMore) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => feed.loadMore());
+    if (!widget.paused && metrics.extentAfter < 600 && feed.canLoadMore) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !widget.paused && identical(widget.feed, feed)) {
+          feed.loadMore();
+        }
+      });
     }
     return false;
   }
@@ -287,8 +332,17 @@ class FeedFooter extends StatelessWidget {
 }
 
 class DramaGridSkeleton extends StatefulWidget {
-  const DramaGridSkeleton({super.key, required this.padding});
+  const DramaGridSkeleton({
+    super.key,
+    required this.padding,
+    this.showSubtitle = true,
+    this.columns = 0,
+    this.wideCovers = false,
+  });
   final EdgeInsets padding;
+  final bool showSubtitle;
+  final int columns;
+  final bool wideCovers;
 
   @override
   State<DramaGridSkeleton> createState() => _DramaGridSkeletonState();
@@ -331,14 +385,16 @@ class _DramaGridSkeletonState extends State<DramaGridSkeleton>
         builder: (context, constraints) {
           final padding = widget.padding;
           final width = constraints.maxWidth - padding.horizontal;
-          final (columns, _, runSpacing) = _gridLayout(context, width);
-          final extent = DramaTile.extentFor(
+          final delegate = dramaGridDelegate(
             context,
-            dramaTileWidth(context, width),
+            width,
+            columns: widget.columns,
+            showSubtitle: widget.showSubtitle,
+            wideCovers: widget.wideCovers,
           );
           final rows = constraints.hasBoundedHeight
               ? ((constraints.maxHeight - padding.vertical) /
-                        (extent + runSpacing))
+                        (delegate.mainAxisExtent! + delegate.mainAxisSpacing))
                     .ceil()
                     .clamp(1, 12)
               : 4;
@@ -349,9 +405,10 @@ class _DramaGridSkeletonState extends State<DramaGridSkeleton>
               primary: false,
               physics: const NeverScrollableScrollPhysics(),
               padding: padding,
-              gridDelegate: dramaGridDelegate(context, width),
-              itemCount: rows * columns,
-              itemBuilder: (context, _) => _SkeletonTile(fill: fill),
+              gridDelegate: delegate,
+              itemCount: rows * delegate.crossAxisCount,
+              itemBuilder: (context, _) =>
+                  _SkeletonTile(fill: fill, showSubtitle: widget.showSubtitle),
             ),
           );
         },
@@ -361,8 +418,9 @@ class _DramaGridSkeletonState extends State<DramaGridSkeleton>
 }
 
 class _SkeletonTile extends StatelessWidget {
-  const _SkeletonTile({required this.fill});
+  const _SkeletonTile({required this.fill, required this.showSubtitle});
   final Color fill;
+  final bool showSubtitle;
 
   @override
   Widget build(BuildContext context) {
@@ -390,8 +448,7 @@ class _SkeletonTile extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        AspectRatio(
-          aspectRatio: 2 / 3,
+        Expanded(
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: fill,
@@ -402,8 +459,7 @@ class _SkeletonTile extends StatelessWidget {
         const SizedBox(height: 9),
         bar(title, .9),
         bar(title, .6),
-        const SizedBox(height: 4),
-        bar(subtitle, .4),
+        if (showSubtitle) ...[const SizedBox(height: 4), bar(subtitle, .4)],
       ],
     );
   }
@@ -516,6 +572,7 @@ class _ListCard extends StatelessWidget {
                   rank: rank,
                   showScore: showScore,
                   exploreBlur: exploreBlur,
+                  thumbnail: exploreBlur,
                 ),
               ),
             ),
@@ -534,7 +591,7 @@ class _ListCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      subtitle ?? drama.category,
+                      subtitle ?? drama.subtitleLabel,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: DramaTile.subtitleStyle(context),
@@ -558,7 +615,7 @@ class _ListCard extends StatelessWidget {
 }
 
 String _compactMeta(Drama drama, String? subtitle) {
-  final primary = subtitle ?? drama.category;
+  final primary = subtitle ?? drama.subtitleLabel;
   final parts = [
     if (primary.isNotEmpty) primary,
     if (drama.onlineDate.isNotEmpty) drama.onlineDate,
@@ -576,7 +633,8 @@ String _sideCoverMeta(
   bool showScore,
 ) {
   return [
-    if ((subtitle ?? drama.category).isNotEmpty) subtitle ?? drama.category,
+    if ((subtitle ?? drama.subtitleLabel).isNotEmpty)
+      subtitle ?? drama.subtitleLabel,
     if (rank != null) '第$rank名',
     if (showScore && drama.score.isNotEmpty) '★ ${drama.score}',
     if (drama.badge.isNotEmpty) drama.badge,
@@ -695,6 +753,7 @@ class _ListLeftCard extends StatelessWidget {
                     radius: 0,
                     details: false,
                     exploreBlur: exploreBlur,
+                    thumbnail: exploreBlur,
                   ),
                 ),
               ),
@@ -738,11 +797,12 @@ class _ListLeftCard extends StatelessWidget {
   }
 }
 
-class DramaSliverListRight extends StatelessWidget {
-  const DramaSliverListRight({
+class DramaSliverWideSideList extends StatelessWidget {
+  const DramaSliverWideSideList({
     super.key,
     required this.width,
     required this.items,
+    required this.coverOnLeft,
     required this.onOpen,
     this.onMore,
     this.rankOf,
@@ -763,6 +823,7 @@ class DramaSliverListRight extends StatelessWidget {
   final bool showScore;
   final bool exploreBlur;
   final String? Function(Drama drama)? subtitleOf;
+  final bool coverOnLeft;
 
   @override
   Widget build(BuildContext context) {
@@ -772,8 +833,9 @@ class DramaSliverListRight extends StatelessWidget {
         final drama = items[index];
         return Padding(
           padding: EdgeInsets.only(bottom: index == items.length - 1 ? 0 : 6),
-          child: _ListRightCard(
+          child: _WideSideListCard(
             width: width,
+            coverOnLeft: coverOnLeft,
             key: ValueKey(drama.id),
             drama: drama,
             rank: rankOf?.call(drama),
@@ -791,10 +853,12 @@ class DramaSliverListRight extends StatelessWidget {
   }
 }
 
-class _ListRightCard extends StatelessWidget {
+class _WideSideListCard extends StatelessWidget {
   final double width;
-  const _ListRightCard({
+  final bool coverOnLeft;
+  const _WideSideListCard({
     required this.width,
+    required this.coverOnLeft,
     super.key,
     required this.drama,
     required this.watched,
@@ -820,6 +884,21 @@ class _ListRightCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final meta = _sideCoverMeta(drama, subtitle, rank, showScore);
+    final cover = !coverOnLeft && drama.cover.isEmpty
+        ? null
+        : SizedBox(
+            width: math.min(width / 3, 240),
+            child: AspectRatio(
+              aspectRatio: listCoverAspect,
+              child: DramaCover(
+                drama: drama,
+                radius: 10,
+                details: false,
+                exploreBlur: exploreBlur,
+                thumbnail: exploreBlur,
+              ),
+            ),
+          );
     return Semantics(
       button: true,
       label:
@@ -834,6 +913,7 @@ class _ListRightCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         child: Row(
           children: [
+            if (coverOnLeft) ?cover,
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(
@@ -872,22 +952,7 @@ class _ListRightCard extends StatelessWidget {
                 ),
               ),
             ),
-            if (drama.cover.isNotEmpty)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: SizedBox(
-                  width: width / 3,
-                  child: AspectRatio(
-                    aspectRatio: 16 / 9,
-                    child: DramaCover(
-                      drama: drama,
-                      radius: 0,
-                      details: false,
-                      exploreBlur: exploreBlur,
-                    ),
-                  ),
-                ),
-              ),
+            if (!coverOnLeft) ?cover,
           ],
         ),
       ),
@@ -928,7 +993,7 @@ class DramaSliverTextOnly extends StatelessWidget {
       itemBuilder: (context, index) {
         final drama = items[index];
         return Padding(
-          padding: EdgeInsets.only(bottom: index == items.length - 1 ? 0 : 6),
+          padding: EdgeInsets.only(bottom: index == items.length - 1 ? 0 : 2),
           child: _TextOnlyCard(
             key: ValueKey(drama.id),
             drama: drama,
@@ -961,8 +1026,6 @@ class _TextOnlyCard extends StatelessWidget {
     this.onMore,
   });
 
-  static const _extent = 60.0;
-
   final Drama drama;
   final bool watched;
   final bool autofocus;
@@ -976,23 +1039,30 @@ class _TextOnlyCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final meta = _compactMeta(drama, subtitle);
+    final description = drama.description.trim();
+    final titleStyle = DramaTile.titleStyle(context, watched: watched);
+    final subtitleStyle = DramaTile.subtitleStyle(
+      context,
+    ).copyWith(height: 1.15);
     return Semantics(
       button: true,
       label:
           '${drama.title}，${drama.episodes}集'
-          '${drama.vip ? '，VIP' : ''}${watched ? '，已看过' : ''}',
+          '${drama.vip ? '，VIP' : ''}${watched ? '，已看过' : ''}'
+          '${description.isEmpty ? '' : '，$description'}',
       excludeSemantics: true,
-      child: SizedBox(
-        height: _extent,
-        child: InkWell(
-          autofocus: autofocus,
-          onTap: onTap,
-          onLongPress: onMore,
-          onSecondaryTap: onMore,
-          borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        autofocus: autofocus,
+        onTap: onTap,
+        onLongPress: onMore,
+        onSecondaryTap: onMore,
+        borderRadius: BorderRadius.circular(10),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1000,15 +1070,27 @@ class _TextOnlyCard extends StatelessWidget {
                   drama.title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: DramaTile.titleStyle(context, watched: watched),
+                  style: titleStyle.copyWith(
+                    fontSize: titleStyle.fontSize! + 2,
+                    height: 1.2,
+                  ),
                 ),
                 if (meta.isNotEmpty) ...[
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 1),
                   Text(
                     meta,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: DramaTile.subtitleStyle(context),
+                    style: subtitleStyle,
+                  ),
+                ],
+                if (description.isNotEmpty) ...[
+                  const SizedBox(height: 1),
+                  Text(
+                    description,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: subtitleStyle,
                   ),
                 ],
               ],
@@ -1057,7 +1139,7 @@ class DramaSliverWaterfall extends StatelessWidget {
   static const _gap = 8.0;
   static const _maxTitleLines = 3;
 
-  int _resolveColumns() {
+  static int resolveColumns(double width, int columns) {
     if (columns >= 2 && columns <= 8) return columns;
     // 窄屏两列，宽屏按 180 一列估
     return width < 520 ? 2 : (width / 180).floor().clamp(2, 6);
@@ -1072,6 +1154,51 @@ class DramaSliverWaterfall extends StatelessWidget {
     return (length / perLine).ceil().clamp(1, _maxTitleLines);
   }
 
+  static double _estimatedExtent(
+    BuildContext context,
+    Drama drama,
+    double columnWidth,
+  ) {
+    final lines = _titleLines(context, drama.title, columnWidth);
+    final aspect = CoverAspectCache.of(drama.id) ?? waterfallCoverAspect;
+    return columnWidth / aspect + 4 + lines * 20 + 20 + _gap;
+  }
+
+  static int capacityFor(
+    BuildContext context,
+    double width,
+    int columns,
+    double height,
+    List<Drama> sample,
+  ) {
+    final count = resolveColumns(width, columns);
+    final columnWidth = (width - _gap * (count - 1)) / count;
+    final extents = [
+      for (final drama in sample) _estimatedExtent(context, drama, columnWidth),
+    ];
+    final fallback = extents.isEmpty
+        ? columnWidth / waterfallCoverAspect + 44 + _gap
+        : extents.reduce((a, b) => a + b) / extents.length;
+    final heights = List.filled(count, 0.0);
+    var capacity = 0;
+    while (true) {
+      final column = _shortestColumn(heights);
+      if (heights[column] >= height && capacity > 0) return capacity;
+      heights[column] += capacity < extents.length
+          ? extents[capacity]
+          : math.max(fallback, 1);
+      capacity++;
+    }
+  }
+
+  static int _shortestColumn(List<double> heights) {
+    var target = 0;
+    for (var column = 1; column < heights.length; column++) {
+      if (heights[column] < heights[target]) target = column;
+    }
+    return target;
+  }
+
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SliverToBoxAdapter(child: SizedBox());
@@ -1083,22 +1210,16 @@ class DramaSliverWaterfall extends StatelessWidget {
   }
 
   Widget _buildColumns(BuildContext context) {
-    final count = _resolveColumns();
+    final count = resolveColumns(width, columns);
     final colWidth = (width - _gap * (count - 1)) / count;
 
     // 贪心分配：每条放进当前最矮的列，尽量让各列底部齐平
     final buckets = List.generate(count, (_) => <int>[]);
     final heights = List.filled(count, 0.0);
     for (var i = 0; i < items.length; i++) {
-      final lines = _titleLines(context, items[i].title, colWidth);
-      final aspect = CoverAspectCache.of(items[i].id) ?? waterfallCoverAspect;
-      final estimate = colWidth / aspect + 4 + lines * 20 + 20 + _gap;
-      var target = 0;
-      for (var c = 1; c < count; c++) {
-        if (heights[c] < heights[target]) target = c;
-      }
+      final target = _shortestColumn(heights);
       buckets[target].add(i);
-      heights[target] += estimate;
+      heights[target] += _estimatedExtent(context, items[i], colWidth);
     }
 
     return SliverCrossAxisGroup(
@@ -1188,6 +1309,7 @@ class _WaterfallCard extends StatelessWidget {
                   rank: rank,
                   showScore: showScore,
                   exploreBlur: exploreBlur,
+                  thumbnail: exploreBlur,
                 ),
               ),
             ),
@@ -1203,7 +1325,7 @@ class _WaterfallCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(2, 3, 2, 0),
               child: Text(
-                subtitle ?? drama.category,
+                subtitle ?? drama.subtitleLabel,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: DramaTile.subtitleStyle(context),

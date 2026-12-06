@@ -1,6 +1,9 @@
 import json
 import os
+import re
 import shutil
+import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,31 +54,56 @@ class AppBuild:
 app = AppBuild()
 
 
+def _default_module_packages():
+    directory = ROOT.parent.parent / '影视模块' / '我的源' / '短剧'
+    for module_id in (
+        'aitingduanju', 'guangsuzy', 'hemaduanju', 'hongguo',
+        'huahuaduanju', 'qimaoduanju', 'xiguaduanju', 'xingyaduanju',
+    ):
+        matches = sorted(directory.glob(f'{module_id}-*.zip'))
+        if len(matches) != 1:
+            raise SystemExit(f'{directory} 必须有且只有一个 {module_id} 模块 ZIP')
+        yield matches[0], module_id
+
+
+def _stage_module(source, staging, expected_id=None):
+    try:
+        if source.is_file():
+            with zipfile.ZipFile(source) as archive:
+                files = {name: archive.read(name) for name in MODULE_FILES}
+        else:
+            files = {name: (source / name).read_bytes() for name in MODULE_FILES}
+        manifest = json.loads(files['manifest.json'])
+        module_id = manifest['id']
+        if not isinstance(module_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}', module_id):
+            raise ValueError('清单标识无效')
+        if expected_id is not None and module_id != expected_id:
+            raise ValueError(f'清单标识应为 {expected_id}')
+        target = staging / module_id
+        target.mkdir()
+        for name, data in files.items():
+            (target / name).write_bytes(data)
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as error:
+        raise SystemExit(f'内置模块 {source} 校验失败：{error}') from error
+    return manifest
+
+
 def prepare_bundled_modules(extra=()):
-    BUNDLED_DIRECTORY.mkdir(parents=True, exist_ok=True)
-    for child in BUNDLED_DIRECTORY.iterdir():
-        if child.name != '.gitkeep':
+    configured = [x.strip() for x in os.environ.get('BUNDLED_MODULES', '').split(',') if x.strip()]
+    items = [*configured, *[x.strip() for x in extra if x.strip()]]
+    packages = [(ROOT / item, None) for item in items] if items else _default_module_packages()
+    with tempfile.TemporaryDirectory(prefix='shijie-bundled-') as directory:
+        staging = Path(directory)
+        manifests = [_stage_module(source, staging, expected_id) for source, expected_id in packages]
+        BUNDLED_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        for child in BUNDLED_DIRECTORY.iterdir():
+            if child.name == '.gitkeep':
+                continue
             if child.is_dir():
                 shutil.rmtree(child)
             else:
                 child.unlink()
-    configured = [x.strip() for x in os.environ.get('BUNDLED_MODULES', '').split(',') if x.strip()]
-    items = [*configured, *[x.strip() for x in extra if x.strip()]]
-    if not items and (ROOT / 'modules').is_dir():
-        items = sorted(
-            str(entry) for entry in (ROOT / 'modules').iterdir()
-            if entry.is_dir() and all((entry / name).is_file() for name in MODULE_FILES)
-        )
-    for item in items:
-        source = Path(item)
-        if not source.is_absolute():
-            source = ROOT / source
-        missing = [name for name in MODULE_FILES if not (source / name).is_file()]
-        if missing:
-            raise SystemExit(f'内置模块 {source} 缺少 {"、".join(missing)}')
-        manifest = json.loads((source / 'manifest.json').read_text(encoding='utf-8'))
-        target = BUNDLED_DIRECTORY / manifest['id']
-        target.mkdir()
-        for name in MODULE_FILES:
-            shutil.copy2(source / name, target / name)
-        print(f'内置模块：{manifest["id"]} {manifest.get("version", "")}', flush=True)
+        for manifest in manifests:
+            module_id = manifest['id']
+            shutil.copytree(staging / module_id, BUNDLED_DIRECTORY / module_id)
+            print(f'内置模块：{module_id} {manifest.get("version", "")}', flush=True)

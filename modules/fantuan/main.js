@@ -14,29 +14,42 @@ const maxPages = 400;
 const desktopUA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-// 分类：最新更新 / 剧场版 / 榜单 / 季度归档 / 新番时间表
-const categories = [
-  { id: "recent", name: "最新更新", path: "/ft/recent/file/recent/page/", mode: "pagePath" },
-  { id: "movie", name: "剧场版", path: "/ft/top-movie.html", mode: "single" },
-  { id: "rank-day", name: "日榜", path: "/ft/leaderboard.html?l=day", mode: "single" },
-  { id: "rank-week", name: "周榜", path: "/ft/leaderboard.html?l=week", mode: "single" },
-  { id: "rank-month", name: "月榜", path: "/ft/leaderboard.html?l=month", mode: "single" },
-  { id: "season-2025w", name: "2025冬", path: "/ft/anime-season.html?p=2025-winter", mode: "single" },
-  { id: "season-2025sp", name: "2025春", path: "/ft/anime-season.html?p=2025-spring", mode: "single" },
-  { id: "season-2025su", name: "2025夏", path: "/ft/anime-season.html?p=2025-summer", mode: "single" },
-  { id: "season-2025f", name: "2025秋", path: "/ft/anime-season.html?p=2025-fall", mode: "single" },
-  { id: "season-2024w", name: "2024冬", path: "/ft/anime-season.html?p=2024-winter", mode: "single" },
-  { id: "season-2024sp", name: "2024春", path: "/ft/anime-season.html?p=2024-spring", mode: "single" },
-  { id: "season-2024su", name: "2024夏", path: "/ft/anime-season.html?p=2024-summer", mode: "single" },
-  { id: "season-2024f", name: "2024秋", path: "/ft/anime-season.html?p=2024-fall", mode: "single" },
-  { id: "week-1", name: "星期一", path: "/?weekday=1", mode: "single" },
-  { id: "week-2", name: "星期二", path: "/?weekday=2", mode: "single" },
-  { id: "week-3", name: "星期三", path: "/?weekday=3", mode: "single" },
-  { id: "week-4", name: "星期四", path: "/?weekday=4", mode: "single" },
-  { id: "week-5", name: "星期五", path: "/?weekday=5", mode: "single" },
-  { id: "week-6", name: "星期六", path: "/?weekday=6", mode: "single" },
-  { id: "week-7", name: "星期日", path: "/?weekday=7", mode: "single" },
+// 分类：站点只有 5 个可浏览入口（更新流 / 剧场版 / 三个榜单）+ 20 个季度归档页。
+// 站内没有「日漫/国漫/美漫/特摄」这类题材分区：首页、详情页、归档页均无题材链接，
+// 详情页信息区只有「年份 / 语言」，所以不臆造题材分类。
+// 站点也没有新番时间表：/?weekday=N 与首页内容完全一致（不筛选），故不保留该组。
+const categoryGroups = {
+  update: "更新与榜单",
+  season: "季度归档",
+};
+
+const seasonYears = [2025, 2024, 2023, 2022, 2021];
+const seasonMonths = [
+  { key: "w", name: "冬", path: "winter" },
+  { key: "sp", name: "春", path: "spring" },
+  { key: "su", name: "夏", path: "summer" },
+  { key: "f", name: "秋", path: "fall" },
 ];
+
+const categories = [
+  { id: "recent", name: "最新更新", group: categoryGroups.update, path: "/ft/recent/file/recent/page/", mode: "pagePath" },
+  { id: "movie", name: "剧场版", group: categoryGroups.update, path: "/ft/top-movie.html", mode: "single" },
+  { id: "rank-day", name: "日榜", group: categoryGroups.update, path: "/ft/leaderboard.html?l=day", mode: "single" },
+  { id: "rank-week", name: "周榜", group: categoryGroups.update, path: "/ft/leaderboard.html?l=week", mode: "single" },
+  { id: "rank-month", name: "月榜", group: categoryGroups.update, path: "/ft/leaderboard.html?l=month", mode: "single" },
+];
+
+for (const year of seasonYears) {
+  for (const month of seasonMonths) {
+    categories.push({
+      id: "season-" + year + month.key,
+      name: year + month.name,
+      group: categoryGroups.season,
+      path: "/ft/anime-season.html?p=" + year + "-" + month.path,
+      mode: "single",
+    });
+  }
+}
 
 // ---------- 工具 ----------
 function clean(text) {
@@ -112,6 +125,17 @@ function decodeEntities(text) {
     .replace(/&gt;/g, ">");
 }
 
+// 简介清洗：解实体、去 &nbsp; / 零宽字符 / 站点口播，最后截到 600 字
+function cleanIntro(text) {
+  let value = decodeEntities(text)
+    .replace(/&nbsp;/gi, " ")
+    .replace(/[\u200b-\u200f\u2028\u2029\ufeff]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (value.length > 600) value = value.slice(0, 600).trim();
+  return value;
+}
+
 function absolute(address) {
   const value = clean(address);
   if (value === "") return "";
@@ -162,6 +186,8 @@ function candidateBases() {
     if ((Number(failedUntil[base]) || 0) > now) return;
     order.push(base);
   };
+  const granted = clean(host.preferredSite());
+  if (usableBase(granted)) push(granted);
   if (typeof state.base === "string") push(state.base);
   for (const base of state.bases || []) push(base);
   for (const base of siteSeeds) push(base);
@@ -173,6 +199,8 @@ function candidateBases() {
 }
 
 function currentSite() {
+  const granted = clean(host.preferredSite());
+  if (usableBase(granted)) return granted;
   const state = readState(stateName);
   const cached = typeof state.base === "string" ? state.base : "";
   const cachedAt = Number(state.baseAt) || 0;
@@ -373,9 +401,13 @@ function detailOf(sourceId) {
   const image = first(tree, (node) => node.tag === "img" && hasClass(node, "anime-cover"));
   const cover = image ? absolute(attr(image, "data-src") || attr(image, "src")) : "";
 
-  // 简介
+  // 简介：优先详情页 intro 块；空时退回 meta description（98 §7 的兜底层）
   const introNode = first(tree, (node) => hasClass(node, "detail-anime-intro"));
-  const intro = introNode ? clean(nodeText(introNode)) : "";
+  let intro = introNode ? cleanIntro(nodeText(introNode)) : "";
+  if (intro === "") {
+    const meta = /<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i.exec(html);
+    if (meta) intro = cleanIntro(meta[1]);
+  }
 
   // 信息（年份/地区/类型等）
   const tags = [];
@@ -496,7 +528,7 @@ module.exports = {
   },
 
   categories() {
-    return categories.map((entry) => ({ id: entry.id, name: entry.name }));
+    return categories.map((entry) => ({ id: entry.id, name: entry.name, group: entry.group }));
   },
 
   catalogPage(page, category) {
@@ -508,21 +540,22 @@ module.exports = {
     for (const candidate of categories) if (candidate.id === selected) entry = candidate;
     if (entry === null) throw new Error(siteName + "没有分类 " + selected);
 
-    // 最新更新是路径式分页；其余分类单页（榜单/归档/周表实际都不分页）
+    // 最新更新是路径式分页；榜单/剧场版/季度归档页站点一次性吐全量（36~61 条），
+    // 不认 page 参数，这里按 pageSize 本地切页，翻页才有内容。
     let path = entry.path;
-    let paged = false;
-    if (entry.mode === "pagePath") {
-      path = entry.path + current + ".html";
-      paged = true;
-    } else if (current > 1) {
-      return { items: [], hasMore: false };
-    }
+    const paged = entry.mode === "pagePath";
+    if (paged) path = entry.path + current + ".html";
 
     const html = fetchPage(path);
     const items = parseCards(html);
     if (items.length === 0) return { items: [], hasMore: false };
 
-    return { items: items, hasMore: paged && items.length >= pageSize };
+    if (!paged) {
+      const start = (current - 1) * pageSize;
+      const slice = items.slice(start, start + pageSize);
+      return { items: slice, hasMore: start + pageSize < items.length };
+    }
+    return { items: items, hasMore: items.length >= pageSize };
   },
 
   search(page, query) {
@@ -588,6 +621,32 @@ module.exports = {
 
   customAction(action, state, form) {
     return runExchange(action, state, form);
+  },
+
+  // ---------- 换源授权（宿主驱动）----------
+  // 纯解析：从手填发布页 HTML 里提取候选绝对地址；宿主负责抓取和测速。
+  siteCandidates(publish, html) {
+    const out = [];
+    const tree = host.parseHtml(String(html || ""));
+    for (const node of collect(tree, (item) => item.tag === "a" && attr(item, "href") !== "")) {
+      const href = attr(node, "href");
+      if (!/^https:\/\//i.test(href)) continue;
+      const base = href.replace(/\/+$/, "");
+      if (usableBase(base) && out.indexOf(base) < 0) out.push(base);
+    }
+    return out.slice(0, 8);
+  },
+
+  // 纯校验：候选首页必须带站点特征，避免把任意站点当成目标源。
+  siteVerify(url, html) {
+    const body = String(html || "");
+    if (body.length < 5000) return false;
+    return body.indexOf("anime-card") >= 0 || body.indexOf("anime-cover") >= 0;
+  },
+
+  // 默认发布页：宿主换源面板预填用。
+  sitePublishPage() {
+    return publishPage;
   },
 };
 

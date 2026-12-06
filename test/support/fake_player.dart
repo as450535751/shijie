@@ -57,6 +57,7 @@ class FakeSeamlessPlatform extends PlatformPlayer
     'fps': 30.0,
     'width': 1080,
     'height': 1920,
+    'renderedFrames': 60,
     'droppedFrames': 0,
   };
 }
@@ -69,11 +70,13 @@ class FakePlayer implements Player {
   final seeks = <Duration>[];
   var stops = 0;
   var disposed = false;
+  Object? openError;
   final _playing = StreamController<bool>.broadcast(sync: true);
   final _completed = StreamController<bool>.broadcast(sync: true);
   final _position = StreamController<Duration>.broadcast(sync: true);
   final _duration = StreamController<Duration>.broadcast(sync: true);
   final _videoParams = StreamController<VideoParams>.broadcast(sync: true);
+  final _tracks = StreamController<Tracks>.broadcast(sync: true);
   final _error = StreamController<String>.broadcast(sync: true);
   final _buffering = StreamController<bool>.broadcast(sync: true);
 
@@ -101,7 +104,7 @@ class FakePlayer implements Player {
     const Stream.empty(),
     const Stream.empty(),
     const Stream.empty(),
-    const Stream.empty(),
+    _tracks.stream,
     const Stream.empty(),
     const Stream.empty(),
     const Stream.empty(),
@@ -137,8 +140,27 @@ class FakePlayer implements Player {
   void resize(int width, int height) =>
       _videoParams.add(VideoParams(w: width, h: height));
 
+  void setTracks({bool hasVideo = false, bool hasAudio = false}) {
+    final tracks = Tracks(
+      video: [
+        VideoTrack.auto(),
+        VideoTrack.no(),
+        if (hasVideo) const VideoTrack('0', null, null),
+      ],
+      audio: [
+        AudioTrack.auto(),
+        AudioTrack.no(),
+        if (hasAudio) const AudioTrack('0', null, null),
+      ],
+      subtitle: [SubtitleTrack.auto(), SubtitleTrack.no()],
+    );
+    state = state.copyWith(tracks: tracks);
+    _tracks.add(tracks);
+  }
+
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
+    if (openError != null) throw openError!;
     opened.add(playable as Media);
     state = state.copyWith(
       playing: play,

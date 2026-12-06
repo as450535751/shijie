@@ -15,12 +15,15 @@ class CategoryTabs<T> extends StatefulWidget {
     required this.onSelected,
     this.onShowAll,
     this.pager,
+    this.forceShowAll = false,
   });
   final List<ChoiceOption<T>> options;
   final T selected;
   final PageController? pager;
   final ValueChanged<T> onSelected;
   final void Function(BuildContext anchor)? onShowAll;
+
+  final bool forceShowAll;
 
   @override
   State<CategoryTabs<T>> createState() => _CategoryTabsState<T>();
@@ -88,19 +91,18 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
   Widget build(BuildContext context) {
     final form = AppScope.formFactorOf(context);
     final colors = Theme.of(context).colorScheme;
-    final (height, fontSize, padding, fade) = switch (form) {
-      FormFactor.phone => (48.0, 15.0, 12.0, 32.0),
-      FormFactor.pad || FormFactor.window => (48.0, 14.0, 14.0, 40.0),
-      FormFactor.television => (44.0, 16.0, 16.0, 48.0),
+    final (fontSize, padding, fade) = switch (form) {
+      FormFactor.phone => (15.0, 12.0, 32.0),
+      FormFactor.pad || FormFactor.window => (14.0, 14.0, 40.0),
+      FormFactor.television => (16.0, 16.0, 48.0),
     };
-    _keys.removeWhere(
-      (value, _) => !widget.options.any((option) => option.value == value),
-    );
+    final values = {for (final option in widget.options) option.value};
+    _keys.removeWhere((value, _) => !values.contains(value));
     final television = form == FormFactor.television;
     WidgetsBinding.instance.addPostFrameCallback((_) => _measure(padding));
     final indicator = _indicator;
     final showAll = switch (widget.onShowAll) {
-      final onShowAll? when _overflows => Padding(
+      final onShowAll? when _overflows || widget.forceShowAll => Padding(
         padding: EdgeInsets.only(right: television ? 10 : 0),
         child: Builder(
           builder: (anchor) => BarButton(
@@ -113,7 +115,7 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
       _ => null,
     };
     return Container(
-      height: height,
+      height: categoryButtonHeight(form),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: colors.outlineVariant)),
       ),

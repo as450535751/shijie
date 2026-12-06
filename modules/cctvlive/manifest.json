@@ -1,12 +1,14 @@
 {
   "id": "cctvlive",
   "name": "央视直播",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "runtime": "js",
   "api": 1,
   "adult": false,
-  "description": "央视网 CCTV 全频道直播，含综合、财经、综艺、体育、电影、纪录、新闻等 19 个频道，支持多档清晰度切换。",
-  "capabilities": ["live"],
+  "description": "央视直播：19 个央视频道，多档清晰度。注意：央视已启用 ChinaDRM 视频加密，加密频道会提示无法解码。",
+  "capabilities": [
+    "live"
+  ],
   "group": "live",
   "groupName": "直播",
   "entryName": "央视直播",
@@ -23,7 +25,9 @@
     "*.myalicdn.com",
     "*.bdydns.com",
     "*.kcdnvip.com",
-    "*.myhwcdn.cn"
+    "*.myhwcdn.cn",
+    "74.91.26.218",
+    "php.jdshipin.com"
   ],
   "hostSuffixes": [
     "cctv.com",

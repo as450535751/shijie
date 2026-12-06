@@ -55,9 +55,8 @@ class EqualizerSheet extends StatelessWidget {
                       label: Text(candidate.label),
                       selected: candidate == preset,
                       showCheckmark: false,
-                      onSelected: (_) => _change(
-                        () => session.setEqualizerPreset(candidate),
-                      ),
+                      onSelected: (_) =>
+                          _change(() => session.setEqualizerPreset(candidate)),
                     ),
                   ),
               ],
@@ -80,10 +79,8 @@ class EqualizerSheet extends StatelessWidget {
                                 value: gains[index],
                                 min: equalizerGainMin,
                                 max: equalizerGainMax,
-                                onChanged: (value) => session.setEqualizerGain(
-                                  index,
-                                  value,
-                                ),
+                                onChanged: (value) =>
+                                    session.setEqualizerGain(index, value),
                               ),
                             ),
                           ),

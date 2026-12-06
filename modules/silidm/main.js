@@ -15,25 +15,33 @@ const mobileUA =
 
 // 分类：/show/<类型>---<分类>-----<页>---.html
 // 类型代号：dy 电影、juji 剧集、dongman 动漫、zongyi 综艺
+// 题材取自 /show/<kind>-----------.html 的「按类型」筛选块（实测：dy 7、juji 7、dongman 3、zongyi 1）
+// 动漫 3 + 综艺 1 不足五项，并与「全部」条目合成一组；「全部」翻页形如 /show/dy--------2---.html
 const categories = [
-  { id: "dy-story", name: "剧情", kind: "dy", genre: "剧情" },
-  { id: "dy-comedy", name: "喜剧", kind: "dy", genre: "喜剧" },
-  { id: "dy-action", name: "动作", kind: "dy", genre: "动作" },
-  { id: "dy-love", name: "爱情", kind: "dy", genre: "爱情" },
-  { id: "dy-scifi", name: "科幻", kind: "dy", genre: "科幻" },
-  { id: "dy-horror", name: "恐怖", kind: "dy", genre: "恐怖" },
-  { id: "dy-war", name: "战争", kind: "dy", genre: "战争" },
-  { id: "tv-cn", name: "国产剧", kind: "juji", genre: "国产剧" },
-  { id: "tv-us", name: "美剧", kind: "juji", genre: "美剧" },
-  { id: "tv-kr", name: "韩国剧", kind: "juji", genre: "韩国剧" },
-  { id: "tv-hk", name: "港剧", kind: "juji", genre: "港剧" },
-  { id: "tv-tw", name: "台湾剧", kind: "juji", genre: "台湾剧" },
-  { id: "tv-jp", name: "日本剧", kind: "juji", genre: "日本剧" },
-  { id: "tv-th", name: "泰国剧", kind: "juji", genre: "泰国剧" },
-  { id: "an-cn", name: "国产动漫", kind: "dongman", genre: "国产动漫" },
-  { id: "an-jp", name: "日韩动漫", kind: "dongman", genre: "日韩动漫" },
-  { id: "an-us", name: "欧美动漫", kind: "dongman", genre: "欧美动漫" },
-  { id: "zy-cn", name: "大陆综艺", kind: "zongyi", genre: "大陆综艺" },
+  { id: "dy-all", name: "全部电影", kind: "dy", genre: "", group: "电影" },
+  { id: "dy-story", name: "剧情", kind: "dy", genre: "剧情", group: "电影" },
+  { id: "dy-comedy", name: "喜剧", kind: "dy", genre: "喜剧", group: "电影" },
+  { id: "dy-action", name: "动作", kind: "dy", genre: "动作", group: "电影" },
+  { id: "dy-love", name: "爱情", kind: "dy", genre: "爱情", group: "电影" },
+  { id: "dy-scifi", name: "科幻", kind: "dy", genre: "科幻", group: "电影" },
+  { id: "dy-horror", name: "恐怖", kind: "dy", genre: "恐怖", group: "电影" },
+  { id: "dy-war", name: "战争", kind: "dy", genre: "战争", group: "电影" },
+
+  { id: "tv-all", name: "全部剧集", kind: "juji", genre: "", group: "剧集" },
+  { id: "tv-cn", name: "国产剧", kind: "juji", genre: "国产剧", group: "剧集" },
+  { id: "tv-us", name: "美剧", kind: "juji", genre: "美剧", group: "剧集" },
+  { id: "tv-kr", name: "韩国剧", kind: "juji", genre: "韩国剧", group: "剧集" },
+  { id: "tv-hk", name: "港剧", kind: "juji", genre: "港剧", group: "剧集" },
+  { id: "tv-tw", name: "台湾剧", kind: "juji", genre: "台湾剧", group: "剧集" },
+  { id: "tv-jp", name: "日本剧", kind: "juji", genre: "日本剧", group: "剧集" },
+  { id: "tv-th", name: "泰国剧", kind: "juji", genre: "泰国剧", group: "剧集" },
+
+  { id: "an-all", name: "全部动漫", kind: "dongman", genre: "", group: "动漫综艺" },
+  { id: "an-cn", name: "国产动漫", kind: "dongman", genre: "国产动漫", group: "动漫综艺" },
+  { id: "an-jp", name: "日韩动漫", kind: "dongman", genre: "日韩动漫", group: "动漫综艺" },
+  { id: "an-us", name: "欧美动漫", kind: "dongman", genre: "欧美动漫", group: "动漫综艺" },
+  { id: "zy-all", name: "全部综艺", kind: "zongyi", genre: "", group: "动漫综艺" },
+  { id: "zy-cn", name: "大陆综艺", kind: "zongyi", genre: "大陆综艺", group: "动漫综艺" },
 ];
 
 // ---------- 工具 ----------
@@ -69,6 +77,12 @@ function first(node, predicate) {
 
 function hasClass(node, name) {
   return String(attr(node, "class")).split(/\s+/).indexOf(name) >= 0;
+}
+
+function truncateText(text, max) {
+  const value = clean(text);
+  if (max <= 0 || value.length <= max) return value;
+  return value.slice(0, max).replace(/[\s，、]+$/, "") + "…";
 }
 
 function message(error) {
@@ -290,7 +304,7 @@ function parseCards(html, isSearch) {
         const text = clean(nodeText(span));
         if (text !== "" && parts.indexOf(text) < 0) parts.push(text);
       }
-      badge = parts.join(" · ");
+      badge = parts.join(" / ");
     }
 
     // 简介
@@ -309,7 +323,7 @@ function parseCards(html, isSearch) {
       title: title,
       name: title,
       cover: absolute(cover),
-      intro: intro !== "" ? intro.slice(0, 120) : undefined,
+      intro: intro !== "" ? truncateText(intro, 200) : undefined,
       badge: badge !== "" ? badge : (remark ? clean(nodeText(remark)) : undefined),
       totalEpisode: total ? Number(total) : undefined,
     });
@@ -338,7 +352,7 @@ function detailOf(sourceId) {
 
   // 简介
   const introNode = first(tree, (node) => hasClass(node, "vod_content"));
-  const intro = introNode ? clean(nodeText(introNode)) : "";
+  const intro = truncateText(introNode ? nodeText(introNode) : "", 600);
 
   // 分类标签：video-info-aux 里的链接
   const tags = [];
@@ -354,6 +368,26 @@ function detailOf(sourceId) {
   // 线路区块 id 形如 source-bfzym3u8；网盘线路（kua）里是 data-url，不是 /play/，自然被排除
   const playLinks = collect(tree, (node) => node.tag === "a" &&
     /\/play\/\d+-\d+-\d+\.html/.test(attr(node, "href")));
+
+  // 线路名：tab 的 data-source → 显示名（BF线路 / LZ线路 / FF线路 / 夸克网盘）
+  const lineNames = {};
+  for (const tab of collect(tree, (node) => attr(node, "data-source") !== "")) {
+    const key = clean(attr(tab, "data-source"));
+    const label = clean(nodeText(tab));
+    if (key !== "" && label !== "" && lineNames[key] === undefined) lineNames[key] = label;
+  }
+  // 线路号 → 线路名：按线路区块里的播放链接反查（区块 id="source-<key>"）
+  const lineNameOfNo = {};
+  for (const pane of collect(tree, (node) => clean(attr(node, "id")).indexOf("source-") === 0)) {
+    const key = clean(attr(pane, "id")).slice(7);
+    const label = lineNames[key] || "";
+    if (label === "") continue;
+    for (const link of collect(pane, (node) => node.tag === "a" &&
+      /\/play\/\d+-\d+-\d+\.html/.test(attr(node, "href")))) {
+      const mm = /\/play\/\d+-(\d+)-\d+\.html/.exec(attr(link, "href"));
+      if (mm) lineNameOfNo[Number(mm[1])] = label;
+    }
+  }
 
   // 先统计有几种线路号，决定是否需要在 title 里加线路分组前缀
   const lineSet = {};
@@ -378,10 +412,11 @@ function detailOf(sourceId) {
     // 否则选集面板会出现多个同名项，用户无法分辨
     const rawName = clean(nodeText(link));
     const name = rawName !== "" ? rawName : ("第" + episode + "集");
+    const lineName = lineNameOfNo[lineNo] || ("线路" + lineNo);
     chapters.push({
       id: host.chapterId(sourceId, key),
       source: host.source,
-      title: multiLine ? ("线路" + lineNo + " \u00b7 " + name) : name,
+      title: multiLine ? (lineName + " \u00b7 " + name) : name,
       currentEpisode: episode,
       pageUrl: absolute(attr(link, "href")),
       referer: currentSite() + "/",
@@ -497,7 +532,7 @@ module.exports = {
   },
 
   categories() {
-    return categories.map((entry) => ({ id: entry.id, name: entry.name }));
+    return categories.map((entry) => ({ id: entry.id, name: entry.name, group: entry.group }));
   },
 
   catalogPage(page, category) {
@@ -509,7 +544,7 @@ module.exports = {
     for (const candidate of categories) if (candidate.id === selected) entry = candidate;
     if (entry === null) throw new Error(siteName + "没有分类 " + selected);
 
-    // /show/<类型>---<分类>-----<页>---.html
+    // /show/<类型>---<分类>-----<页>---.html（无分类时是 /show/<类型>--------<页>---.html）
     const path = "/show/" + entry.kind + "---" + encodeURIComponent(entry.genre) +
       "-----" + current + "---.html";
     const html = fetchPage(path);
@@ -560,9 +595,12 @@ module.exports = {
     const address = playUrl(html);
     if (address === "") throw new Error(siteName + "该集暂无可播放地址");
 
+    // 站点给的是普通 m3u8（无 #EXT-X-STREAM-INF，实测），没有码率分层：单条，quality 0
+    // 多线路已经按「BF线路 · 第N集」分进章节 title，这里只回单地址
     return {
       url: address,
       referer: currentSite() + "/",
+      quality: 0,
       credentials: {
         referer: currentSite() + "/",
         origin: currentSite(),

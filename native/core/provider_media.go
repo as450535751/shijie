@@ -103,36 +103,11 @@ func (d *Downloader) finishProviderMedia(ctx context.Context, media ProviderMedi
 	if !IsProviderHTTPMediaURL(media.URL) {
 		return ProviderMedia{}, fmt.Errorf("%s 未返回有效播放地址，请刷新章节或确认站点访问权限", source)
 	}
-	parsed, _ := url.Parse(media.URL)
-	if strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8") {
-		playlist, finalURL, err := d.fetchMediaPlaylist(ctx, media.URL, media.Referer)
-		if err != nil {
-			return ProviderMedia{}, fmt.Errorf("获取播放列表失败: %w", err)
-		}
-		if !strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(playlist, "\ufeff")), "#EXTM3U") {
-			return ProviderMedia{}, fmt.Errorf("站点未返回有效 M3U8，可能需要登录或链接已失效")
-		}
-		if duration := M3u8Duration(playlist); duration > 0 {
-			media.Duration = duration
-		}
-		media.Playlist = playlist
-		media.URL = finalURL
-	}
-	return media, nil
+	return d.prepareWebProviderMedia(ctx, media, source)
 }
 
 func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer string, payload []byte) (string, error) {
-
-	if payload == nil {
-		if html, finalURL, handled, err := webViewBridgeFetch(ctx, rawURL); handled {
-			if err == nil {
-				if responses, ok := ctx.Value(playbackResponseURLsKey{}).(*playbackResponseURLs); ok && responses != nil {
-					responses.values.Store(rawURL, finalURL)
-				}
-			}
-			return html, err
-		}
-	}
+	trace, _ := ctx.Value(moduleFetchTraceKey{}).(moduleFetchTrace)
 	retries := d.cfg.Retries
 	if retries <= 0 {
 		retries = 3
@@ -141,6 +116,21 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 		referer = rawURL
 	}
 	candidates := d.providerURLCandidates(ctx, rawURL)
+	if payload != nil {
+		candidates, retries = []string{rawURL}, 1
+	}
+	if session := moduleSessionFromContext(ctx); session != nil {
+		allowed := make([]string, 0, len(candidates)+1)
+		for _, candidate := range candidates {
+			if session.allows(candidate) == nil {
+				allowed = append(allowed, candidate)
+			}
+		}
+		if len(allowed) == 0 {
+			allowed = append(allowed, rawURL)
+		}
+		candidates = allowed
+	}
 	var lastErr error
 	tried := 0
 	for _, candidate := range candidates {
@@ -177,13 +167,9 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 				req.Header.Set("Accept", "application/json")
 			}
 
-			bridgeCookie, bridgeUA := webViewBridgeHeaders(candidate)
 			req.Header.Set("User-Agent", UserAgent)
 			if agent, ok := ctx.Value(providerTextUserAgentKey{}).(string); ok && agent != "" {
 				req.Header.Set("User-Agent", agent)
-
-			} else if bridgeUA != "" {
-				req.Header.Set("User-Agent", bridgeUA)
 			}
 			if ProviderSourceForURL(rawURL) != "" {
 				req.Header.Set("Referer", providerRefererForURL(candidate, referer))
@@ -191,41 +177,55 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 				req.Header.Set("Referer", referer)
 			}
 			req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
-			if cookie, ok := ctx.Value(providerTextCookieKey{}).(string); ok && cookie != "" {
+			if cookie, ok := ctx.Value(providerTextCookieKey{}).(string); ok && cookie != "" && nativeSameOriginURLs(rawURL, candidate) {
 				req.Header.Set("Cookie", cookie)
-
-			} else if bridgeCookie != "" {
-				req.Header.Set("Cookie", bridgeCookie)
 			}
 			if noCache, _ := ctx.Value(providerTextNoCacheKey{}).(bool); noCache {
 				req.Header.Set("Cache-Control", "no-cache")
 			}
+			started := time.Now()
 			resp, err := d.doCatalogRequestWithTimeout(req, timeout)
 			if err != nil {
+				if trace != nil {
+					trace(method, candidate, started, HTTPResponse{}, err)
+				}
 				lastErr = err
 				var backoff *RequestBackoff
 				if errors.As(err, &backoff) {
+					if backoff.code == sourceRateLimitCode || backoff.code == sourceChallengeCode || backoff.code == sourceServerCode {
+						return "", err
+					}
 					break
 				}
 				continue
 			}
 			body, readErr := io.ReadAll(io.LimitReader(resp.Body, ProviderMaxBodyBytes+1))
 			closeErr := resp.Body.Close()
-			if readErr != nil {
-				lastErr = readErr
-				continue
+			oversized := len(body) > ProviderMaxBodyBytes
+			blocked := catalogResponseBlockReason(resp, body) != ""
+			var failure error
+			switch {
+			case readErr != nil || closeErr != nil:
+				failure = sourceNetworkError{code: "source_body_read", message: "读取 HTTP 响应体失败", cause: errors.Join(readErr, closeErr)}
+			case oversized:
+				failure = fmt.Errorf("response exceeds %d bytes", ProviderMaxBodyBytes)
+			case resp.StatusCode < 200 || resp.StatusCode >= 300 || blocked:
+				failure = d.catalogResponseError(req, resp, body)
 			}
-			if closeErr != nil {
-				lastErr = closeErr
-				continue
+			if trace != nil {
+				trace(method, candidate, started, HTTPResponse{
+					Status: resp.StatusCode, Header: resp.Header, Protocol: resp.Proto,
+					Blocked: blocked, Oversized: oversized,
+				}, failure)
 			}
-			if len(body) > ProviderMaxBodyBytes {
-				lastErr = fmt.Errorf("response exceeds %d bytes", ProviderMaxBodyBytes)
-				continue
-			}
-			if resp.StatusCode < 200 || resp.StatusCode >= 300 || catalogResponseBlockReason(resp, body) != "" {
-				lastErr = d.catalogResponseError(req, resp, body)
-				if catalogResponseBlockReason(resp, body) != "" || resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 408 {
+			if failure != nil {
+				lastErr = failure
+				var backoff *RequestBackoff
+				if sourceErrorCode(failure) == sourceChallengeCode || sourceErrorCode(failure) == sourceRateLimitCode || errors.As(failure, &backoff) && backoff.code == sourceServerCode {
+					return "", failure
+				}
+				if readErr == nil && closeErr == nil && !oversized &&
+					(blocked || resp.StatusCode >= 300 && resp.StatusCode < 500 && resp.StatusCode != 408) {
 					break
 				}
 				continue
@@ -243,9 +243,6 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 			return string(body), nil
 		}
 
-	}
-	if lastErr != nil && (errors.Is(lastErr, io.EOF) || strings.HasSuffix(lastErr.Error(), ": EOF")) {
-		lastErr = fmt.Errorf("连接被源站断开（EOF）：若开启了 VPN / 代理，请在 FlClash/Clash 规则中设为直连或关闭 VPN 后重试（%w）", lastErr)
 	}
 	if len(candidates) > 1 && lastErr != nil {
 		name := "站源"

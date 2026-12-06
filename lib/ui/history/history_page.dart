@@ -597,7 +597,9 @@ class _HistoryPageState extends State<HistoryPage> {
             ],
           SliverPadding(
             padding: EdgeInsets.only(
-              bottom: AppScope.of(context).television ? 27 : 32,
+              bottom: AppScope.of(context).television
+                  ? 27
+                  : 32 + ShellBars.bottomInsetOf(context),
             ),
           ),
         ],
@@ -614,17 +616,18 @@ class _HistoryPageState extends State<HistoryPage> {
   }) {
     final drama = entry.drama;
     final total = drama.episodes;
+    final status = watchPosterProgress(entry, total);
     final long = tr('看到第 {0} 集 / 共 {1} 集', [entry.episode, total]);
     return ProgressPoster(
       drama: drama,
       width: width,
       focusNode: focusNode,
-      progress: total > 0 ? entry.episode / total : 0,
-      caption: total > 0 && entry.episode >= total && entry.finished
-          ? tr('已看完')
-          : total > 0 && _fits(context, long, width)
-          ? long
-          : tr('看到第 {0} 集', [entry.episode]),
+      progress: status.progress,
+      caption:
+          status.caption ??
+          (total > 0 && _fits(context, long, width)
+              ? long
+              : tr('看到第 {0} 集', [entry.episode])),
       tag: SourceSite.byId(drama.source).name,
       selected: selection?.contains(drama.id),
       onTap: selection == null

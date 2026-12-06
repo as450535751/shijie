@@ -16,6 +16,7 @@ add_executable(${BINARY_NAME} WIN32
   "media_controls.cpp"
   "mini_edge_snap.cpp"
   "utils.cpp"
+  "webview_bridge.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
@@ -45,6 +46,12 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "comctl32.lib" "windowsapp.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
+option(SHIJIE_ENABLE_WEBVIEW2 "Enable Windows WebView2 for source pages" ON)
+set(SHIJIE_WEBVIEW2_SDK "" CACHE PATH "Path to an extracted Microsoft.Web.WebView2 NuGet SDK")
+if(SHIJIE_ENABLE_WEBVIEW2)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/webview2_sdk.cmake")
+endif()
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

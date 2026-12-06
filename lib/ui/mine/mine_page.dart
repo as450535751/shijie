@@ -7,13 +7,17 @@ import '../../merge_queue.dart';
 import '../../download_overview.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../watch_history.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../downloads/downloads_page.dart';
 import '../history/history_page.dart';
 import '../modules/modules_page.dart';
 import '../netdisk/netdisk_page.dart';
+import '../netdisk/tvbox_page.dart';
 import '../shell/app_shell.dart';
+import '../search/search_page.dart';
+import '../settings/exploration_settings_page.dart';
 import '../settings/settings_page.dart';
 import '../widgets/drama_tile.dart';
 import '../widgets/focus_ring.dart';
@@ -52,6 +56,15 @@ class MinePage extends StatelessWidget {
     ),
   );
 
+  void _openLocalSearch(BuildContext context) => openPage<void>(
+    context,
+    (_) => SearchPage(
+      store: store,
+      source: SourceSite.byId(store.source),
+      startLocal: true,
+    ),
+  );
+
   void _openHistory(BuildContext context) =>
       openPage<void>(context, (_) => HistoryPage(store: store));
 
@@ -71,18 +84,39 @@ class MinePage extends StatelessWidget {
   void _openSettings(BuildContext context) =>
       openPage<void>(context, (_) => SettingsPage(store: store));
 
+  void _openExplorationSettings(BuildContext context) =>
+      openPage<void>(context, (_) => ExplorationSettingsPage(store: store));
+
   void _openNetdisk(BuildContext context) =>
       openPage<void>(context, (_) => NetdiskPage(store: store));
+
+  void _openTvbox(BuildContext context) =>
+      openPage<void>(context, (_) => TvboxPage(store: store));
 
   Widget _entries(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     spacing: 12,
     children: [
       _Entry(
+        icon: Icons.search,
+        title: '搜索',
+        onTap: () => _openLocalSearch(context),
+      ),
+      if (store.profile.admin)
+        _Entry(
+          icon: Icons.extension_outlined,
+          title: tr('模块'),
+          onTap: () => _openModules(context),
+        ),
+      _Entry(
         icon: Icons.cloud_done_outlined,
-        title: '网盘与订阅',
-        subtitle: '夸克 / UC 网盘 · 饭太硬 / TVBox',
+        title: tr('网盘'),
         onTap: () => _openNetdisk(context),
+      ),
+      _Entry(
+        icon: Icons.rss_feed_rounded,
+        title: '订阅',
+        onTap: () => _openTvbox(context),
       ),
       if (store.canDownload)
         _Entry(
@@ -90,12 +124,11 @@ class MinePage extends StatelessWidget {
           title: tr('下载'),
           onTap: () => _openDownloads(context),
         ),
-      if (store.profile.admin)
-        _Entry(
-          icon: Icons.extension_outlined,
-          title: tr('模块'),
-          onTap: () => _openModules(context),
-        ),
+      _Entry(
+        icon: Icons.explore_outlined,
+        title: '探索',
+        onTap: () => _openExplorationSettings(context),
+      ),
       _Entry(
         icon: Icons.settings_outlined,
         title: tr('设置'),
@@ -111,15 +144,13 @@ class MinePage extends StatelessWidget {
     FocusNode? focusNode,
   }) {
     final drama = entry.drama;
-    final total = drama.episodes;
+    final status = watchPosterProgress(entry, drama.episodes);
     return ProgressPoster(
       drama: drama,
       width: width,
       focusNode: focusNode,
-      progress: total > 0 ? entry.episode / total : 0,
-      caption: total > 0 && entry.episode >= total && entry.finished
-          ? tr('已看完')
-          : tr('看到第 {0} 集', [entry.episode]),
+      progress: status.progress,
+      caption: status.caption ?? tr('看到第 {0} 集', [entry.episode]),
       tag: SourceSite.byId(drama.source).name,
       onTap: () => openPage<void>(
         context,
@@ -128,14 +159,13 @@ class MinePage extends StatelessWidget {
     );
   }
 
-  /// 底栏已经能进历史时，我的页不再重复展示「最近观看」。
-  bool get _showRecent => !store.historyTab;
+  bool get _showRecent => store.mineHistory;
 
   Widget _phone(BuildContext context) {
     const width = 100.0;
     final history = store.history.take(20).toList();
     return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: EdgeInsets.only(bottom: 24 + ShellBars.bottomInsetOf(context)),
       children: [
         const PageHeader(title: '我的'),
         if (_showRecent) ...[
@@ -243,7 +273,9 @@ class MinePage extends StatelessWidget {
       27,
     );
     final history = store.history;
-    final recent = history.take(columns - 1).toList();
+    final recent = _showRecent
+        ? history.take(columns - 1).toList()
+        : const <WatchEntry>[];
     return LayoutBuilder(
       builder: (context, constraints) {
         final tile =
@@ -314,6 +346,14 @@ class MinePage extends StatelessWidget {
                           store.profile.admin ? tr('管理员') : tr('普通用户'),
                         ]),
                         onTap: () => openUsers(context, store),
+                      ),
+                    ),
+                    Expanded(
+                      child: _TelevisionEntry(
+                        icon: Icons.search,
+                        title: '本地搜索',
+                        subtitle: '追剧、历史和已下载',
+                        onTap: () => _openLocalSearch(context),
                       ),
                     ),
                     if (store.profile.admin)
@@ -396,15 +436,9 @@ class MinePage extends StatelessWidget {
 }
 
 class _Entry extends StatelessWidget {
-  const _Entry({
-    required this.icon,
-    required this.title,
-    required this.onTap,
-    this.subtitle,
-  });
+  const _Entry({required this.icon, required this.title, required this.onTap});
   final IconData icon;
   final String title;
-  final String? subtitle;
   final VoidCallback onTap;
 
   @override
@@ -438,19 +472,6 @@ class _Entry extends StatelessWidget {
                             fontWeight: FontWeight.w500,
                           ),
                         ),
-                        if (subtitle != null)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2),
-                            child: Text(
-                              subtitle!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   ),

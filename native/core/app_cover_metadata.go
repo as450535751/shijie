@@ -20,7 +20,11 @@ func (d *Downloader) nativeCoverAddress(ctx context.Context, drama LibraryDrama)
 			return resolver.CoverAddress(ctx, drama, id)
 		}
 		fresh, _, err := p.Detail(ctx, id)
-		return NativeNormalize(fresh).Cover, err
+		address := NativeNormalize(fresh).Cover
+		if !isNativePosterCandidate(address) {
+			return "", err
+		}
+		return address, err
 	}
 	return "", errors.New("该站源暂无封面补齐接口")
 }

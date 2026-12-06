@@ -36,6 +36,7 @@ Future<String> installIndexedModules(
   LocalStore store,
   List<ModuleIndexEntry> entries, {
   bool enable = true,
+  String Function(ModuleIndexEntry)? mirrorFor,
 }) async {
   final failures = <String>[];
   final notices = <String>[];
@@ -47,19 +48,21 @@ Future<String> installIndexedModules(
         (await repository.prepareModule(
           indexed: entry.id,
           bundled: entry.bundled,
+          mirror: mirrorFor?.call(entry),
         )).first,
         enable: enable,
       );
       if (warning != null) notices.add(warning);
     } catch (failure) {
-      failures.add('${entry.name}：$failure');
+      failures.add(tr('{0}：{1}', [entry.name, failure]));
     }
   }
   return [
-    '已安装 ${entries.length - failures.length} 个站源',
-    if (failures.isNotEmpty) '${failures.length} 个失败：${failures.join('；')}',
+    tr('已安装 {0} 个站源', [entries.length - failures.length]),
+    if (failures.isNotEmpty)
+      tr('{0} 个失败：{1}', [failures.length, failures.join(tr('；'))]),
     ...notices,
-  ].join('，');
+  ].join(tr('，'));
 }
 
 Future<void> offerRestoredModules(
@@ -128,10 +131,12 @@ class BatchInstallDialog extends StatelessWidget {
     required this.entries,
     required this.title,
     required this.message,
+    this.confirmLabel = '全部安装',
   });
   final List<ModuleIndexEntry> entries;
   final String title;
   final String message;
+  final String confirmLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -178,7 +183,7 @@ class BatchInstallDialog extends StatelessWidget {
           radius: 20,
           child: FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(tr('全部安装')),
+            child: Text(tr(confirmLabel)),
           ),
         ),
       ],

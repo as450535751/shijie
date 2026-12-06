@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -34,6 +35,7 @@ type nativeModuleInfo struct {
 	Description  string   `json:"description"`
 	Hosts        []string `json:"hosts"`
 	Capabilities []string `json:"capabilities"`
+	BaseURL      string   `json:"baseUrl,omitempty"`
 	Adult        bool     `json:"adult"`
 	Installed    bool     `json:"installed"`
 	Previous     string   `json:"previous,omitempty"`
@@ -43,7 +45,7 @@ type nativeModuleInfo struct {
 
 func moduleInfo(manifest ModuleManifest) nativeModuleInfo {
 	return nativeModuleInfo{ID: manifest.ID, Name: manifest.Name, Version: manifest.Version, Description: manifest.Description,
-		Hosts: manifest.Hosts, Capabilities: manifest.Capabilities, Adult: *manifest.Adult}
+		Hosts: manifest.Hosts, BaseURL: manifest.BaseURL, Capabilities: manifest.Capabilities, Adult: *manifest.Adult}
 }
 
 func (engine *nativeEngine) modules() ([]nativeModuleInfo, error) {
@@ -92,13 +94,20 @@ func (engine *nativeEngine) prepareModule(ctx context.Context, file, address, in
 		return nil, err
 	}
 	folder := filepath.Join(engine.cacheDirectory, modulePackageFolder)
-	if err := os.RemoveAll(folder); err != nil {
-		return nil, err
-	}
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		return nil, err
 	}
+	pruneModulePackages(folder, time.Now().Add(-24*time.Hour))
 	infos := make([]nativeModuleInfo, 0, len(packages))
+	staged := make([]string, 0, len(packages))
+	prepared := false
+	defer func() {
+		if !prepared {
+			for _, file := range staged {
+				_ = os.Remove(file)
+			}
+		}
+	}()
 	for _, pack := range packages {
 		module, err := parseModule(pack.manifest, pack.code)
 		if err != nil {
@@ -111,10 +120,14 @@ func (engine *nativeEngine) prepareModule(ctx context.Context, file, address, in
 			return nil, err
 		}
 		token := make([]byte, 16)
-		_, _ = rand.Read(token)
+		if _, err := rand.Read(token); err != nil {
+			return nil, err
+		}
 		info := moduleInfo(module.manifest)
 		info.Token = hex.EncodeToString(token)
-		if err := writeModuleZip(filepath.Join(folder, info.Token+".zip"), pack.manifest, pack.code); err != nil {
+		target := filepath.Join(folder, info.Token+".zip")
+		staged = append(staged, target)
+		if err := writeModuleZip(target, pack.manifest, pack.code); err != nil {
 			return nil, err
 		}
 		if installed, err := readModule(filepath.Join(engine.downloader.moduleRoot(), module.manifest.ID)); err == nil {
@@ -122,7 +135,24 @@ func (engine *nativeEngine) prepareModule(ctx context.Context, file, address, in
 		}
 		infos = append(infos, info)
 	}
+	prepared = true
 	return map[string]any{"modules": infos}, nil
+}
+
+func pruneModulePackages(folder string, before time.Time) {
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		token, ok := strings.CutSuffix(entry.Name(), ".zip")
+		if !ok || !modulePackageToken.MatchString(token) || !entry.Type().IsRegular() {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && info.ModTime().Before(before) {
+			_ = os.Remove(filepath.Join(folder, entry.Name()))
+		}
+	}
 }
 
 func writeModuleZip(target string, manifest, code []byte) error {
@@ -156,6 +186,8 @@ func (engine *nativeEngine) installModule(token string) (map[string]any, error) 
 	if !modulePackageToken.MatchString(token) {
 		return nil, errors.New("安装包已失效，请重新选择")
 	}
+	loadedModules.Lock()
+	defer loadedModules.Unlock()
 	staged := filepath.Join(engine.cacheDirectory, modulePackageFolder, token+".zip")
 	raw, err := os.ReadFile(staged)
 	if err != nil {
@@ -173,8 +205,6 @@ func (engine *nativeEngine) installModule(token string) (map[string]any, error) 
 		return nil, err
 	}
 	d := engine.downloader
-	loadedModules.Lock()
-	defer loadedModules.Unlock()
 	if err := moduleConflict(module.manifest); err != nil {
 		return nil, err
 	}
@@ -200,6 +230,9 @@ func (engine *nativeEngine) uninstallModule(name string) (map[string]any, error)
 	d := engine.downloader
 	loadedModules.Lock()
 	defer loadedModules.Unlock()
+	if err := os.RemoveAll(d.previousModule(name)); err != nil {
+		return nil, err
+	}
 	if err := os.RemoveAll(filepath.Join(d.moduleRoot(), name)); err != nil {
 		return nil, err
 	}
@@ -207,6 +240,9 @@ func (engine *nativeEngine) uninstallModule(name string) (map[string]any, error)
 		return nil, err
 	}
 	d.reloadModuleLocked(name)
+	if err := engine.forgetModuleCachesLocked(name); err != nil {
+		return nil, err
+	}
 	return map[string]any{"sources": engine.sourceList()}, nil
 }
 
@@ -214,7 +250,10 @@ func (engine *nativeEngine) moduleRead(name string) (map[string]any, error) {
 	if !moduleIDPattern.MatchString(name) {
 		return nil, errors.New("模块标识无效")
 	}
+	loadedModules.Lock()
+	defer loadedModules.Unlock()
 	root := filepath.Join(engine.downloader.moduleRoot(), name)
+	_, previousErr := os.Stat(engine.downloader.previousModule(name))
 	manifest, err := os.ReadFile(filepath.Join(root, moduleManifest))
 	if err != nil {
 		return nil, errors.New("模块文件不存在，可能已被卸载")
@@ -224,9 +263,10 @@ func (engine *nativeEngine) moduleRead(name string) (map[string]any, error) {
 		return nil, errors.New("模块脚本不存在，可能已被卸载")
 	}
 	return map[string]any{
-		"source":   name,
-		"manifest": string(manifest),
-		"code":     string(code),
+		"source":      name,
+		"manifest":    string(manifest),
+		"code":        string(code),
+		"hasPrevious": previousErr == nil,
 	}, nil
 }
 
@@ -248,26 +288,92 @@ func (engine *nativeEngine) moduleWrite(name, code, manifest string) (map[string
 	if module.manifest.ID != name {
 		return nil, errors.New("清单里的标识与该模块不一致，请保持不变")
 	}
-	d := engine.downloader
+	return engine.activateEditedModule(module, rawManifest, []byte(code))
+}
+
+func (engine *nativeEngine) moduleRestore(id string) (map[string]any, error) {
+	if !moduleIDPattern.MatchString(id) {
+		return nil, errors.New("模块标识无效")
+	}
 	loadedModules.Lock()
 	defer loadedModules.Unlock()
-	if err := d.writeModuleLocked(name, rawManifest, []byte(code)); err != nil {
+	path := engine.downloader.previousModule(id)
+	manifest, err := os.ReadFile(filepath.Join(path, moduleManifest))
+	if err != nil {
+		return nil, errors.New("没有可恢复的模块版本")
+	}
+	code, err := os.ReadFile(filepath.Join(path, moduleEntry))
+	if err != nil {
 		return nil, err
 	}
-	d.reloadModuleLocked(name)
-	if !registeredProviderSource(name) {
-		return nil, errors.New("模块已写入但未能加载，检查脚本语法后重试；详见诊断日志")
+	module, err := parseModule(manifest, code)
+	if err != nil {
+		return nil, err
 	}
-	return map[string]any{"source": name, "sources": engine.sourceList()}, nil
+	if module.manifest.ID != id {
+		return nil, errors.New("备份模块标识不一致")
+	}
+	return engine.activateEditedModuleLocked(module, manifest, code)
+}
+
+func (engine *nativeEngine) activateEditedModule(module *jsModule, manifest, code []byte) (map[string]any, error) {
+	loadedModules.Lock()
+	defer loadedModules.Unlock()
+	return engine.activateEditedModuleLocked(module, manifest, code)
+}
+
+// Module initialization may use persistent host state. Validate it against
+// an isolated write buffer, keeping the installed module's state untouched.
+type moduleValidationHost struct {
+	Host
+	state map[string][]byte
+}
+
+func (host *moduleValidationHost) SaveState(name string, value []byte) error {
+	host.state[name] = value
+	return nil
+}
+
+func (host *moduleValidationHost) LoadState(name string) ([]byte, error) {
+	if value, ok := host.state[name]; ok {
+		return value, nil
+	}
+	return host.Host.LoadState(name)
+}
+
+func (host *moduleValidationHost) RememberSite(source, site string) {}
+
+func (engine *nativeEngine) activateEditedModuleLocked(module *jsModule, manifest, code []byte) (map[string]any, error) {
+	d := engine.downloader
+	id := module.manifest.ID
+	if err := moduleConflict(module.manifest); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), moduleQuickTimeout)
+	defer cancel()
+	provider := module.provider(&moduleValidationHost{Host: d, state: map[string][]byte{}}).(*jsProvider)
+	if _, err := provider.newInstance(ctx); err != nil {
+		return nil, fmt.Errorf("模块初始化失败：%w", PublicError(err))
+	}
+	module.active.Store(nil)
+	if err := d.writeModuleLocked(id, manifest, code); err != nil {
+		return nil, err
+	}
+	d.replaceModuleLocked(module)
+	return map[string]any{"source": id, "sources": engine.sourceList()}, nil
+}
+
+func (d *Downloader) previousModule(id string) string {
+	return filepath.Join(d.moduleRoot(), "."+id+".previous")
 }
 
 func (d *Downloader) writeModuleLocked(id string, manifest, code []byte) error {
 	root := d.moduleRoot()
-	temporary := filepath.Join(root, "."+id+".installing")
-	if err := os.RemoveAll(temporary); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(temporary, 0o700); err != nil {
+	temporary, err := os.MkdirTemp(root, "."+id+".installing-")
+	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(temporary)
@@ -277,11 +383,24 @@ func (d *Downloader) writeModuleLocked(id string, manifest, code []byte) error {
 	if err := os.WriteFile(filepath.Join(temporary, moduleEntry), code, 0o600); err != nil {
 		return err
 	}
-	target := filepath.Join(root, id)
-	if err := os.RemoveAll(target); err != nil {
+	target, previous := filepath.Join(root, id), d.previousModule(id)
+	_, findErr := os.Stat(target)
+	if errors.Is(findErr, os.ErrNotExist) {
+		return os.Rename(temporary, target)
+	}
+	if findErr != nil {
+		return findErr
+	}
+	if err := os.RemoveAll(previous); err != nil {
 		return err
 	}
-	return os.Rename(temporary, target)
+	if err := os.Rename(target, previous); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary, target); err != nil {
+		return errors.Join(err, os.Rename(previous, target))
+	}
+	return nil
 }
 
 func (engine *nativeEngine) downloadModulePackage(ctx context.Context, address string) ([]byte, error) {
@@ -332,6 +451,21 @@ func readModulePackage(file string) ([]byte, error) {
 		return nil, errors.New("无法读取所选文件")
 	}
 	defer handle.Close()
+	info, err := handle.Stat()
+	if err != nil {
+		return nil, errors.New("无法读取所选文件")
+	}
+	if info.IsDir() {
+		manifest, err := readModuleDirectoryFile(file, moduleManifest, moduleManifestBytes)
+		if err != nil {
+			return nil, err
+		}
+		code, err := readModuleDirectoryFile(file, moduleEntry, moduleEntryBytes)
+		if err != nil {
+			return nil, err
+		}
+		return zipModuleFiles(manifest, code)
+	}
 	raw, err := io.ReadAll(io.LimitReader(handle, modulePackageBytes+1))
 	if err != nil {
 		return nil, errors.New("无法读取所选文件")
@@ -340,6 +474,20 @@ func readModulePackage(file string) ([]byte, error) {
 		return nil, fmt.Errorf("安装包超过 %d MB", modulePackageBytes>>20)
 	}
 	return raw, nil
+}
+
+func readModuleDirectoryFile(folder, name string, limit int) ([]byte, error) {
+	file := filepath.Join(folder, name)
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("无法读取 %s", name)
+	}
+	handle, err := os.Open(file)
+	if err != nil {
+		return nil, fmt.Errorf("无法读取 %s", name)
+	}
+	defer handle.Close()
+	return readLimitedBody(handle, limit)
 }
 
 func unpackModule(raw []byte) (*jsModule, error) {

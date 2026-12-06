@@ -18,6 +18,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -61,7 +62,7 @@ type jsHTMLNode struct {
 func (p *jsProvider) hostUtilities(instance *jsInstance) map[string]any {
 	vm := instance.vm
 	bytesOf, bytesValue := instance.bytesOf, instance.bytesValue
-	return map[string]any{
+	members := map[string]any{
 		"retries":  func() int { return p.host.Retries() },
 		"maxPages": func() int { return p.host.MaxPages() },
 		"reserve": func(request jsReserveRequest) uint64 {
@@ -287,6 +288,16 @@ func (p *jsProvider) hostUtilities(instance *jsInstance) map[string]any {
 			return bytesValue(key), nil
 		},
 	}
+	if p.module.capabilities[reflect.TypeFor[moduleRenderAccess]()] {
+		members[moduleRenderCapability] = func(request jsRenderRequest) (jsRenderResult, error) {
+			result, err := p.renderPage(instance.ctx, request)
+			if err != nil {
+				instance.failResponse(err, jsFetchResponse{})
+			}
+			return result, nil
+		}
+	}
+	return members
 }
 
 func moduleCBC(key, iv, data []byte) (cipher.Block, []byte, []byte, error) {

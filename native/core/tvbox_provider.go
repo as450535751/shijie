@@ -393,6 +393,11 @@ func (p *tvboxProvider) CatalogPage(ctx context.Context, page int, category stri
 
 // CatalogPageFiltered 带上二级筛选（extend）请求列表，TVBox 的筛选值就是这么传的。
 func (p *tvboxProvider) CatalogPageFiltered(ctx context.Context, page int, category string, extend map[string]string) ([]Drama, bool, error) {
+	items, more, _, err := p.catalogPageWithPagination(ctx, page, category, extend)
+	return items, more, err
+}
+
+func (p *tvboxProvider) catalogPageWithPagination(ctx context.Context, page int, category string, extend map[string]string) ([]Drama, bool, *CatalogPagination, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -401,7 +406,7 @@ func (p *tvboxProvider) CatalogPageFiltered(ctx context.Context, page int, categ
 	if p.site.Kind == tvbox.KindJar {
 		if cat == "" || cat == "all" {
 			if err := p.callSpider(ctx, "home", nil, &resp); err != nil {
-				return nil, false, err
+				return nil, false, nil, err
 			}
 			// 很多 jar 站的首页只给 class/filters，没有推荐列表；这时按第一个分类
 			// 拉一页，否则「全部」永远是空白。
@@ -414,15 +419,15 @@ func (p *tvboxProvider) CatalogPageFiltered(ctx context.Context, page int, categ
 				}
 			}
 			dramas := p.toDramas(resp.List)
-			return dramas, false, nil
+			return dramas, false, nil, nil
 		}
 		if err := p.callSpiderExt(ctx, "category", map[string]string{"tid": cat, "pg": strconv.Itoa(page)}, extend, &resp); err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
 		dramas := p.toDramas(resp.List)
 		pageCount := anyToInt(resp.PageCount)
 		hasMore := pageCount > page || (pageCount == 0 && len(dramas) >= 15)
-		return dramas, hasMore, nil
+		return dramas, hasMore, tvboxCatalogPagination(resp, page), nil
 	}
 	q := url.Values{
 		"ac": {"detail"},
@@ -433,10 +438,10 @@ func (p *tvboxProvider) CatalogPageFiltered(ctx context.Context, page int, categ
 	}
 	u, err := p.buildAPIURL(q)
 	if err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	if err := p.getJSON(ctx, u, &resp); err != nil {
-		return nil, false, err
+		return nil, false, nil, err
 	}
 	if len(resp.List) == 0 && page == 1 && (cat == "" || cat == "all") {
 		if homeURL, homeErr := p.buildAPIURL(url.Values{}); homeErr == nil {
@@ -449,7 +454,29 @@ func (p *tvboxProvider) CatalogPageFiltered(ctx context.Context, page int, categ
 	dramas := p.toDramas(resp.List)
 	pageCount := anyToInt(resp.PageCount)
 	hasMore := pageCount > page || (pageCount == 0 && len(dramas) >= 20)
-	return dramas, hasMore, nil
+	var pagination *CatalogPagination
+	if cat != "" && cat != "all" {
+		pagination = tvboxCatalogPagination(resp, page)
+	}
+	return dramas, hasMore, pagination, nil
+}
+
+func (p *tvboxProvider) supportsNumberedFilters(extend map[string]string) bool {
+	return len(extend) == 0 || p.site.Kind == tvbox.KindJar
+}
+
+func tvboxCatalogPagination(resp tvboxResponse, requestedPage int) *CatalogPagination {
+	total, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(resp.PageCount)))
+	if err != nil || total < requestedPage {
+		return nil
+	}
+	if resp.Page != nil {
+		actual, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(resp.Page)))
+		if err != nil || actual != requestedPage {
+			return nil
+		}
+	}
+	return &CatalogPagination{Page: requestedPage, TotalPages: total}
 }
 
 func (p *tvboxProvider) Search(ctx context.Context, page int, query string) ([]Drama, bool, error) {

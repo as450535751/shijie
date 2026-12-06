@@ -1,25 +1,15 @@
+import 'category_tree.dart';
 import 'core_bridge.dart';
 import 'models.dart';
 import 'ranking_models.dart';
-
-String categoryName(String name) {
-  final compact = name.trim().replaceAll(RegExp(r'\s+'), '');
-  return switch (compact) {
-    'AI成人短剧' || 'AI短剧' => 'AI 短剧',
-    'AI成人漫剧' || 'AI漫剧' => 'AI 漫剧',
-    'AI换脸' => 'AI 换脸',
-    'AI魔改' => 'AI 魔改',
-    'AI剧' => 'AI 剧',
-    '' => '未分类',
-    _ => name.trim(),
-  };
-}
 
 class SourceCatalog {
   SourceCatalog(this.repository, this.source);
   final AppRepository repository;
   final SourceSite source;
-  List<CatalogCategory> _remote = const [];
+  CategoryTree categoryTree = CategoryTree(const []);
+  List<CatalogCategory> _localCategories = const [];
+  bool _localCategoriesDirty = true;
   List<RankingBoard> _boards = const [];
   final _library = <String, Drama>{};
 
@@ -32,32 +22,41 @@ class SourceCatalog {
 
   List<RankingBoard> get boards => _boards;
 
-  List<CatalogCategory> get categories {
-    final names = <String>{};
-    final remote = [
-      for (final category in _remote)
-        if (category.id.isNotEmpty && names.add(categoryName(category.name)))
-          CatalogCategory(
-            category.id,
-            categoryName(category.name),
-            group: category.group,
-          ),
-    ];
-    final topics = remote.any(
-      (category) => category.id.startsWith(topicPrefix),
-    );
-    final local = topics
-        ? const <String>[]
-        : ({
-            for (final drama in _library.values) categoryName(drama.category),
-          }.where(names.add).toList()..sort());
-    return [
-      CatalogCategory.all,
-      ...remote,
-      for (final name in local)
-        CatalogCategory('local:$name', name, local: true),
-    ];
+  List<CatalogCategory> get categories => [
+    CatalogCategory.all,
+    ...categoryTree.categories,
+    ...localCategories,
+  ];
+
+  List<CatalogCategory> get localCategories {
+    if (categoryTree.categories.isNotEmpty) return const [];
+    if (_localCategoriesDirty) {
+      final names = <String>[];
+      for (final drama in _library.values) {
+        final name = categoryName(drama.category);
+        if (name == '未分类' || _looksLikeMetadata(name)) continue;
+        if (names.contains(name)) continue;
+        names.add(name);
+        if (names.length >= 48) break;
+      }
+      names.sort();
+      _localCategories = [
+        for (final name in names)
+          if (categoryTree.byId('local:$name') == null)
+            CatalogCategory('local:$name', name, local: true),
+      ];
+      _localCategoriesDirty = false;
+    }
+    return _localCategories;
   }
+
+  static final _metadataCategory = RegExp(
+    r'UP主|up主|作者|时长|分钟|视频|用户',
+    caseSensitive: false,
+  );
+
+  static bool _looksLikeMetadata(String name) =>
+      _metadataCategory.hasMatch(name) || name.contains('：');
 
   Future<void> loadCategories({bool force = false}) async {
     try {
@@ -69,7 +68,9 @@ class SourceCatalog {
           if (board.source == source.id) board,
       ];
     } catch (_) {}
-    _remote = await repository.categories(source.id, force: force);
+    final remote = await repository.categories(source.id, force: force);
+    categoryTree = CategoryTree(remote);
+    _localCategoriesDirty = true;
   }
 
   Future<RankingPage> ranking(
@@ -78,10 +79,14 @@ class SourceCatalog {
     bool force = false,
   }) => repository.rankings(board, page: page, force: force);
 
-  void remember(Iterable<Drama> items) {
+  void remember(Iterable<Drama> items, {bool preserveCover = false}) {
     for (final drama in items) {
       if (drama.source != source.id) continue;
-      _library[drama.id] = _library[drama.id]?.merge(drama) ?? drama;
+      final previous = _library[drama.id];
+      final merged =
+          previous?.merge(drama, preserveCover: preserveCover) ?? drama;
+      _library[drama.id] = merged;
+      if (previous?.category != merged.category) _localCategoriesDirty = true;
     }
   }
 
@@ -106,6 +111,24 @@ class SourceCatalog {
       force: force,
     );
     return _within(category, result);
+  }
+
+  Future<CatalogPage> numberedPage(
+    CatalogCategory category, {
+    required int page,
+    Map<String, String> extend = const {},
+    bool force = false,
+    String? readScope,
+  }) async {
+    if (category.local) throw AppFailure('此分类不支持跳页');
+    return repository.catalogNumberedPage(
+      source.id,
+      category: category.id,
+      page: page,
+      extend: extend,
+      force: force,
+      readScope: readScope,
+    );
   }
 
   /// 该分类的二级筛选项（只有 TVBox 订阅源会给）。

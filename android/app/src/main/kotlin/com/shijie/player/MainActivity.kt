@@ -54,6 +54,7 @@ import kotlin.math.roundToInt
 private const val SURFACE_RESIZE_REDRAW_WAIT_MS = 100L
 private const val ORIENTATION_SETTLE_MS = 800L
 private const val CREATE_DOCUMENT_REQUEST = 7301
+private const val PICK_MODULE_DIRECTORY_REQUEST = 7302
 private const val STORAGE_PERMISSION_REQUEST = 7302
 private const val PICTURE_IN_PICTURE_ACTION = "com.shijie.player.PICTURE_IN_PICTURE_ACTION"
 
@@ -73,6 +74,7 @@ class MainActivity : FlutterActivity() {
     private var pictureInPicture: PlayerPictureInPicture? = null
     private var pictureInPictureReceiver: BroadcastReceiver? = null
     private var documentResult: MethodChannel.Result? = null
+    private var moduleDirectoryResult: MethodChannel.Result? = null
     private var permissionResult: MethodChannel.Result? = null
     private var textInput: TextInputBridge? = null
     private var mediaControls: MediaControls? = null
@@ -83,6 +85,7 @@ class MainActivity : FlutterActivity() {
     private var headroomReadAt = 0L
     private var thermalHeadroom: Double? = null
     private var deviceChannel: MethodChannel? = null
+    private var networkMonitor: AndroidNetworkMonitor? = null
     private var televisionMode = false
     private var orientationListener: OrientationEventListener? = null
     private var orientationMode = "auto"
@@ -186,6 +189,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun restartApplication() {
+        AndroidExitDiagnostics.phase("应用请求重启")
         startActivity(Intent.makeRestartActivityTask(ComponentName(this, MainActivity::class.java)))
         Runtime.getRuntime().exit(0)
     }
@@ -307,6 +311,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        runCatching { AndroidExitDiagnostics.install(applicationContext) }
         televisionMode = if (savedInstanceState?.containsKey("duanju.televisionMode") == true) {
             savedInstanceState.getBoolean("duanju.televisionMode")
         } else isTelevisionDevice()
@@ -338,6 +343,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        AndroidExitDiagnostics.phase(if (isFinishing) "活动已结束" else "活动销毁")
+        networkMonitor?.dispose()
+        networkMonitor = null
         exoPlayer?.dispose()
         exoPlayer = null
         pictureInPictureReceiver?.let { unregisterReceiver(it) }
@@ -379,7 +387,18 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        AndroidExitDiagnostics.phase("前台运行")
         if (televisionMode) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    override fun onPause() {
+        AndroidExitDiagnostics.phase("Activity 暂停")
+        super.onPause()
+    }
+
+    override fun onStop() {
+        AndroidExitDiagnostics.phase(if (isFinishing) "活动正在结束" else "后台")
+        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -396,10 +415,39 @@ class MainActivity : FlutterActivity() {
         spiderBridge = SpiderBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         exoPlayer?.dispose()
         exoPlayer = ExoPlayerBridge(this, flutterEngine.dartExecutor.binaryMessenger, flutterEngine.renderer)
+        networkMonitor?.dispose()
+        networkMonitor = AndroidNetworkMonitor(this, flutterEngine.dartExecutor.binaryMessenger)
         deviceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duanju/device")
             .also { channel ->
                 channel.setMethodCallHandler { call, result ->
                     when (call.method) {
+                        "pickModuleDirectory" -> {
+                            if (moduleDirectoryResult != null) {
+                                result.error("module_directory", "正在选择模块文件夹", null)
+                            } else {
+                                moduleDirectoryResult = result
+                                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                try {
+                                    startActivityForResult(intent, PICK_MODULE_DIRECTORY_REQUEST)
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    moduleDirectoryResult = null
+                                    result.error("explorer_not_found", "当前设备没有系统文件管理器", null)
+                                }
+                            }
+                        }
+                        "previousProcessDiagnostics" -> {
+                            val context = applicationContext
+                            Thread({
+                                result.success(runCatching { AndroidExitDiagnostics.collect(context) }.getOrNull())
+                            }, "AndroidExitDiagnostics").start()
+                        }
+                        "acknowledgeProcessDiagnostics" -> {
+                            val lastExit = call.argument<Number>("lastExit")?.toLong() ?: 0L
+                            val lastCrash = call.argument<Number>("lastCrash")?.toLong() ?: 0L
+                            runCatching { AndroidExitDiagnostics.acknowledge(lastExit, lastCrash) }
+                            result.success(null)
+                        }
                         "deviceInfo" -> {
                             val version = packageManager.getPackageInfo(packageName, 0).versionName
                             result.success(mapOf("television" to isTelevisionDevice(), "version" to version))
@@ -423,6 +471,13 @@ class MainActivity : FlutterActivity() {
                             setPlayerOrientation(call.argument<String>("mode") ?: "auto")
                             result.success(null)
                         }
+                        "usingWifi" -> result.success(runCatching {
+                            val network = getSystemService(android.net.ConnectivityManager::class.java)
+                            network?.let {
+                                it.getNetworkCapabilities(it.activeNetwork)
+                                    ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                            } == true
+                        }.getOrDefault(false))
                         "battery" -> result.success(runCatching { battery() }.getOrNull())
                         "playbackPower" -> result.success(runCatching { playbackPower() }.getOrNull())
                         "compatibleRendering" -> result.success(compatibleRendering())
@@ -625,6 +680,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun exportVideo(source: File, folder: String, name: String) {
+        val mime = if (name.endsWith(".mkv", ignoreCase = true)) "video/x-matroska" else "video/mp4"
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             @Suppress("DEPRECATION")
             val movies = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
@@ -632,7 +688,7 @@ class MainActivity : FlutterActivity() {
             if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法创建 Movies/$folder")
             val target = File(directory, name)
             source.copyTo(target, overwrite = true)
-            MediaScannerConnection.scanFile(this, arrayOf(target.path), arrayOf("video/mp4"), null)
+            MediaScannerConnection.scanFile(this, arrayOf(target.path), arrayOf(mime), null)
             return
         }
         val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -648,7 +704,7 @@ class MainActivity : FlutterActivity() {
         }
         val uri = existing ?: contentResolver.insert(collection, ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, mime)
             put(MediaStore.Video.Media.RELATIVE_PATH, relativePath)
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }) ?: throw IOException("无法在 Movies 中创建文件")
@@ -772,6 +828,22 @@ class MainActivity : FlutterActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == PICK_MODULE_DIRECTORY_REQUEST) {
+            val result = moduleDirectoryResult ?: return
+            moduleDirectoryResult = null
+            val tree = if (resultCode == RESULT_OK) data?.data else null
+            if (tree == null) {
+                result.success(null)
+            } else {
+                val context = applicationContext
+                Thread({
+                    runCatching { ModuleDirectoryImport.copy(context, tree) }
+                        .onSuccess { result.success(it) }
+                        .onFailure { result.error("module_directory", "无法读取所选模块文件夹", null) }
+                }, "ModuleDirectoryImport").start()
+            }
+            return
+        }
         if (requestCode != CREATE_DOCUMENT_REQUEST) {
             return super.onActivityResult(requestCode, resultCode, data)
         }
@@ -787,6 +859,8 @@ class MainActivity : FlutterActivity() {
         textInput = null
         mediaControls?.dispose()
         mediaControls = null
+        networkMonitor?.dispose()
+        networkMonitor = null
         deviceChannel?.setMethodCallHandler(null)
         deviceChannel = null
         super.cleanUpFlutterEngine(flutterEngine)

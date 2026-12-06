@@ -11,12 +11,12 @@ class CoverBackdrop extends StatelessWidget {
   const CoverBackdrop({
     super.key,
     required this.drama,
-    required this.overlay,
+    this.overlay,
     this.sigma = 32,
     this.opacity = 0.85,
   });
   final Drama drama;
-  final Gradient overlay;
+  final Gradient? overlay;
   final double sigma;
   final double opacity;
 
@@ -54,9 +54,10 @@ class CoverBackdrop extends StatelessWidget {
             ),
           ),
         ),
-        IgnorePointer(
-          child: DecoratedBox(decoration: BoxDecoration(gradient: overlay)),
-        ),
+        if (overlay case final gradient?)
+          IgnorePointer(
+            child: DecoratedBox(decoration: BoxDecoration(gradient: gradient)),
+          ),
       ],
     );
   }

@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +17,7 @@ import '../../download_overview.dart';
 import '../../local_store.dart';
 import '../../media_pipeline.dart';
 import '../../models.dart';
+import '../../platform_capabilities.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../player/playback_handle.dart';
@@ -29,6 +30,37 @@ import '../widgets/motion/motion_widgets.dart';
 import '../widgets/status_view.dart';
 import 'download_actions.dart';
 import 'merge_actions.dart';
+
+Future<void> openDownloadedDramaPlayback(
+  BuildContext context,
+  LocalStore store,
+  DownloadedDrama item,
+  int index,
+) async {
+  final episode = item.episodes[index].episode;
+  final watch = store.watched(item.drama.id);
+  final position = watch?.episode == episode.number && !watch!.finished
+      ? watch.position
+      : 0.0;
+  final app = AppScope.of(context);
+  final handle = PlaybackHandle(
+    repository: app.repository,
+    store: store,
+    detail: DramaDetail(item.drama, [
+      for (final job in item.episodes) job.episode,
+    ]),
+    index: index,
+    position: position,
+    preopen: store.playbackPreferences.preopens(television: app.television),
+    television: app.television,
+  );
+  handle.session.start(index, position: position);
+  await Navigator.of(context, rootNavigator: true).push(
+    MaterialPageRoute<void>(
+      builder: (_) => PlaybackPage(store: store, handle: handle),
+    ),
+  );
+}
 
 class DownloadedDramaPage extends StatefulWidget {
   const DownloadedDramaPage({
@@ -127,75 +159,106 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
   }
 
   Future<void> _export(DownloadedDrama item, Set<String> ids) async {
+    if (_busy) return;
+    final jobs = item.episodes.where((job) => ids.contains(job.id)).toList();
+    if (jobs.isEmpty) return;
     final repository = AppScope.of(context).repository;
-    final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context, rootNavigator: true);
-    final jobs = [
-      for (final job in item.episodes)
-        if (ids.contains(job.id)) job,
-    ];
-    try {
-      if (!await AppDevice.requestVideoExport()) {
-        throw AppFailure(tr('未获得存储权限，无法导出'));
-      }
-    } catch (error) {
-      messenger.showSnackBar(SnackBar(content: Text('$error')));
-      return;
-    }
-    if (!mounted) return;
-    final delete = widget.store.deleteAfterManualExport;
-    final exported = ValueNotifier(0);
+    final store = widget.store;
+    final downloads = widget.downloads;
+    final profileEpoch = store.profileEpoch;
+    final saveToDirectory = PlatformCapabilities.directoryExport;
     setState(() => _busy = true);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          title: Text(tr('导出到 Movies')),
-          content: ValueListenableBuilder(
-            valueListenable: exported,
-            builder: (context, count, _) => Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 16,
-              children: [
-                Text(tr('已导出 {0} / {1} 集', [count, jobs.length])),
-                LinearProgressIndicator(value: count / jobs.length),
-              ],
+    try {
+      final String? directory;
+      if (saveToDirectory) {
+        directory = await FilePicker.getDirectoryPath(
+          dialogTitle: tr('选择 MP4 保存文件夹'),
+        );
+        if (directory == null) return;
+      } else {
+        directory = null;
+        if (!await AppDevice.requestVideoExport()) {
+          throw AppFailure(tr('未获得存储权限，无法导出'));
+        }
+      }
+      if (!mounted || profileEpoch != store.profileEpoch) return;
+      final delete = !saveToDirectory && store.deleteAfterManualExport;
+      final exported = ValueNotifier(0);
+      var stopped = false;
+      final dialog = DialogRoute<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => PopScope(
+          canPop: false,
+          child: AlertDialog(
+            title: Text(saveToDirectory ? tr('另存 MP4') : tr('导出到 Movies')),
+            content: ValueListenableBuilder(
+              valueListenable: exported,
+              builder: (context, count, _) => Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 16,
+                children: [
+                  Text(tr('已导出 {0} / {1} 集', [count, jobs.length])),
+                  LinearProgressIndicator(value: count / jobs.length),
+                ],
+              ),
             ),
+            actions: [
+              if (saveToDirectory && jobs.length > 1)
+                TextButton(
+                  onPressed: () => stopped = true,
+                  child: Text(tr('停止')),
+                ),
+            ],
           ),
         ),
-      ),
-    );
-    final failures = <String>[];
-    for (final job in jobs) {
+      );
+      unawaited(navigator.push(dialog));
+      final failures = <String>[];
+      var succeeded = 0;
       try {
-        await exportDownload(repository, job, delete: delete);
-        exported.value++;
-      } catch (error) {
-        failures.add('$error');
+        for (final job in jobs) {
+          if (stopped || !mounted || profileEpoch != store.profileEpoch) break;
+          try {
+            await exportDownload(
+              repository,
+              job,
+              delete: delete,
+              directory: directory,
+            );
+            exported.value++;
+            succeeded++;
+          } catch (error) {
+            failures.add('$error');
+          }
+        }
+      } finally {
+        if (dialog.isActive) navigator.removeRoute(dialog);
+        exported.dispose();
       }
-    }
-    navigator.pop();
-    await widget.downloads.refresh();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          failures.isEmpty
-              ? tr('已导出到 Movies/{0}', [safeFileName(item.drama.title)])
-              : tr('{0} 集未能导出：{1}', [failures.length, failures.first]),
-        ),
-      ),
-    );
-    if (!mounted) return;
-    if (delete && exported.value == item.episodes.length) {
-      Navigator.pop(context);
-    } else {
-      setState(() {
-        _busy = false;
-        _selection = null;
-      });
+      await downloads.refresh();
+      if (!mounted || profileEpoch != store.profileEpoch) return;
+      showMessage(
+        context,
+        failures.isNotEmpty
+            ? tr('{0} 集未能导出：{1}', [failures.length, failures.first])
+            : stopped && succeeded < jobs.length
+            ? tr('已停止，已导出 {0} 集', [succeeded])
+            : directory != null
+            ? tr('已保存到 {0}', [directory])
+            : tr('已导出到 Movies/{0}', [safeFileName(item.drama.title)]),
+      );
+      if (delete && succeeded == item.episodes.length) {
+        Navigator.pop(context);
+      } else {
+        setState(() => _selection = null);
+      }
+    } catch (error) {
+      if (mounted) showMessage(context, '$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -321,31 +384,11 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
   Future<void> _play(DownloadedDrama item, int index) async {
     if (_playing) return;
     _playing = true;
-    final episode = item.episodes[index].episode;
-    final watch = widget.store.watched(item.drama.id);
-    final position = watch?.episode == episode.number && !watch!.finished
-        ? watch.position
-        : 0.0;
-    final handle = PlaybackHandle(
-      repository: AppScope.of(context).repository,
-      store: widget.store,
-      detail: DramaDetail(item.drama, [
-        for (final job in item.episodes) job.episode,
-      ]),
-      index: index,
-      position: position,
-      preopen: widget.store.playbackPreferences.preopens(
-        television: AppScope.of(context).television,
-      ),
-      television: AppScope.of(context).television,
-    );
-    handle.session.start(index, position: position);
-    await Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
-        builder: (_) => PlaybackPage(store: widget.store, handle: handle),
-      ),
-    );
-    _playing = false;
+    try {
+      await openDownloadedDramaPlayback(context, widget.store, item, index);
+    } finally {
+      _playing = false;
+    }
   }
 
   @override
@@ -465,7 +508,11 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
           ? null
           : () => _export(item, selection),
       icon: Icon(Icons.drive_folder_upload_outlined, size: compact ? 16 : 18),
-      label: Text(tr('导出'), maxLines: 1, softWrap: false),
+      label: Text(
+        PlatformCapabilities.directoryExport ? tr('另存 MP4') : tr('导出'),
+        maxLines: 1,
+        softWrap: false,
+      ),
     ),
   );
 
@@ -544,7 +591,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                         Expanded(
                           child: _danmakuButton(item, selection, compact: true),
                         ),
-                      if (Platform.isAndroid)
+                      if (supportsDownloadExport)
                         Expanded(
                           child: _exportButton(item, selection, compact: true),
                         ),
@@ -625,7 +672,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                                 _mergeButton(item, selection),
                                 if (SourceSite.byId(item.drama.source).danmaku)
                                   _danmakuButton(item, selection),
-                                if (Platform.isAndroid)
+                                if (supportsDownloadExport)
                                   _exportButton(item, selection),
                                 _deleteButton(item, selection),
                                 _textButton(
@@ -766,6 +813,9 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
       touch: AppScope.formFactorOf(context) != FormFactor.window,
       onSelect: (selection) => setState(() => _selection = selection),
       onPlay: (index) => _play(item, index),
+      onExport: PlatformCapabilities.directoryExport
+          ? (job) => _export(item, {job.id})
+          : null,
     );
   }
 }
@@ -785,6 +835,7 @@ class _EpisodeList extends StatefulWidget {
     required this.touch,
     required this.onSelect,
     required this.onPlay,
+    this.onExport,
   });
   final List<Widget> header;
   final List<DownloadJob> episodes;
@@ -794,6 +845,7 @@ class _EpisodeList extends StatefulWidget {
   final bool touch;
   final ValueChanged<Set<String>> onSelect;
   final ValueChanged<int> onPlay;
+  final ValueChanged<DownloadJob>? onExport;
 
   @override
   State<_EpisodeList> createState() => _EpisodeListState();
@@ -1006,6 +1058,9 @@ class _EpisodeListState extends State<_EpisodeList> {
                   job: job,
                   watching: !selecting && job.episode.number == widget.watched,
                   selected: selection?.contains(job.id),
+                  onExport: !selecting && widget.onExport != null
+                      ? () => widget.onExport!(job)
+                      : null,
                   onTap: selecting
                       ? () => _toggle(index)
                       : () => widget.onPlay(index),
@@ -1144,12 +1199,14 @@ class _EpisodeCard extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.onLongPress,
+    this.onExport,
   });
   final DownloadJob job;
   final bool watching;
   final bool? selected;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onExport;
 
   @override
   Widget build(BuildContext context) {
@@ -1170,7 +1227,8 @@ class _EpisodeCard extends StatelessWidget {
         if (watching) tr('看到这里'),
         meta,
       ].join(tr('，')),
-      excludeSemantics: true,
+      excludeSemantics: onExport == null,
+      explicitChildNodes: onExport != null,
       child: FocusRing(
         radius: 14,
         child: Material(
@@ -1236,7 +1294,13 @@ class _EpisodeCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (selected == null)
+                  if (onExport case final save?)
+                    IconButton(
+                      tooltip: tr('另存 MP4'),
+                      onPressed: save,
+                      icon: const Icon(Icons.save_alt_rounded, size: 20),
+                    )
+                  else if (selected == null)
                     Container(
                       width: 36,
                       height: 36,

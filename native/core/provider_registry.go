@@ -27,6 +27,9 @@ type SourceDescriptor struct {
 	HostSuffixes       []string
 	MatchesHost        func(host string) bool
 	BaseURL            string
+	HealthProbe        *bool
+	HealthProbePath    string
+	HealthProbeHost    string
 	AllowEmptyCatalog  bool
 	NoHostRotation     bool
 	KeepDetailEpisodes bool
@@ -161,22 +164,96 @@ type CommentProvider interface {
 }
 
 type LiveCategory struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID       string         `json:"id"`
+	Name     string         `json:"name"`
+	Icon     string         `json:"icon,omitempty"`
+	Children []LiveCategory `json:"children,omitempty"`
 }
 
 type LiveRoom struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Logo string `json:"logo,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Logo       string `json:"logo,omitempty"`
+	Cover      string `json:"cover,omitempty"`
+	Nick       string `json:"nick,omitempty"`
+	Avatar     string `json:"avatar,omitempty"`
+	Watching   int64  `json:"watching,omitempty"`
+	Popularity int64  `json:"popularity,omitempty"`
+	Area       string `json:"area,omitempty"`
+	LiveStatus *bool  `json:"liveStatus,omitempty"`
+	ShareURL   string `json:"shareUrl,omitempty"`
+}
+
+type LiveDirectoryRequest struct {
+	Category    string
+	Query       string
+	Page        int
+	PageSize    int
+	Cursor      string
+	Recommended bool
+	Anchors     bool
+}
+
+type LiveDirectoryPage struct {
+	Rooms      []LiveRoom   `json:"rooms"`
+	Anchors    []LiveAnchor `json:"anchors,omitempty"`
+	NextCursor string       `json:"nextCursor,omitempty"`
+	HasMore    bool         `json:"hasMore"`
+}
+
+type LiveAnchor struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Avatar string `json:"avatar,omitempty"`
+	RoomID string `json:"roomId"`
+}
+
+type LiveQuality struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Rank  int    `json:"rank,omitempty"`
+}
+
+type LiveDirectoryProvider interface {
+	LiveDirectory(context.Context, LiveDirectoryRequest) (*LiveDirectoryPage, error)
+}
+
+type LiveStatusProvider interface {
+	LiveStatus(context.Context, string) (*bool, error)
+}
+
+type LiveQualityProvider interface {
+	LiveQualities(context.Context, string) ([]LiveQuality, error)
+	LiveMediaByQuality(context.Context, string, string) (*LiveMedia, error)
+}
+
+type LiveRecoveryProvider interface {
+	LiveMediaForRecovery(context.Context, string, string) (*LiveMedia, error)
+}
+
+type LiveSuperChat struct {
+	ID     string `json:"id"`
+	User   string `json:"user,omitempty"`
+	Text   string `json:"text"`
+	Amount string `json:"amount,omitempty"`
+}
+
+type LiveSuperChatProvider interface {
+	LiveSuperChats(context.Context, string) ([]LiveSuperChat, error)
+}
+
+type LiveRecordingProvider interface {
+	LiveRoomDetailForRecording(context.Context, string, string) (*LiveMedia, error)
 }
 
 type LiveStream struct {
-	URL       string            `json:"url"`
-	Referer   string            `json:"referer,omitempty"`
-	UserAgent string            `json:"userAgent,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Quality   int               `json:"quality,omitempty"`
+	URL          string            `json:"url"`
+	Referer      string            `json:"referer,omitempty"`
+	UserAgent    string            `json:"userAgent,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Quality      int               `json:"quality,omitempty"`
+	QualityLabel string            `json:"qualityLabel,omitempty"`
+	AudioOnly    bool              `json:"audioOnly,omitempty"`
 }
 
 type LiveMedia struct {

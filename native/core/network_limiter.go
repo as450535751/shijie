@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +20,12 @@ type RequestBackoff struct {
 	until  time.Time
 	status int
 	reason string
+	code   string
+	origin string
+}
+
+func (backoff *RequestBackoff) Unwrap() error {
+	return sourceResponseError{code: backoff.code, host: backoff.host, origin: backoff.origin, status: backoff.status, reason: backoff.reason}
 }
 
 func (backoff *RequestBackoff) Error() string {
@@ -30,7 +35,7 @@ func (backoff *RequestBackoff) Error() string {
 	}
 	seconds := max(1, int(time.Until(backoff.until).Seconds()+0.999))
 
-	if strings.Contains(reason, "人机验证") {
+	if backoff.code == sourceChallengeCode {
 		// 人机验证不会因为等待而通过，不要给出「秒后重试」的误导提示。
 		return fmt.Sprintf("%s HTTP %d%s", backoff.host, backoff.status, reason)
 	}
@@ -38,66 +43,67 @@ func (backoff *RequestBackoff) Error() string {
 }
 
 func catalogResponseBlockReason(response *http.Response, body []byte) string {
-	if len(body) > 64*1024 {
-		body = body[:64*1024]
+	failure := inspectSourceResponse(response, body)
+	if failure.blocked() {
+		return failure.reason
 	}
-	page := strings.ToLower(string(body))
-	reason := ""
-	if strings.Contains(page, "cloudflare") && (strings.Contains(page, "sorry, you have been blocked") || strings.Contains(page, "you are unable to access")) {
-		reason = "Cloudflare 拒绝了当前请求"
-	} else if strings.EqualFold(response.Header.Get("Cf-Mitigated"), "challenge") || strings.Contains(page, "_cf_chl_opt") || strings.Contains(page, "<title>just a moment") && strings.Contains(page, "cloudflare") {
-		reason = "站点要求浏览器验证，当前请求无法通过"
-	}
-	return reason
+	return ""
 }
 
 func (d *Downloader) catalogResponseError(request *http.Request, response *http.Response, body []byte) error {
-	reason := catalogResponseBlockReason(response, body)
-	if d.limiter != nil && reason != "" && response.StatusCode >= 200 && response.StatusCode < 300 {
-		d.limiter.observeBlock(request, response)
+	failure := inspectSourceResponse(response, body)
+	if failure.host == "" {
+		failure.host = strings.ToLower(request.URL.Hostname())
 	}
-
+	if d.limiter == nil || failure.code == "" {
+		return failure
+	}
+	if failure.blocked() && !strings.EqualFold(strings.TrimSpace(response.Header.Get("Cf-Mitigated")), "challenge") {
+		d.limiter.observeBlock(request, response, failure)
+	}
+	background := backgroundRequest(request.Context())
+	if failure.code == sourceChallengeCode && !background {
+		return failure
+	}
+	d.limiter.mu.Lock()
+	defer d.limiter.mu.Unlock()
+	backoffs := d.limiter.backoffs
+	if background && failure.code != sourceRateLimitCode {
+		backoffs = d.limiter.backgroundBackoffs
+	}
 	host := strings.ToLower(request.URL.Hostname())
-	if d.limiter != nil && (response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests || reason != "") {
-		d.limiter.mu.Lock()
-		backoffs := d.limiter.backoffs
-		if background, _ := request.Context().Value(BackgroundCatalogKey{}).(bool); background && response.StatusCode != http.StatusTooManyRequests {
-			backoffs = d.limiter.backgroundBackoffs
-		}
-		if previous := backoffs[host]; previous != nil && previous.status == response.StatusCode {
-			updated := *previous
-			if reason != "" {
-				updated.reason = reason
-			}
-			backoffs[host] = &updated
-			d.limiter.mu.Unlock()
-			return &updated
-		}
-		d.limiter.mu.Unlock()
+	if previous := backoffs[host]; previous != nil && previous.status == failure.status && previous.code == failure.code && time.Now().Before(previous.until) {
+		return previous
 	}
-	if reason != "" {
-		return fmt.Errorf("%s HTTP %d：%s", host, response.StatusCode, reason)
-	}
-	return fmt.Errorf("%s HTTP %d", host, response.StatusCode)
+	return failure
 }
 
 type requestLimiter struct {
-	concurrency        int
-	active             int
-	foregroundWaiting  int
-	lastForeground     time.Time
-	interval           time.Duration
-	mu                 sync.Mutex
-	gates              map[string]*requestGate
-	backoffs           map[string]*RequestBackoff
-	backgroundBackoffs map[string]*RequestBackoff
-	forbiddenStreaks   map[string]int
-	changed            chan struct{}
+	concurrency              int
+	active                   int
+	parallelBackgroundActive int
+	foregroundWaiting        int
+	lastForeground           time.Time
+	interval                 time.Duration
+	mu                       sync.Mutex
+	gates                    map[string]*requestGate
+	backoffs                 map[string]*RequestBackoff
+	backgroundBackoffs       map[string]*RequestBackoff
+	forbiddenStreaks         map[string]int
+	changed                  chan struct{}
 }
 
 const forbiddenStreakLimit = 3
 
 type BackgroundCatalogKey struct{}
+
+type lowPriorityRequestKey struct{}
+
+func backgroundRequest(ctx context.Context) bool {
+	catalog, _ := ctx.Value(BackgroundCatalogKey{}).(bool)
+	lowPriority, _ := ctx.Value(lowPriorityRequestKey{}).(bool)
+	return catalog || lowPriority
+}
 
 type requestLaneKey struct{}
 
@@ -114,7 +120,8 @@ func (limiter *requestLimiter) notifyLocked() {
 }
 
 func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Request) (func(), error) {
-	background, _ := ctx.Value(BackgroundCatalogKey{}).(bool)
+	background := backgroundRequest(ctx)
+	parallelBackground, _ := ctx.Value(lowPriorityRequestKey{}).(bool)
 	host := strings.ToLower(request.URL.Hostname())
 	source := ProviderSourceForURL(request.URL.String())
 	if source == "" {
@@ -162,11 +169,18 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 				delay = idleDelay
 			}
 		}
-		lowPriorityReady := !background || limiter.foregroundWaiting == 0 && limiter.active == 0
+		backgroundCapacity := limiter.active == 0
+		if parallelBackground && limiter.active == limiter.parallelBackgroundActive {
+			backgroundCapacity = limiter.active < min(2, max(1, limiter.concurrency-1))
+		}
+		lowPriorityReady := !background || limiter.foregroundWaiting == 0 && backgroundCapacity
 		if lowPriorityReady && !gate.busy && limiter.active < limiter.concurrency && delay <= 0 {
 			gate.busy = true
 			gate.lastStart = time.Now()
 			limiter.active++
+			if parallelBackground {
+				limiter.parallelBackgroundActive++
+			}
 			limiter.mu.Unlock()
 			break
 		}
@@ -192,6 +206,9 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 		once.Do(func() {
 			limiter.mu.Lock()
 			limiter.active--
+			if parallelBackground {
+				limiter.parallelBackgroundActive--
+			}
 			gate.busy = false
 			if !background {
 				limiter.lastForeground = time.Now()
@@ -204,7 +221,8 @@ func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Reques
 
 func (limiter *requestLimiter) observe(request *http.Request, response *http.Response) {
 	host := strings.ToLower(request.URL.Hostname())
-	challenged := strings.EqualFold(response.Header.Get("Cf-Mitigated"), "challenge")
+	failure := inspectSourceResponse(response, nil)
+	challenged := failure.code == sourceChallengeCode
 	limiter.mu.Lock()
 	if response.StatusCode == http.StatusForbidden && !challenged {
 		limiter.forbiddenStreaks[host]++
@@ -213,10 +231,10 @@ func (limiter *requestLimiter) observe(request *http.Request, response *http.Res
 	}
 	repeatedlyForbidden := limiter.forbiddenStreaks[host] >= forbiddenStreakLimit
 	limiter.mu.Unlock()
-	if response.StatusCode != http.StatusTooManyRequests && !challenged && !repeatedlyForbidden {
-		return
+	if failure.code == sourceRateLimitCode || challenged || repeatedlyForbidden ||
+		failure.code == sourceServerCode && retryAfter(response.Header, time.Now()) > 0 {
+		limiter.observeBlock(request, response, failure)
 	}
-	limiter.observeBlock(request, response)
 }
 
 func (limiter *requestLimiter) observeMedia(request *http.Request, response *http.Response) {
@@ -226,24 +244,20 @@ func (limiter *requestLimiter) observeMedia(request *http.Request, response *htt
 	limiter.observe(request, response)
 }
 
-func (limiter *requestLimiter) observeBlock(request *http.Request, response *http.Response) {
-	delay := time.Minute
-	if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 {
-		delay = time.Duration(seconds) * time.Second
-	} else if until, err := http.ParseTime(response.Header.Get("Retry-After")); err == nil && time.Until(until) > 0 {
-		delay = time.Until(until)
-	}
-	if delay > 30*time.Minute {
-		delay = 30 * time.Minute
+func (limiter *requestLimiter) observeBlock(request *http.Request, response *http.Response, failure sourceResponseError) {
+	now := time.Now()
+	delay := retryAfter(response.Header, now)
+	if delay == 0 {
+		delay = time.Minute
 	}
 	host := strings.ToLower(request.URL.Hostname())
 	limiter.mu.Lock()
 	backoffs := limiter.backoffs
-	if background, _ := request.Context().Value(BackgroundCatalogKey{}).(bool); background && response.StatusCode != http.StatusTooManyRequests {
-
+	background := backgroundRequest(request.Context())
+	if failure.code == sourceChallengeCode || background && failure.code != sourceRateLimitCode {
 		backoffs = limiter.backgroundBackoffs
 	}
-	backoffs[host] = &RequestBackoff{host: host, until: time.Now().Add(delay), status: response.StatusCode}
+	backoffs[host] = &RequestBackoff{host: host, origin: failure.origin, until: now.Add(delay), status: failure.status, reason: failure.reason, code: failure.code}
 	limiter.notifyLocked()
 	limiter.mu.Unlock()
 }
@@ -264,7 +278,7 @@ func (d *Downloader) doCatalogRequestWithTimeout(request *http.Request, timeout 
 }
 
 func (d *Downloader) doPreparedCatalogRequest(request *http.Request, timeout time.Duration, prepare func(*http.Request)) (*http.Response, error) {
-	if background, _ := request.Context().Value(BackgroundCatalogKey{}).(bool); background && (timeout <= 0 || timeout > 8*time.Second) {
+	if background := backgroundRequest(request.Context()); background && (timeout <= 0 || timeout > 8*time.Second) {
 		timeout = 8 * time.Second
 	}
 	release, err := d.limiter.acquire(request.Context(), request)
@@ -280,11 +294,11 @@ func (d *Downloader) doPreparedCatalogRequest(request *http.Request, timeout tim
 	if prepare != nil {
 		prepare(request)
 	}
-	response, err := d.client.Do(request)
+	response, err := moduleSessionClient(d.client, request).Do(request)
 	if err != nil {
 		cancel()
 		release()
-		return nil, err
+		return nil, classifyTransportFailure(err)
 	}
 	d.limiter.observe(request, response)
 	response.Body = &limitedResponseBody{ReadCloser: response.Body, release: func() { cancel(); release() }}

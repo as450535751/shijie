@@ -13,7 +13,12 @@ import (
 const diagnosticLogBytes = 10 * 1024 * 1024
 
 type diagnosticEvent struct {
+	Code         string    `json:"code,omitempty"`
 	HTTPStatus   int       `json:"httpStatus,omitempty"`
+	ElapsedMS    int64     `json:"elapsedMs,omitempty"`
+	Blocked      bool      `json:"blocked,omitempty"`
+	Oversized    bool      `json:"oversized,omitempty"`
+	Backoff      bool      `json:"backoff,omitempty"`
 	Client       string    `json:"client,omitempty"`
 	Protocol     string    `json:"protocol,omitempty"`
 	CFRay        string    `json:"cfRay,omitempty"`
@@ -32,6 +37,8 @@ type diagnosticLog struct {
 	path        string
 	limit       int64
 	warningOnce sync.Once
+	modulesMu   sync.Mutex
+	moduleDebug map[string]moduleDebugSession
 }
 
 func newDiagnosticLog(directory string) *diagnosticLog {

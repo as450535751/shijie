@@ -5,8 +5,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
+import '../../episode_routes.dart';
 import '../../models.dart';
-import '../detail/detail_routes.dart';
 import '../theme/motion.dart';
 import '../widgets/cover_image.dart';
 
@@ -25,7 +25,9 @@ class EpisodeGrid extends StatefulWidget {
     required this.onSelectionChanged,
     required this.onPick,
     this.touch = false,
+    this.singleColumn = false,
     this.header,
+    this.onRoutePicked,
     this.downloaded = const {},
     this.downloading = const {},
     this.minCellWidth,
@@ -38,7 +40,9 @@ class EpisodeGrid extends StatefulWidget {
   final VoidCallback onSelectionChanged;
   final ValueChanged<int> onPick;
   final bool touch;
+  final bool singleColumn;
   final Widget? header;
+  final ValueChanged<String>? onRoutePicked;
   final Set<int> downloaded;
   final Set<int> downloading;
   final double? minCellWidth;
@@ -52,6 +56,9 @@ class _EpisodeGridState extends State<EpisodeGrid> {
   final _scroll = ScrollController();
   final _headerKey = GlobalKey();
   final _routeBarKey = GlobalKey();
+  final _rangeBarKey = GlobalKey();
+  int _activeRange = 0;
+  static const _rangeSize = 30;
   bool? _dragAdds;
   int _dragAnchor = 0;
   Set<int> _dragBase = const {};
@@ -80,7 +87,7 @@ class _EpisodeGridState extends State<EpisodeGrid> {
             (
               episode: _episodes[i],
               index: i,
-              label: compactEpisodeLabel(
+              label: episodeLabelWithoutRoute(
                 _episodes[i].title,
                 _episodes[i].number,
               ),
@@ -96,25 +103,20 @@ class _EpisodeGridState extends State<EpisodeGrid> {
       routeName = (matched ?? routes.first).name;
     }
     final active = routes.firstWhere((r) => r.name == routeName);
-    return (
-      routes,
-      active.name,
-      [
-        for (final item in active.entries)
-          (
-            episode: item.episode,
-            index: item.index,
-            label: compactEpisodeLabel(item.label, item.episode.number),
-          ),
-      ],
-    );
+    return (routes, active.name, active.entries);
   }
 
   @override
   void didUpdateWidget(EpisodeGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.selecting) _dragEnd();
+    if (!widget.selecting || oldWidget.singleColumn != widget.singleColumn) {
+      _dragEnd();
+    }
+    if (oldWidget.singleColumn != widget.singleColumn) _revealed = -1;
     if (!identical(oldWidget.episodes, widget.episodes)) {
+      _selectedRoute = '';
+    }
+    if (oldWidget.current != widget.current && widget.onRoutePicked != null) {
       _selectedRoute = '';
     }
   }
@@ -129,7 +131,8 @@ class _EpisodeGridState extends State<EpisodeGrid> {
   double get _top =>
       _listTop +
       (_headerKey.currentContext?.size?.height ?? 0) +
-      (_routeBarKey.currentContext?.size?.height ?? 0);
+      (_routeBarKey.currentContext?.size?.height ?? 0) +
+      (_rangeBarKey.currentContext?.size?.height ?? 0);
 
   double get _rowExtent => _activeCellHeight + _cellGap;
 
@@ -187,7 +190,7 @@ class _EpisodeGridState extends State<EpisodeGrid> {
     _dragAnchor = index;
     _dragBase = Set.of(_selected);
     _dragPoint = point;
-    _mark(index);
+    if (!_locked(index)) _mark(index);
   }
 
   void _dragMove(Offset point) {
@@ -241,6 +244,24 @@ class _EpisodeGridState extends State<EpisodeGrid> {
     if (index != null) _mark(index);
   }
 
+  void _jumpToRange(int group, int entryCount) {
+    if (!_scroll.hasClients || entryCount <= 0) return;
+    final position = _scroll.position;
+    final offset = (_top + (group * _rangeSize ~/ _columns) * _rowExtent).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    setState(() => _activeRange = group);
+    final duration = Motion.of(context, Motion.medium);
+    if (duration == Duration.zero) {
+      _scroll.jumpTo(offset);
+    } else {
+      unawaited(
+        _scroll.animateTo(offset, duration: duration, curve: Motion.enter),
+      );
+    }
+  }
+
   void _reveal({required bool animate}) {
     if (!mounted || !_scroll.hasClients || widget.current < 0) return;
     final (_, _, entries) = _resolveEntries();
@@ -277,14 +298,17 @@ class _EpisodeGridState extends State<EpisodeGrid> {
       _gridHeight = constraints.maxHeight;
       final (routes, routeName, entries) = _resolveEntries();
       final descriptive = entries.any(
-        (e) => e.label.length > 4 || RegExp(r'[^0-9]').hasMatch(e.label),
+        (e) => widget.singleColumn
+            ? isDescriptiveEpisodeLabel(e.label, e.episode.number)
+            : episodeNeedsWideCell(e.label, e.episode.number),
       );
       _activeCellHeight = descriptive ? _descriptiveCellHeight : _cellHeight;
       final effectiveMinWidth =
           widget.minCellWidth ?? (descriptive ? 148.0 : null);
-      _columns = switch (effectiveMinWidth) {
-        null => 5,
-        final minimum => max(
+      _columns = switch ((widget.singleColumn, effectiveMinWidth)) {
+        (true, _) => 1,
+        (false, null) => 5,
+        (false, final minimum?) => max(
           1,
           ((_gridWidth - widget.inset * 2 + _cellGap) / (minimum + _cellGap))
               .floor(),
@@ -292,6 +316,10 @@ class _EpisodeGridState extends State<EpisodeGrid> {
       };
       if (_revealed != widget.current) {
         final animate = _revealed >= 0;
+        final active = entries.indexWhere(
+          (entry) => entry.index == widget.current,
+        );
+        if (active >= 0) _activeRange = active ~/ _rangeSize;
         _revealed = widget.current;
         WidgetsBinding.instance.addPostFrameCallback(
           (_) => _reveal(animate: animate),
@@ -320,8 +348,13 @@ class _EpisodeGridState extends State<EpisodeGrid> {
                             final index = item.index;
                             return _EpisodeCell(
                               episode: item.episode,
-                              label: item.label,
+                              label: episodePanelLabel(
+                                item.label,
+                                item.episode.number,
+                                singleColumn: widget.singleColumn,
+                              ),
                               descriptive: descriptive,
+                              singleColumn: widget.singleColumn,
                               current: index == widget.current,
                               watched: index < widget.current,
                               selected: selecting
@@ -376,15 +409,41 @@ class _EpisodeGridState extends State<EpisodeGrid> {
                       final selected = route.name == routeName;
                       return ChoiceChip(
                         visualDensity: VisualDensity.compact,
-                        label: Text(route.name),
+                        label: Text(
+                          route.entries.any(
+                                (entry) => entry.index == widget.current,
+                              )
+                              ? tr('{0} · 正在播放', [route.name])
+                              : route.name,
+                        ),
                         selected: selected,
-                        onSelected: (_) => setState(() {
-                          _selectedRoute = route.name;
-                        }),
+                        onSelected: (_) {
+                          setState(() {
+                            _selectedRoute = route.name;
+                            _activeRange = 0;
+                          });
+                          if (!widget.selecting) {
+                            widget.onRoutePicked?.call(route.name);
+                          }
+                        },
                       );
                     },
                   ),
                 ),
+              ),
+            ),
+          if (entries.length > _rangeSize)
+            SliverPersistentHeader(
+              pinned: true,
+              delegate: _EpisodeRangeHeader(
+                key: _rangeBarKey,
+                inset: widget.inset,
+                selected: _activeRange,
+                labels: [
+                  for (var i = 0; i < entries.length; i += _rangeSize)
+                    '${i + 1}–${min(i + _rangeSize, entries.length)}',
+                ],
+                onPick: (group) => _jumpToRange(group, entries.length),
               ),
             ),
           SliverPadding(
@@ -427,11 +486,59 @@ class _EpisodeGridState extends State<EpisodeGrid> {
   );
 }
 
+class _EpisodeRangeHeader extends SliverPersistentHeaderDelegate {
+  const _EpisodeRangeHeader({
+    required this.key,
+    required this.inset,
+    required this.selected,
+    required this.labels,
+    required this.onPick,
+  });
+
+  final GlobalKey key;
+  final double inset;
+  final int selected;
+  final List<String> labels;
+  final ValueChanged<int> onPick;
+
+  @override
+  double get minExtent => 44;
+
+  @override
+  double get maxExtent => 44;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) => Material(
+    key: key,
+    color: Theme.of(context).colorScheme.surface,
+    child: ListView.separated(
+      scrollDirection: Axis.horizontal,
+      padding: EdgeInsets.symmetric(horizontal: inset),
+      itemCount: labels.length,
+      separatorBuilder: (_, _) => const SizedBox(width: 8),
+      itemBuilder: (context, index) => ChoiceChip(
+        label: Text(labels[index]),
+        selected: index == selected,
+        visualDensity: VisualDensity.compact,
+        onSelected: (_) => onPick(index),
+      ),
+    ),
+  );
+
+  @override
+  bool shouldRebuild(covariant _EpisodeRangeHeader oldDelegate) => true;
+}
+
 class _EpisodeCell extends StatelessWidget {
   const _EpisodeCell({
     required this.episode,
     required this.label,
     required this.descriptive,
+    required this.singleColumn,
     required this.current,
     required this.watched,
     required this.selected,
@@ -441,6 +548,7 @@ class _EpisodeCell extends StatelessWidget {
   final Episode episode;
   final String label;
   final bool descriptive;
+  final bool singleColumn;
   final bool current;
   final bool watched;
   final bool? selected;
@@ -500,14 +608,24 @@ class _EpisodeCell extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                Center(
+                Align(
+                  alignment: singleColumn
+                      ? AlignmentDirectional.centerStart
+                      : Alignment.center,
                   child: Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: descriptive ? 10 : 4,
-                      vertical: descriptive ? 4 : 2,
-                    ),
+                    padding: singleColumn
+                        ? EdgeInsetsDirectional.only(
+                            start: marker != null ? 26 : 14,
+                            end: episode.vip ? 36 : 14,
+                          )
+                        : EdgeInsets.symmetric(
+                            horizontal: descriptive ? 10 : 4,
+                            vertical: descriptive ? 4 : 2,
+                          ),
                     child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisAlignment: singleColumn
+                          ? MainAxisAlignment.start
+                          : MainAxisAlignment.center,
                       mainAxisSize: MainAxisSize.min,
                       spacing: 4,
                       children: [
@@ -520,11 +638,15 @@ class _EpisodeCell extends StatelessWidget {
                         Flexible(
                           child: Text(
                             label,
-                            maxLines: descriptive ? 2 : 1,
+                            maxLines: descriptive && !singleColumn ? 2 : 1,
                             overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
+                            textAlign: singleColumn
+                                ? TextAlign.start
+                                : TextAlign.center,
                             style: TextStyle(
-                              fontSize: descriptive ? 12.5 : 15,
+                              fontSize: descriptive && !singleColumn
+                                  ? 12.5
+                                  : 15,
                               height: descriptive ? 1.2 : 1.0,
                               fontWeight: current
                                   ? FontWeight.w700

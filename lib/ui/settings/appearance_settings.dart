@@ -92,6 +92,14 @@ class AppearanceSettings extends StatelessWidget {
             ),
             const Divider(indent: 16, endIndent: 16),
             SwitchTile(
+              title: tr('毛玻璃皮肤'),
+              subtitle: tr('为设置、站源、模块按钮和播放器面板使用半透明玻璃效果'),
+              value: store.frostedSkin,
+              onChanged: (value) =>
+                  saveSetting(context, () => store.setFrostedSkin(value)),
+            ),
+            const Divider(indent: 16, endIndent: 16),
+            SwitchTile(
               title: tr('纯黑深色模式'),
               subtitle: tr('深色时背景改为纯黑，适合 OLED 屏幕'),
               value: store.pureBlack,
@@ -185,10 +193,18 @@ class AppearanceSettings extends StatelessWidget {
                   saveSetting(context, () => store.setExploreBanner(value)),
             ),
             const Divider(indent: 16, endIndent: 16),
+            SwitchTile(
+              title: tr('在「我的」里显示历史'),
+              subtitle: tr('在我的页面显示最近观看，可从这里打开全部历史'),
+              value: store.mineHistory,
+              onChanged: (value) =>
+                  saveSetting(context, () => store.setMineHistory(value)),
+            ),
+            const Divider(indent: 16, endIndent: 16),
             if (!AppScope.of(context).television) ...[
               SwitchTile(
                 title: tr('在主页底栏显示历史'),
-                subtitle: tr('关闭后仍可在「我的」里打开观看记录'),
+                subtitle: tr('在底栏显示独立的历史入口'),
                 value: store.historyTab,
                 onChanged: (value) =>
                     saveSetting(context, () => store.setHistoryTab(value)),

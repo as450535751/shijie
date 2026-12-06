@@ -358,6 +358,9 @@ func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (an
 		return nil, err
 	}
 	local, token := stream.nativeOpen(SourceFromDramaID(input.Drama.ID), *media)
+	if token == "" {
+		return nil, errNativePlaybackCapacity
+	}
 	localURL, err := url.Parse(local)
 	if err != nil {
 		stream.nativeRelease(token)

@@ -6,6 +6,7 @@ import '../../follow_list.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../source_modules.dart';
+import '../../watch_history.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../settings/settings_rows.dart';
@@ -599,7 +600,9 @@ class _FollowPageState extends State<FollowPage> {
             ],
           SliverPadding(
             padding: EdgeInsets.only(
-              bottom: AppScope.of(context).television ? 27 : 32,
+              bottom: AppScope.of(context).television
+                  ? 27
+                  : 32 + ShellBars.bottomInsetOf(context),
             ),
           ),
         ],
@@ -617,22 +620,23 @@ class _FollowPageState extends State<FollowPage> {
     final watch = widget.store.watched(drama.id);
     final state = widget.store.following(drama.id);
     final total = drama.episodes;
+    final status = watch == null ? null : watchPosterProgress(watch, total);
     final String caption;
     if (watch == null) {
       caption = total > 0 ? tr('未观看 · 共 {0} 集', [total]) : tr('未观看');
-    } else if (total > 0 && watch.episode >= total && watch.finished) {
-      caption = tr('已看完');
     } else {
       final long = tr('看到第 {0} 集 / 共 {1} 集', [watch.episode, total]);
-      caption = total > 0 && _fits(context, long, width)
-          ? long
-          : tr('看到第 {0} 集', [watch.episode]);
+      caption =
+          status?.caption ??
+          (total > 0 && _fits(context, long, width)
+              ? long
+              : tr('看到第 {0} 集', [watch.episode]));
     }
     return ProgressPoster(
       drama: drama,
       width: width,
       focusNode: focusNode,
-      progress: watch != null && total > 0 ? watch.episode / total : 0,
+      progress: status?.progress ?? 0,
       caption: caption,
       tag: SourceSite.byId(drama.source).name,
       badge: state?.updateBadge,

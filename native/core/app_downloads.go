@@ -1,12 +1,15 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,6 +17,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	nativeDownloadIndexVersion = 2
+	nativeDownloadIndexMaxSize = 64 << 20
+	nativeDownloadMaxPending   = 5000
+	nativeDownloadRestartAfter = 3
 )
 
 var errNativeLocalFile = errors.New("本地文件缺失或不完整，请重新下载或选择在线播放")
@@ -42,13 +52,102 @@ type nativeDownloadJob struct {
 	DurationMS    int64        `json:"durationMs,omitempty"`
 	DanmakuCached bool         `json:"danmakuCached,omitempty"`
 	DanmakuCount  int          `json:"danmakuCount,omitempty"`
+	CanRestart    bool         `json:"canRestart,omitempty"`
+	cachedMedia   *ProviderMedia
 }
 
 type nativeDownloadRecord struct {
 	nativeDownloadJob
-	File   string `json:"file,omitempty"`
-	Key    string `json:"key,omitempty"`
-	Output string `json:"output,omitempty"`
+	File           string `json:"file,omitempty"`
+	Key            string `json:"key,omitempty"`
+	Output         string `json:"output,omitempty"`
+	Origin         string `json:"origin,omitempty"`
+	AutoWifiOnly   bool   `json:"autoWifiOnly,omitempty"`
+	AutoWindow     string `json:"autoWindow,omitempty"`
+	RetryCount     int    `json:"retryCount,omitempty"`
+	RetryAt        int64  `json:"retryAt,omitempty"`
+	FailureCount   int    `json:"failureCount,omitempty"`
+	RestartPending bool   `json:"restartPending,omitempty"`
+	cacheOwners    map[string]bool
+}
+
+type nativeDownloadIndexEntry struct {
+	nativeDownloadRecord
+	Drama   *LibraryDrama `json:"drama,omitempty"`
+	DramaID string        `json:"dramaId"`
+}
+
+type nativeDownloadIndex struct {
+	Version int                         `json:"version"`
+	Dramas  map[string]LibraryDrama     `json:"dramas"`
+	Records []*nativeDownloadIndexEntry `json:"records"`
+}
+
+func encodeNativeDownloadIndex(jobs map[string]*nativeDownloadRecord) ([]byte, error) {
+	records := make([]*nativeDownloadRecord, 0, len(jobs))
+	for _, job := range jobs {
+		records = append(records, job)
+	}
+	sort.Slice(records, func(i, j int) bool {
+		if records[i].Created == records[j].Created {
+			return records[i].ID < records[j].ID
+		}
+		return records[i].Created < records[j].Created
+	})
+	dramas := make(map[string]LibraryDrama)
+	entries := make([]*nativeDownloadIndexEntry, 0, len(records))
+	for _, job := range records {
+		drama := job.Drama
+		if existing, ok := dramas[drama.ID]; ok {
+			dramas[drama.ID] = MergeNativeDrama(existing, drama)
+		} else {
+			dramas[drama.ID] = drama
+		}
+		entries = append(entries, &nativeDownloadIndexEntry{
+			nativeDownloadRecord: *job,
+			DramaID:              drama.ID,
+		})
+	}
+	return json.Marshal(nativeDownloadIndex{
+		Version: nativeDownloadIndexVersion,
+		Dramas:  dramas,
+		Records: entries,
+	})
+}
+
+func decodeNativeDownloadIndex(data []byte) ([]*nativeDownloadRecord, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, errors.New("下载记录无法解析，原文件已保留")
+	}
+	if trimmed[0] == '[' {
+		var records []*nativeDownloadRecord
+		if json.Unmarshal(trimmed, &records) != nil || records == nil {
+			return nil, errors.New("下载记录无法解析，原文件已保留")
+		}
+		return records, nil
+	}
+	if trimmed[0] != '{' {
+		return nil, errors.New("下载记录无法解析，原文件已保留")
+	}
+	var index nativeDownloadIndex
+	if json.Unmarshal(trimmed, &index) != nil || index.Version != nativeDownloadIndexVersion || index.Dramas == nil || index.Records == nil {
+		return nil, errors.New("下载记录无法解析，原文件已保留")
+	}
+	records := make([]*nativeDownloadRecord, 0, len(index.Records))
+	for _, entry := range index.Records {
+		if entry == nil || entry.DramaID == "" {
+			return nil, errors.New("下载记录条目无效，原索引和文件已保留")
+		}
+		drama, ok := index.Dramas[entry.DramaID]
+		if !ok || drama.ID != entry.DramaID {
+			return nil, errors.New("下载记录条目无效，原索引和文件已保留")
+		}
+		record := entry.nativeDownloadRecord
+		record.Drama = drama
+		records = append(records, &record)
+	}
+	return records, nil
 }
 
 type nativeDownloadResult struct {
@@ -58,19 +157,23 @@ type nativeDownloadResult struct {
 }
 
 type nativeDownloads struct {
-	mu          sync.Mutex
-	root        string
-	engine      *nativeEngine
-	jobs        map[string]*nativeDownloadRecord
-	active      map[string]context.CancelFunc
-	converting  map[string]bool
-	moving      bool
-	loadErr     error
-	workers     sync.WaitGroup
-	lastSaved   time.Time
-	concurrency int
-	bySource    bool
-	resolve     func(context.Context, nativeDownloadJob) (ProviderMedia, error)
+	mu           sync.Mutex
+	root         string
+	engine       *nativeEngine
+	jobs         map[string]*nativeDownloadRecord
+	active       map[string]context.CancelFunc
+	converting   map[string]bool
+	retryTimer   *time.Timer
+	conditionsAt time.Time
+	onWifi       bool
+	charging     bool
+	moving       bool
+	loadErr      error
+	workers      sync.WaitGroup
+	lastSaved    time.Time
+	concurrency  int
+	bySource     bool
+	resolve      func(context.Context, nativeDownloadJob) (ProviderMedia, error)
 }
 
 func nativeDownloadID(drama string, episode int) string {
@@ -78,10 +181,10 @@ func nativeDownloadID(drama string, episode int) string {
 	return hex.EncodeToString(hash[:16])
 }
 
-func (manager *nativeDownloads) unarchivedCountLocked() int {
+func (manager *nativeDownloads) pendingCountLocked() int {
 	count := 0
 	for _, job := range manager.jobs {
-		if !job.Archived {
+		if job.State != "completed" && job.State != "removing" {
 			count++
 		}
 	}
@@ -110,13 +213,16 @@ func (manager *nativeDownloads) load() error {
 	if os.IsNotExist(err) {
 		return nil
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 32<<20 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > nativeDownloadIndexMaxSize {
 		return errors.New("无法读取下载记录，原文件已保留")
 	}
 	data, err := os.ReadFile(path)
-	var records []*nativeDownloadRecord
-	if err != nil || json.Unmarshal(data, &records) != nil || records == nil {
+	if err != nil {
 		return errors.New("下载记录无法解析，原文件已保留")
+	}
+	records, err := decodeNativeDownloadIndex(data)
+	if err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	for _, record := range records {
@@ -141,6 +247,12 @@ func (manager *nativeDownloads) load() error {
 	}
 	for _, record := range records {
 		record.Drama = migrateNativeDrama(record.Drama)
+		if record.Origin == nativePlaybackCacheOrigin {
+			if err := manager.removeFiles(*record); err != nil {
+				return err
+			}
+			continue
+		}
 		if !nativeDownloadAvailable(record.nativeDownloadJob) {
 			manager.jobs[record.ID] = record
 			continue
@@ -190,16 +302,11 @@ func (manager *nativeDownloads) saveLocked() error {
 	if manager.loadErr != nil {
 		return manager.loadErr
 	}
-	records := make([]nativeDownloadRecord, 0, len(manager.jobs))
-	for _, job := range manager.jobs {
-		records = append(records, *job)
-	}
-	sort.Slice(records, func(i, j int) bool { return records[i].Created < records[j].Created })
-	data, err := json.Marshal(records)
+	data, err := encodeNativeDownloadIndex(manager.jobs)
 	if err != nil {
 		return err
 	}
-	if len(data) > 32<<20 {
+	if len(data) > nativeDownloadIndexMaxSize {
 		return errors.New("下载记录超过保存上限，原索引已保留")
 	}
 	if err = nativeDownloadWrite(filepath.Join(manager.root, "index.json"), data); err != nil {
@@ -217,8 +324,10 @@ func (manager *nativeDownloads) snapshot() ([]nativeDownloadJob, error) {
 	}
 	jobs := make([]nativeDownloadJob, 0, len(manager.jobs))
 	for _, record := range manager.jobs {
-		if nativeDownloadAvailable(record.nativeDownloadJob) {
-			jobs = append(jobs, record.nativeDownloadJob)
+		if record.Origin != nativePlaybackCacheOrigin && nativeDownloadAvailable(record.nativeDownloadJob) {
+			job := record.nativeDownloadJob
+			job.CanRestart = record.State == "failed" && record.FailureCount >= nativeDownloadRestartAfter
+			jobs = append(jobs, job)
 		}
 	}
 	sort.Slice(jobs, func(i, j int) bool {
@@ -275,8 +384,10 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 	}
 	added := []string{}
 	previous := map[string]nativeDownloadRecord{}
+	cache := input.CacheOwner != ""
+	var attached *nativeDownloadRecord
 	repaired := 0
-	tasks := manager.unarchivedCountLocked()
+	pending := manager.pendingCountLocked()
 	rollback := func() {
 		for id, old := range previous {
 			*manager.jobs[id] = old
@@ -292,44 +403,92 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 		}
 		id := nativeDownloadID(input.Drama.ID, entry.Index)
 		if existing := manager.jobs[id]; existing != nil {
-			if input.Force {
+			if cache {
+				if existing.Origin != nativePlaybackCacheOrigin {
+					return 0, nil
+				}
+				previous[id] = *existing
+				attached = existing
+				if existing.State == "paused" || existing.State == "removing" || existing.State == "failed" {
+					existing.State, existing.Error = manager.resumeState(*existing), ""
+					existing.RetryCount, existing.RetryAt = 0, 0
+					existing.cachedMedia = input.cachedMedia
+				}
+				break
+			}
+			if existing.Origin == nativePlaybackCacheOrigin {
+				previous[id] = *existing
+				existing.Origin = input.DownloadOrigin
+				existing.AutoWifiOnly, existing.AutoWindow = input.AutoWifiOnly, input.AutoWindow
+				existing.cacheOwners = nil
+				if existing.State == "paused" || existing.State == "removing" || existing.State == "failed" {
+					existing.State, existing.Error = manager.resumeState(*existing), ""
+					existing.RetryCount, existing.RetryAt = 0, 0
+				}
+				repaired++
+				continue
+			}
+			upgrade := existing.State == "queued" &&
+				downloadPriority(input.DownloadOrigin) > downloadPriority(existing.Origin)
+			if input.Force || upgrade {
 				if _, changed := previous[id]; !changed {
 					previous[id] = *existing
 				}
-				existing.Drama = MergeNativeDrama(existing.Drama, input.Drama)
+				if upgrade {
+					existing.Origin = input.DownloadOrigin
+					existing.AutoWifiOnly, existing.AutoWindow = input.AutoWifiOnly, input.AutoWindow
+				}
+				if input.Force {
+					existing.Drama = MergeNativeDrama(existing.Drama, input.Drama)
+				}
 			}
 			if input.Force && (existing.State == "failed" || existing.State == "completed" && !manager.localFilesValid(*existing)) {
-				if existing.Archived {
-					if tasks >= 5000 {
+				if existing.State == "completed" {
+					if pending >= nativeDownloadMaxPending {
 						rollback()
-						return 0, errors.New("下载任务已满，请先清理已完成任务")
+						return 0, errors.New("下载队列已满，请先等待完成或清理未完成任务")
 					}
-					tasks++
+					pending++
 				}
 				repaired++
 				existing.Chapter, existing.Quality = entry.Chapter, input.Quality
 				existing.State, existing.Error, existing.Archived = "queued", "", false
+				existing.RetryCount, existing.RetryAt = 0, 0
 			}
 			continue
 		}
-		if tasks >= 5000 {
+		if pending >= nativeDownloadMaxPending {
 			rollback()
-			return 0, errors.New("下载记录已满，请清理不再需要的任务")
+			return 0, errors.New("下载队列已满，请先等待完成或清理未完成任务")
 		}
-		manager.jobs[id] = &nativeDownloadRecord{nativeDownloadJob: nativeDownloadJob{
+		job := &nativeDownloadRecord{nativeDownloadJob: nativeDownloadJob{
 			ID: id, Drama: input.Drama, Chapter: entry.Chapter, Index: entry.Index,
-			Quality: input.Quality, State: "queued", Created: time.Now().UnixMilli()}}
+			Quality: input.Quality, State: "queued", Created: time.Now().UnixMilli(), cachedMedia: input.cachedMedia},
+			Origin: input.DownloadOrigin, AutoWifiOnly: input.AutoWifiOnly, AutoWindow: input.AutoWindow}
 		if manager.bySource {
-			manager.jobs[id].Folder = input.Drama.Source + "/" + id
+			job.Folder = input.Drama.Source + "/" + id
+		}
+		manager.jobs[id] = job
+		if cache {
+			attached = job
 		}
 		added = append(added, id)
-		tasks++
+		pending++
 	}
 	if err := manager.saveLocked(); err != nil {
 		rollback()
 		return 0, err
 	}
+	if attached != nil {
+		if attached.cacheOwners == nil {
+			attached.cacheOwners = make(map[string]bool)
+		}
+		attached.cacheOwners[input.CacheOwner] = true
+	}
 	manager.scheduleLocked()
+	if attached != nil {
+		return 1, nil
+	}
 	return len(added) + repaired, nil
 }
 
@@ -349,7 +508,7 @@ func (manager *nativeDownloads) control(id, action string) error {
 	switch action {
 	case "pauseAll", "resumeAll", "retryAll", "pauseSource":
 		for _, job := range manager.jobs {
-			if !nativeDownloadAvailable(job.nativeDownloadJob) || action == "pauseSource" && job.Drama.Source != id {
+			if job.Origin == nativePlaybackCacheOrigin || !nativeDownloadAvailable(job.nativeDownloadJob) || action == "pauseSource" && job.Drama.Source != id {
 				continue
 			}
 			if action != "resumeAll" && action != "retryAll" && (job.State == "queued" || job.State == "downloading") {
@@ -360,11 +519,12 @@ func (manager *nativeDownloads) control(id, action string) error {
 			if (action == "resumeAll" || action == "retryAll") && (job.State == "paused" || job.State == "failed") {
 				remember(job)
 				job.State, job.Error, job.Archived = manager.resumeState(*job), "", false
+				job.RetryCount, job.RetryAt = 0, 0
 			}
 		}
-	case "pause", "resume", "retry", "remove", "archive", "restore":
+	case "pause", "resume", "retry", "restart", "remove", "archive", "restore":
 		job := manager.jobs[id]
-		if job == nil {
+		if job == nil || job.Origin == nativePlaybackCacheOrigin {
 			return errors.New("下载任务不存在，请刷新列表")
 		}
 		if !nativeDownloadAvailable(job.nativeDownloadJob) {
@@ -376,9 +536,6 @@ func (manager *nativeDownloads) control(id, action string) error {
 			if job.State != "completed" {
 				return errors.New("只能清理已完成的下载任务，未完成的分集请先暂停或取消")
 			}
-			if action == "restore" && job.Archived && manager.unarchivedCountLocked() >= 5000 {
-				return errors.New("下载任务已满，请先清理其他已完成任务；视频仍保留")
-			}
 			job.Archived = action == "archive"
 		case "pause":
 			if job.State == "queued" || job.State == "downloading" {
@@ -388,7 +545,15 @@ func (manager *nativeDownloads) control(id, action string) error {
 		case "resume", "retry":
 			if job.State == "paused" || job.State == "failed" {
 				job.State, job.Error, job.Archived = manager.resumeState(*job), "", false
+				job.RetryCount, job.RetryAt = 0, 0
 			}
+		case "restart":
+			if job.State != "failed" || job.FailureCount < nativeDownloadRestartAfter {
+				return errors.New("请先继续下载，多次失败后可重新下载")
+			}
+			job.RestartPending = true
+			job.State, job.Error, job.Archived = "queued", "", false
+			job.RetryCount, job.RetryAt = 0, 0
 		case "remove":
 			job.State, job.Error = "removing", ""
 			cancelIDs = append(cancelIDs, id)
@@ -447,26 +612,144 @@ func (manager *nativeDownloads) normalizeControl(id, action string) (string, str
 	return action, id
 }
 
+func downloadPriority(origin string) int {
+	switch origin {
+	case nativePlaybackCacheOrigin:
+		return 2
+	case "watch":
+		return 1
+	case "follow":
+		return -1
+	default:
+		return 0
+	}
+}
+
+func higherDownloadPriority(a, b *nativeDownloadRecord) bool {
+	if aPriority, bPriority := downloadPriority(a.Origin), downloadPriority(b.Origin); aPriority != bPriority {
+		return aPriority > bPriority
+	}
+	if a.Created != b.Created {
+		return a.Created < b.Created
+	}
+	return a.Index < b.Index
+}
+
+func (manager *nativeDownloads) updateAutomaticConditions(onWifi, charging bool) {
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	manager.onWifi, manager.charging = onWifi, charging
+	manager.conditionsAt = time.Now()
+	manager.scheduleLocked()
+}
+
+func (manager *nativeDownloads) automaticAllowed(job *nativeDownloadRecord, now time.Time) bool {
+	if job.Origin == "" {
+		return true
+	}
+	fresh := now.Sub(manager.conditionsAt) <= 90*time.Second
+	if job.AutoWifiOnly && !(fresh && manager.onWifi) {
+		return false
+	}
+	night := now.Hour() >= 23 || now.Hour() < 7
+	switch job.AutoWindow {
+	case "night":
+		return night
+	case "charging":
+		return fresh && manager.charging
+	case "nightOrCharging":
+		return night || fresh && manager.charging
+	}
+	return true
+}
+
 func (manager *nativeDownloads) scheduleLocked() {
+	if manager.retryTimer != nil {
+		manager.retryTimer.Stop()
+		manager.retryTimer = nil
+	}
 	if manager.moving {
 		return
 	}
-	for len(manager.active) < max(1, manager.concurrency) {
+	now := time.Now()
+	var nextWake time.Time
+	scheduleWake := func(at time.Time) {
+		if nextWake.IsZero() || at.Before(nextWake) {
+			nextWake = at
+		}
+	}
+	deferredActive := false
+	for id, cancel := range manager.active {
+		job := manager.jobs[id]
+		if job == nil || job.State != "downloading" ||
+			job.Origin == "" || !job.AutoWifiOnly && (job.AutoWindow == "" || job.AutoWindow == "anytime") {
+			continue
+		}
+		if manager.automaticAllowed(job, now) {
+			scheduleWake(now.Add(30 * time.Second))
+			continue
+		}
+		job.State = "queued"
+		deferredActive = true
+		cancel()
+	}
+	if deferredActive {
+		_ = manager.saveLocked()
+	}
+	defer func() {
+		if !nextWake.IsZero() {
+			manager.retryTimer = time.AfterFunc(time.Until(nextWake), func() {
+				manager.mu.Lock()
+				defer manager.mu.Unlock()
+				manager.scheduleLocked()
+			})
+		}
+	}()
+	for {
+		full := len(manager.active) >= max(1, manager.concurrency)
+		if len(manager.active) > max(1, manager.concurrency) {
+			return
+		}
 		var next *nativeDownloadRecord
 		for _, candidate := range manager.jobs {
+			if full && candidate.Origin != nativePlaybackCacheOrigin {
+				continue
+			}
 			if candidate.State != "queued" || manager.active[candidate.ID] != nil || !nativeDownloadAvailable(candidate.nativeDownloadJob) {
 				continue
 			}
-			if next == nil || candidate.Created < next.Created ||
-				(candidate.Created == next.Created && candidate.Index < next.Index) {
+			if !manager.automaticAllowed(candidate, now) {
+				if candidate.AutoWindow != "" && candidate.AutoWindow != "anytime" {
+					scheduleWake(now.Add(30 * time.Second))
+				}
+				continue
+			}
+			if candidate.RetryAt > now.UnixMilli() {
+				scheduleWake(time.UnixMilli(candidate.RetryAt))
+				continue
+			}
+			if next == nil || higherDownloadPriority(candidate, next) {
 				next = candidate
 			}
 		}
 		if next == nil {
 			return
 		}
+		if next.Origin != "" && (next.AutoWifiOnly || next.AutoWindow != "" && next.AutoWindow != "anytime") {
+			scheduleWake(now.Add(30 * time.Second))
+		}
+		if next.RestartPending {
+			if err := os.RemoveAll(manager.jobDirectory(next.nativeDownloadJob)); err != nil {
+				next.State, next.Error = "failed", "无法清除旧下载文件，请稍后重试"
+				_ = manager.saveLocked()
+				continue
+			}
+			next.RestartPending, next.FailureCount = false, 0
+			next.File, next.Key, next.cachedMedia = "", "", nil
+			next.Bytes, next.Total, next.Progress = 0, 0, 0
+		}
 		ctx, cancel := context.WithCancel(withProxySource(context.Background(), next.Drama.Source))
-		next.State, next.Error = "downloading", ""
+		next.State, next.Error, next.RetryAt = "downloading", "", 0
 		manager.active[next.ID] = cancel
 		if err := manager.saveLocked(); err != nil {
 			next.State, next.Error = "failed", err.Error()
@@ -519,12 +802,20 @@ func (manager *nativeDownloads) run(ctx context.Context, job nativeDownloadJob) 
 		record.File, record.Key, record.ActualQuality = result.file, result.key, result.quality
 		record.Revision++
 		record.Error = ""
+		record.RetryCount, record.RetryAt = 0, 0
+	case record.State == "downloading" && !interrupted &&
+		record.RetryCount < 3 && retryableDownloadError(err):
+		delay := 5 * time.Second * time.Duration(1<<record.RetryCount)
+		record.RetryCount++
+		record.RetryAt = time.Now().Add(delay).UnixMilli()
+		record.State, record.Error = "queued", ""
 	case record.State == "downloading":
 		record.State = "failed"
 		if interrupted {
 			record.Error = "下载已中断，点击重试可继续"
 		} else {
 			record.Error = PublicError(err).Error()
+			record.FailureCount = min(nativeDownloadRestartAfter, record.FailureCount+1)
 		}
 	}
 	if saveErr := manager.saveLocked(); saveErr != nil && manager.jobs[job.ID] != nil {
@@ -534,25 +825,40 @@ func (manager *nativeDownloads) run(ctx context.Context, job nativeDownloadJob) 
 }
 
 func (manager *nativeDownloads) transfer(ctx context.Context, job nativeDownloadJob) (nativeDownloadResult, error) {
+	var failure error
+	if job.cachedMedia != nil {
+		result, err := manager.transferMedia(ctx, job, *job.cachedMedia)
+		if err == nil || ctx.Err() != nil || retryableDownloadError(err) {
+			return result, err
+		}
+		failure = err
+	}
 	media, err := manager.resolve(ctx, job)
 	if err != nil {
 		return nativeDownloadResult{}, err
 	}
 	choices := nativePlaybackChoices(media, job.Quality).media
-	if len(choices) == 0 {
-		return nativeDownloadResult{}, errors.New("该集没有可用的下载地址")
-	}
-	var result nativeDownloadResult
 	for _, option := range choices[:min(3, len(choices))] {
-		if err = ctx.Err(); err != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return nativeDownloadResult{}, err
 		}
-		result, err = manager.transferMedia(ctx, job, option)
-		if err == nil {
-			return result, nil
+		if job.cachedMedia != nil && option.URL == job.cachedMedia.URL && option.Quality == job.cachedMedia.Quality &&
+			option.Playlist == job.cachedMedia.Playlist && option.Referer == job.cachedMedia.Referer && option.Credentials == job.cachedMedia.Credentials &&
+			bytes.Equal(option.CENCKey, job.cachedMedia.CENCKey) && bytes.Equal(option.HLSKey, job.cachedMedia.HLSKey) {
+			continue
+		}
+		result, err := manager.transferMedia(ctx, job, option)
+		if err == nil || retryableDownloadError(err) {
+			return result, err
+		}
+		if failure == nil || !errors.Is(err, errNativeDownloadMediaChanged) {
+			failure = err
 		}
 	}
-	return nativeDownloadResult{}, err
+	if failure == nil {
+		failure = errors.New("该集没有可用的下载地址")
+	}
+	return nativeDownloadResult{}, failure
 }
 
 func (manager *nativeDownloads) danmakuFile(id string) string {
@@ -576,7 +882,7 @@ func (manager *nativeDownloads) localPlan(drama string, index int) (nativePlan, 
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	record := manager.jobs[nativeDownloadID(drama, index)]
-	if record == nil {
+	if record == nil || record.Origin == nativePlaybackCacheOrigin {
 		return nativePlan{}, false, nil
 	}
 	if !nativeDownloadAvailable(record.nativeDownloadJob) {
@@ -602,6 +908,19 @@ func (manager *nativeDownloads) localPlan(drama string, index int) (nativePlan, 
 		Qualities: []int{}, Headers: map[string]string{}, RouteCount: 1}, true, nil
 }
 
-func nativeDownloadError(status int) error {
-	return fmt.Errorf("媒体服务器返回 HTTP %d，请稍后重试", status)
+type nativeDownloadError int
+
+func (status nativeDownloadError) Error() string {
+	return fmt.Sprintf("媒体服务器返回 HTTP %d，请稍后重试", int(status))
+}
+
+func retryableDownloadError(err error) bool {
+	var status nativeDownloadError
+	if errors.As(err, &status) {
+		return status == 408 || status == 429 || status == 500 ||
+			status == 502 || status == 503 || status == 504
+	}
+	var network net.Error
+	return errors.As(err, &network) && network.Timeout() ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
 }

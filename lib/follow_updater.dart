@@ -114,6 +114,20 @@ class FollowUpdater {
     _running = true;
     try {
       final checks = store.followChecks;
+      final downloads =
+          store.canDownload &&
+          repository.supportsDownloads &&
+          store.downloadPreferences.followUpdates;
+      final cursor = downloads ? store.followDownloadCursor : <String, int>{};
+      if (downloads) {
+        final favorites = store.favorites;
+        final keys = favorites.map((drama) => drama.id).toSet();
+        cursor.removeWhere((id, _) => !keys.contains(id));
+        for (final drama in favorites) {
+          cursor.putIfAbsent(drama.id, () => max(0, drama.episodes));
+        }
+        await store.saveFollowDownloadCursor(cursor);
+      }
       final updates = <Drama>[];
       final seasons = <String, List<DramaSeason>>{};
       final never = DateTime.fromMillisecondsSinceEpoch(_never);
@@ -147,8 +161,73 @@ class FollowUpdater {
       if (updates.isNotEmpty) await store.refreshDramas(updates);
       if (seasons.isNotEmpty) await store.observeFollowSeasonsBatch(seasons);
       await store.saveFollowChecks(checks, epoch: _epoch);
+      if (downloads && _valid) await _downloadNewEpisodes(cursor);
     } finally {
       _running = false;
+    }
+  }
+
+  Future<void> _downloadNewEpisodes(Map<String, int> cursor) async {
+    if (!await store.downloadPreferences.canStartAutomatic(_clock())) return;
+    final pending = store.favorites
+        .where((drama) {
+          final baseline = cursor[drama.id];
+          return baseline != null && drama.episodes > baseline;
+        })
+        .take(limit);
+    for (final drama in pending) {
+      if (!_valid ||
+          !store.canDownload ||
+          !store.downloadPreferences.followUpdates) {
+        return;
+      }
+      final baseline = cursor[drama.id]!;
+      if (baseline == 0) {
+        cursor[drama.id] = drama.episodes;
+        await store.saveFollowDownloadCursor(cursor);
+        continue;
+      }
+      try {
+        final fresh = await repository.detail(drama);
+        if (!_valid ||
+            !store.canDownload ||
+            !store.downloadPreferences.followUpdates) {
+          return;
+        }
+        if (!store.isFavorite(drama.id) || !store.allowsSource(drama.source)) {
+          continue;
+        }
+        final preferences = store.downloadPreferences;
+        if (!await preferences.canStartAutomatic(_clock()) || !_valid) return;
+        if (fresh.drama.id != drama.id || fresh.drama.source != drama.source) {
+          continue;
+        }
+        final available = {
+          for (final episode in fresh.episodes)
+            if (episode.number > baseline) episode.number: episode,
+        };
+        if (available.isEmpty) continue;
+        final numbers = available.keys.toList()..sort();
+        final batch = numbers.take(500).toList();
+        final playable = [
+          for (final number in batch)
+            if (preferences.includeVip || !available[number]!.vip)
+              available[number]!,
+        ];
+        if (playable.isNotEmpty) {
+          await repository.enqueueAutomaticDownloads(
+            fresh,
+            playable,
+            quality: preferences.quality,
+            followUpdate: true,
+          );
+        }
+        if (!_valid) return;
+        cursor[drama.id] = batch.last;
+        await store.saveFollowDownloadCursor(cursor);
+      } catch (_) {
+        // Retain the cursor so the next follow check can retry this series.
+      }
     }
   }
 

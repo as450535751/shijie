@@ -6,9 +6,11 @@ import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
 import '../../drama_details.dart';
+import '../../episode_routes.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/episode_layout_button.dart';
 import 'poster_glow.dart';
 
 const _background = Color(0xFF101015);
@@ -16,7 +18,7 @@ const _accent = Color(0xFF8C7BFF);
 const _focusText = Color(0xFF121216);
 const _scoreColor = Color(0xFFF5C451);
 const _inset = 48.0;
-const _columns = 10;
+const _gridColumns = 10;
 const _cellHeight = 48.0;
 const _rowGap = 10.0;
 const _columnGap = 8.0;
@@ -67,7 +69,7 @@ TextStyle _text(
   return (stops, colors);
 }
 
-enum _Row { actions, seasons, ranges, grid }
+enum _Row { actions, seasons, layout, ranges, grid }
 
 class TelevisionDetail extends StatefulWidget {
   const TelevisionDetail({
@@ -79,6 +81,7 @@ class TelevisionDetail extends StatefulWidget {
     required this.onEpisode,
     required this.onSeason,
     required this.onDescription,
+    this.onSearch,
     this.onOtherFollows,
   });
   final DramaDetails details;
@@ -88,6 +91,7 @@ class TelevisionDetail extends StatefulWidget {
   final ValueChanged<int> onEpisode;
   final ValueChanged<DramaSeason> onSeason;
   final VoidCallback onDescription;
+  final VoidCallback? onSearch;
   final VoidCallback? onOtherFollows;
 
   @override
@@ -103,6 +107,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   int _action = 0;
   int? _season;
   int _range = 0;
+  bool _episodesSingleColumn = false;
   int _top = 0;
   int? _cell;
   Object? _located;
@@ -124,12 +129,10 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   int get _rangeCount => (_episodes.length / _rangeSize).ceil();
   int get _start => _range * _rangeSize;
   int get _end => math.min(_start + _rangeSize, _episodes.length);
+  int get _columns => _episodesSingleColumn ? 1 : _gridColumns;
   int get _rows => ((_end - _start) / _columns).ceil();
   int get _maxTop => math.max(0, _rows - 2);
-  int get _actionCount =>
-      2 +
-      (widget.onOtherFollows == null ? 0 : 1) +
-      (_details.drama.description.isEmpty ? 0 : 1);
+  int get _actionCount => _actionItems.length;
 
   int get _seasonIndex =>
       _season ??
@@ -143,6 +146,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   List<_Row> get _available => [
     _Row.actions,
     if (_seasoned) _Row.seasons,
+    if (_episodes.isNotEmpty) _Row.layout,
     if (_ranged) _Row.ranges,
     if (_episodes.isNotEmpty) _Row.grid,
   ];
@@ -296,6 +300,8 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         _action = (_action + delta).clamp(0, _actionCount - 1);
       case _Row.seasons:
         _season = (_seasonIndex + delta).clamp(0, _details.seasons.length - 1);
+      case _Row.layout:
+        break;
       case _Row.ranges:
         final range = (_range + delta).clamp(0, _rangeCount - 1);
         if (range != _range) {
@@ -330,12 +336,24 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         _actionItems[_action].$5();
       case _Row.seasons:
         widget.onSeason(_details.seasons[_seasonIndex]);
+      case _Row.layout:
+        _toggleEpisodeLayout();
       case _Row.ranges:
         _move(() => _enter(_Row.grid));
       case _Row.grid:
         widget.onEpisode(_cell!);
     }
   }
+
+  void _toggleEpisodeLayout() => _move(() {
+    final anchor = [_cell, _details.currentIndex].firstWhere(
+      (index) => index != null && _visible(index),
+      orElse: () => _start + _top * _columns,
+    )!;
+    _row = _Row.layout;
+    _episodesSingleColumn = !_episodesSingleColumn;
+    _top = ((anchor - _start) ~/ _columns).clamp(0, _maxTop);
+  });
 
   void _tap(_Row row, int index) {
     _move(() {
@@ -345,6 +363,8 @@ class TelevisionDetailState extends State<TelevisionDetail> {
           _action = index;
         case _Row.seasons:
           _season = index;
+        case _Row.layout:
+          break;
         case _Row.ranges:
           _range = index;
           _top = 0;
@@ -525,8 +545,11 @@ class TelevisionDetailState extends State<TelevisionDetail> {
           ),
         )
       else ...[
-        if (_ranged)
-          Padding(padding: const EdgeInsets.only(top: 12), child: _rangeTabs()),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(_inset, 6, _inset, 0),
+          child: _episodeHeader(),
+        ),
+        if (_ranged) _rangeTabs(),
         Padding(
           padding: const EdgeInsets.fromLTRB(_inset, 12, _inset, 0),
           child: _grid(),
@@ -692,6 +715,8 @@ class TelevisionDetailState extends State<TelevisionDetail> {
           20.0,
           onOtherFollows,
         ),
+      if (widget.onSearch case final onSearch?)
+        (Icons.search_rounded, tr('搜索'), FontWeight.w500, 20.0, onSearch),
       if (_details.drama.description.isNotEmpty)
         (
           Icons.notes_rounded,
@@ -818,6 +843,36 @@ class TelevisionDetailState extends State<TelevisionDetail> {
     );
   }
 
+  Widget _episodeHeader() {
+    final focused = _focused(_Row.layout);
+    return Row(
+      children: [
+        Expanded(child: Text(tr('选集'), style: _text(16, 20, Colors.white))),
+        Tooltip(
+          message: episodeLayoutTooltip(_episodesSingleColumn),
+          child: Semantics(
+            button: true,
+            focused: focused,
+            child: _Surface(
+              focused: focused,
+              scale: 1.06,
+              color: Colors.transparent,
+              radius: 12,
+              height: 28,
+              padding: 10,
+              onTap: _toggleEpisodeLayout,
+              child: Icon(
+                episodeLayoutIcon(_episodesSingleColumn),
+                size: 20,
+                color: focused ? _focusText : Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _rangeTabs() {
     final focusedRow = _focused(_Row.ranges);
     final wide = _episodes.length > 200;
@@ -903,10 +958,14 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   Widget _grid() {
     final current = _details.currentIndex;
     final focusedRow = _focused(_Row.grid);
+    final routeLabels = {
+      for (final route in _details.routes)
+        for (final entry in route.entries) entry.index: entry.label,
+    };
     return SizedBox(
       height: _cellHeight * 3 + _rowGap * 2,
       child: TweenAnimationBuilder<double>(
-        key: ValueKey((_details.drama.id, _range)),
+        key: ValueKey((_details.drama.id, _range, _episodesSingleColumn)),
         tween: Tween(end: _top.toDouble()),
         duration: _focusDuration,
         curve: Curves.easeOut,
@@ -933,6 +992,13 @@ class TelevisionDetailState extends State<TelevisionDetail> {
                           child: switch (_start + row * _columns + column) {
                             final index when index < _end => _EpisodeTile(
                               episode: _episodes[index],
+                              label:
+                                  routeLabels[index] ??
+                                  episodeLabelWithoutRoute(
+                                    _episodes[index].title,
+                                    _episodes[index].number,
+                                  ),
+                              singleColumn: _episodesSingleColumn,
                               focused: focusedRow && _cell == index,
                               current: index == current,
                               watched: current != null && index < current,
@@ -1010,12 +1076,16 @@ class _Surface extends StatelessWidget {
 class _EpisodeTile extends StatelessWidget {
   const _EpisodeTile({
     required this.episode,
+    required this.label,
+    required this.singleColumn,
     required this.focused,
     required this.current,
     required this.watched,
     required this.onTap,
   });
   final Episode episode;
+  final String label;
+  final bool singleColumn;
   final bool focused;
   final bool current;
   final bool watched;
@@ -1024,7 +1094,7 @@ class _EpisodeTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _Surface(
     focused: focused,
-    scale: 1.1,
+    scale: singleColumn ? 1.025 : 1.1,
     color: Colors.white.withValues(alpha: .07),
     radius: 8,
     height: _cellHeight,
@@ -1032,20 +1102,32 @@ class _EpisodeTile extends StatelessWidget {
     child: Stack(
       fit: StackFit.expand,
       children: [
-        Center(
-          child: Text(
-            '${episode.number}',
-            style: _text(
-              17,
-              22,
-              focused
-                  ? _focusText
-                  : current
-                  ? Colors.white
-                  : watched
-                  ? const Color(0xFF85859A)
-                  : const Color(0xFFD2D2DC),
-              current ? FontWeight.w700 : FontWeight.w500,
+        Align(
+          alignment: singleColumn ? Alignment.centerLeft : Alignment.center,
+          child: Padding(
+            padding: singleColumn
+                ? EdgeInsets.fromLTRB(episode.vip ? 30 : 14, 0, 16, 0)
+                : EdgeInsets.zero,
+            child: Text(
+              episodePanelLabel(
+                label,
+                episode.number,
+                singleColumn: singleColumn,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: _text(
+                17,
+                22,
+                focused
+                    ? _focusText
+                    : current
+                    ? Colors.white
+                    : watched
+                    ? const Color(0xFF85859A)
+                    : const Color(0xFFD2D2DC),
+                current ? FontWeight.w700 : FontWeight.w500,
+              ),
             ),
           ),
         ),

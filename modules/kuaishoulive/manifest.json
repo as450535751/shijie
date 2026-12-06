@@ -2,12 +2,13 @@
   "id": "kuaishoulive",
   "name": "快手直播",
   "version": "1.0.1",
+  "description": "快手直播，支持游戏与娱乐分区、分页、主播搜索、清晰度、开播状态与断流恢复。",
   "runtime": "js",
   "api": 1,
   "adult": false,
-  "description": "公开推荐直播与备用线路。",
   "capabilities": [
-    "live"
+    "live",
+    "account"
   ],
   "group": "live",
   "groupName": "直播",
@@ -15,6 +16,9 @@
   "baseUrl": "https://live.kuaishou.com",
   "allowEmptyCatalog": true,
   "hosts": [
-    "live.kuaishou.com"
+    "live.kuaishou.com",
+    "*.kuaishou.com",
+    "*.yximgs.com",
+    "*.kwimgs.com"
   ]
 }

@@ -7,6 +7,7 @@ import '../../app_language.dart';
 import '../../local_store.dart';
 import '../../resource_settings_editor.dart';
 import '../app_scope.dart';
+import '../theme/operation_skin.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../users/users_view.dart';
@@ -142,6 +143,9 @@ class _SettingsPageState extends State<SettingsPage> {
     '画质': SettingsGroup.playback,
     '解码': SettingsGroup.playback,
     '预开': SettingsGroup.playback,
+    '预加载': SettingsGroup.playback,
+    '自动追剧': SettingsGroup.playback,
+    '保存历史': SettingsGroup.playback,
     '自动下一集': SettingsGroup.playback,
     '换线路': SettingsGroup.playback,
     '横屏': SettingsGroup.playback,
@@ -377,56 +381,60 @@ class _SettingsPageState extends State<SettingsPage> {
     final television = scope.television;
     return Scaffold(
       appBar: AppBar(title: Text(tr('设置'))),
-      body: ListenableBuilder(
-        listenable: widget.store,
-        builder: (context, _) {
-          final query = _query;
-          final results = _searchResults(query);
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-            children: [
-              _searchField(television: television),
-              if (query.isEmpty)
-                GroupCard(
-                  spacing: 6,
-                  children: [
-                    for (final group in SettingsGroup.values)
-                      if (group.visibleFor(television: television))
+      body: OperationBackdrop(
+        child: ListenableBuilder(
+          listenable: widget.store,
+          builder: (context, _) {
+            final query = _query;
+            final results = _searchResults(query);
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+              children: [
+                _searchField(television: television),
+                if (query.isEmpty)
+                  GroupCard(
+                    spacing: 6,
+                    children: [
+                      for (final group in SettingsGroup.values)
+                        if (group.visibleFor(television: television))
+                          SettingsTile(
+                            icon: group.icon,
+                            title: group.label,
+                            subtitle: _summary(group),
+                            minHeight: 72,
+                            onTap: () => _openGroup(group),
+                          ),
+                    ],
+                  )
+                else if (results.isEmpty)
+                  const Center(
+                    child: Padding(
+                      padding: EdgeInsets.only(top: 48),
+                      child: Text('没有匹配的设置项'),
+                    ),
+                  )
+                else
+                  GroupCard(
+                    spacing: 6,
+                    children: [
+                      for (final group in results)
                         SettingsTile(
                           icon: group.icon,
                           title: group.label,
                           subtitle: _summary(group),
-                          onTap: () => _openGroup(group),
+                          minHeight: 72,
+                          onTap: () {
+                            _search.clear();
+                            setState(() => _query = '');
+                            _openGroup(group);
+                          },
                         ),
-                  ],
-                )
-              else if (results.isEmpty)
-                const Center(
-                  child: Padding(
-                    padding: EdgeInsets.only(top: 48),
-                    child: Text('没有匹配的设置项'),
+                    ],
                   ),
-                )
-              else
-                GroupCard(
-                  spacing: 6,
-                  children: [
-                    for (final group in results)
-                      SettingsTile(
-                        icon: group.icon,
-                        title: group.label,
-                        subtitle: _summary(group),
-                        onTap: () {
-                          _search.clear();
-                          setState(() => _query = '');
-                          _openGroup(group);
-                        },
-                      ),
-                  ],
-                ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -435,9 +443,11 @@ class _SettingsPageState extends State<SettingsPage> {
     context,
     (_) => Scaffold(
       appBar: AppBar(title: Text(group.label)),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        children: [_section(group)],
+      body: OperationBackdrop(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          children: [_section(group)],
+        ),
       ),
     ),
   );
@@ -455,36 +465,38 @@ class _SettingsPageState extends State<SettingsPage> {
         }
       },
       child: Scaffold(
-        body: SafeArea(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                width: 280,
-                child: Focus(
-                  canRequestFocus: false,
-                  skipTraversal: true,
-                  onKeyEvent: (_, event) => _onGroupsKey(event),
-                  child: FocusScope(
-                    node: _groupsScope,
-                    child: _groupList(television),
+        body: OperationBackdrop(
+          child: SafeArea(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: 280,
+                  child: Focus(
+                    canRequestFocus: false,
+                    skipTraversal: true,
+                    onKeyEvent: (_, event) => _onGroupsKey(event),
+                    child: FocusScope(
+                      node: _groupsScope,
+                      child: _groupList(television),
+                    ),
                   ),
                 ),
-              ),
-              Expanded(
-                child: Focus(
-                  canRequestFocus: false,
-                  skipTraversal: true,
-                  onFocusChange: (focused) =>
-                      setState(() => _detailFocused = focused),
-                  onKeyEvent: (_, event) => _onDetailKey(event),
-                  child: FocusScope(
-                    node: _detailScope,
-                    child: _detail(television),
+                Expanded(
+                  child: Focus(
+                    canRequestFocus: false,
+                    skipTraversal: true,
+                    onFocusChange: (focused) =>
+                        setState(() => _detailFocused = focused),
+                    onKeyEvent: (_, event) => _onDetailKey(event),
+                    child: FocusScope(
+                      node: _detailScope,
+                      child: _detail(television),
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

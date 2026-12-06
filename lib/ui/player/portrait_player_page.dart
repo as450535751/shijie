@@ -10,15 +10,18 @@ import '../../local_store.dart';
 import '../../models.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
+import '../search/player_search.dart';
 import '../../desktop_player_bindings.dart';
 import '../app_scope.dart';
 import '../downloads/download_actions.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import '../widgets/contained_slider.dart';
+import '../widgets/episode_layout_button.dart';
 import '../widgets/follow_button.dart';
 import 'danmaku_overlay.dart';
 import 'episode_grid.dart';
+import 'exploration_player_controls.dart';
 import 'fade_presence.dart';
 import 'mini_player.dart';
 import 'playback_sheets.dart';
@@ -43,12 +46,14 @@ class PortraitPlayerPage extends StatefulWidget {
     this.onFullscreen,
     this.onShortcutFullscreen,
     this.onMiniWindow,
+    this.exploration,
   });
   final LocalStore store;
   final PlaybackHandle handle;
   final VoidCallback? onFullscreen;
   final VoidCallback? onShortcutFullscreen;
   final VoidCallback? onMiniWindow;
+  final ExplorationPlayerControls? exploration;
 
   @override
   State<PortraitPlayerPage> createState() => _PortraitPlayerPageState();
@@ -56,11 +61,20 @@ class PortraitPlayerPage extends StatefulWidget {
 
 class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     with WidgetsBindingObserver {
-  late final _pages = PageController(initialPage: _session.index);
+  late final _pages = PageController(initialPage: _currentPage);
   late final _inputs = PlayerInputController(
     session: () => _session,
     scope: PlayerInputScope.portrait,
-    onFullscreen: widget.onShortcutFullscreen ?? widget.onFullscreen,
+    onFullscreen:
+        widget.exploration != null ||
+            widget.onShortcutFullscreen != null ||
+            widget.onFullscreen != null
+        ? () =>
+              (widget.exploration?.onOrientation ??
+                      widget.onShortcutFullscreen ??
+                      widget.onFullscreen)
+                  ?.call()
+        : null,
     onHint: _say,
   );
   final List<StreamSubscription<dynamic>> _subscriptions = [];
@@ -76,6 +90,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   bool _dragging = false;
   double? _seekValue;
   double? _seekTarget;
+  SeekDragHaptic? _seekHaptic;
   Timer? _seekTimer;
   Uint8List? _seekPreview;
   Timer? _previewTimer;
@@ -83,6 +98,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   Timer? _idleTimer;
   bool _idle = false;
   bool _quietSwitch = false;
+  bool _episodesSingleColumn = false;
   late bool _lastPaused = _session.paused;
   late int _lastIndex = _session.index;
   bool _immersive = false;
@@ -154,11 +170,11 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
 
   void _changed() {
     _bind();
-    if (_holding && _session.index != _heldIndex) _pressEnd();
+    if (_holding && _session.index != _heldIndex) _pressEnd(commit: false);
     if (!_scrolling &&
         _pages.hasClients &&
-        _pages.page?.round() != _session.index) {
-      _pages.jumpToPage(_session.index);
+        _pages.page?.round() != _currentPage) {
+      _pages.jumpToPage(_currentPage);
     }
     _refresh();
   }
@@ -182,7 +198,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           _session.loading && !_quietSwitch);
 
   void _lock() {
-    if (_holding) _pressEnd();
+    if (_holding) _pressEnd(commit: false);
     unawaited(HapticFeedback.selectionClick());
     _session.setLocked(true);
     _say(tr('已锁定，点屏幕显示锁图标'));
@@ -251,6 +267,11 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     });
   }
 
+  bool get _scrollEpisodes =>
+      widget.exploration == null ? true : !widget.exploration!.following;
+  List<int> get _pageIndices => _session.activeEpisodeIndices;
+  int get _currentPage => math.max(0, _pageIndices.indexOf(_session.index));
+
   bool _scrolled(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     final metrics = notification.metrics;
@@ -270,10 +291,12 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     } else if (notification is ScrollEndNotification) {
       final page = (metrics.pixels / metrics.viewportDimension).round();
       if (_scrolling) setState(() => _scrolling = false);
-      if (page != _session.index &&
+      final indices = _pageIndices;
+      if (_scrollEpisodes &&
           page >= 0 &&
-          page < _session.detail.episodes.length) {
-        unawaited(_session.play(page));
+          page < indices.length &&
+          indices[page] != _session.index) {
+        unawaited(_session.play(indices[page]));
         setState(_wake);
       }
     }
@@ -311,7 +334,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     if (_session.locked) return;
     _pointers[event.pointer] = event.position;
     if (_pointers.length != 2) return;
-    if (_holding) _pressEnd();
+    if (_holding) _pressEnd(commit: false);
     setState(() {
       _pinchFrom = math.max(_span, 1);
       _pinchBase = _zoom;
@@ -367,20 +390,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     _say(target == VideoFit.crop ? tr('画面比例：裁切，双指捏合恢复') : tr('画面比例：自动'));
   }
 
-  void _pressStart(LongPressStartDetails details, double width) {
-    final x = details.localPosition.dx;
-    if (x < width / 5 || x > width * 4 / 5) {
-      if (!_session.boostLocked) _session.holdBoost();
-      unawaited(HapticFeedback.selectionClick());
-      setState(() {
-        _holding = true;
-        _heldIndex = _session.index;
-        _lockArmed = false;
-      });
-    } else {
-      unawaited(HapticFeedback.selectionClick());
-      unawaited(_openSettings());
-    }
+  void _pressStart() {
+    if (!_session.boostLocked) _session.holdBoost();
+    unawaited(HapticFeedback.selectionClick());
+    setState(() {
+      _holding = true;
+      _heldIndex = _session.index;
+      _lockArmed = false;
+    });
   }
 
   void _pressMove(LongPressMoveUpdateDetails details) {
@@ -395,9 +412,9 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     }
   }
 
-  void _pressEnd() {
+  void _pressEnd({bool commit = true}) {
     if (!_holding) return;
-    if (_lockArmed) {
+    if (commit && _lockArmed) {
       _session.setBoostLocked(!_session.boostLocked);
     } else if (!_session.boostLocked) {
       _session.endBoost();
@@ -430,9 +447,52 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     ),
   );
 
+  Future<void> _openSynopsis() => _sheet(
+    (context) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SheetHeader(
+          children: [
+            Expanded(child: Text(tr('简介'), style: sheetTitle)),
+            IconButton(
+              onPressed: () =>
+                  openPlayerSearch(context, _session, alternateSource: true),
+              tooltip: tr('全局搜索'),
+              icon: const Icon(Icons.search_rounded),
+            ),
+            IconButton(
+              onPressed: () => Navigator.pop(context),
+              tooltip: tr('关闭'),
+              icon: const Icon(Icons.close_rounded),
+            ),
+          ],
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+            children: [
+              Text(
+                _session.detail.drama.title,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                _session.detail.drama.description.isEmpty
+                    ? tr('暂无简介')
+                    : _session.detail.drama.description,
+              ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+
   Future<void> _openEpisodes() => _sheet(
     (_) => EpisodeSheet(
       session: _session,
+      initialSingleColumn: _episodesSingleColumn,
+      onLayoutChanged: (value) => _episodesSingleColumn = value,
       onSeasons: () => unawaited(_openSeasons()),
       canDownload:
           AppScope.of(context).repository.supportsDownloads &&
@@ -482,13 +542,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       child: Theme(
         data: dark,
         child: DesktopPlayerShortcuts(
-          store: widget.store,
           controller: _inputs,
           repeatSeek: false,
           child: PopScope(
             canPop: !_session.locked,
             onPopInvokedWithResult: (didPop, _) {
-              if (!didPop) _say(tr('已锁定，点屏幕显示锁图标'));
+              if (!didPop && _session.locked) {
+                _say(tr('已锁定，点屏幕显示锁图标'));
+              }
             },
             child: Scaffold(
               backgroundColor: Colors.black,
@@ -505,17 +566,28 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                       child: PageView.builder(
                         controller: _pages,
                         scrollDirection: Axis.vertical,
-                        physics: _pinching || _session.locked
+                        scrollBehavior: widget.exploration == null
+                            ? null
+                            : explorationScrollBehavior(context),
+                        physics:
+                            _pinching || _session.locked || !_scrollEpisodes
                             ? const NeverScrollableScrollPhysics()
-                            : const _PagePhysics(),
-                        itemCount: _session.detail.episodes.length,
-                        itemBuilder: _page,
+                            : const PlayerPagePhysics(),
+                        itemCount: _pageIndices.length,
+                        itemBuilder: (context, index) =>
+                            _page(context, _pageIndices[index]),
                       ),
                     ),
                   ),
                   IgnorePointer(
                     ignoring: _scrolling,
-                    child: _controls(context),
+                    child: Listener(
+                      onPointerSignal: widget.exploration == null
+                          ? null
+                          : (event) =>
+                                _inputs.wheel(event, context, volumeOnly: true),
+                      child: _controls(context),
+                    ),
                   ),
                   PlayerLockOverlay(
                     locked: _session.locked,
@@ -545,7 +617,10 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
 
   Widget _page(BuildContext context, int index) {
     final session = _session;
+    final exploration = _scrollEpisodes ? null : widget.exploration;
+    final hideVideo = widget.exploration?.hideVideo ?? false;
     final current = index == session.index;
+    final loadingCover = current ? exploration?.loadingCover : null;
     final player = current
         ? session.player
         : index == session.standbyIndex
@@ -555,28 +630,40 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     return PlayerPointerRegion(
       controller: _inputs,
       enabled: !_session.locked,
+      volumeWheel: widget.exploration != null,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (!waiting)
-            ClipRect(
-              child: AnimatedScale(
-                scale: _zoom,
-                duration: _pinching || _snapping
-                    ? Duration.zero
-                    : Motion.of(context, Motion.medium),
-                curve: Motion.standard,
-                child: PlayerVideo(
-                  key: ValueKey(player),
-                  handle: widget.handle,
-                  player: player,
-                  fit: session.videoFit,
+          if (player != null &&
+              ((!waiting && !hideVideo) || loadingCover != null))
+            Offstage(
+              key: const ValueKey('video'),
+              offstage: hideVideo && loadingCover == null,
+              child: ClipRect(
+                child: AnimatedScale(
+                  scale: _zoom,
+                  duration: _pinching || _snapping
+                      ? Duration.zero
+                      : Motion.of(context, Motion.medium),
+                  curve: Motion.standard,
+                  child: PlayerVideo(
+                    key: ValueKey(player),
+                    handle: widget.handle,
+                    player: player,
+                    fit: session.videoFit,
+                  ),
                 ),
               ),
             ),
+          if (exploration != null && current)
+            FadePresence(
+              duration: Motion.medium,
+              fadeIn: false,
+              child: loadingCover,
+            ),
           FadePresence(
             duration: Motion.medium,
-            child: waiting
+            child: waiting && loadingCover == null
                 ? Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -599,33 +686,35 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                 : null,
           ),
           if (current) ...[
-            DanmakuOverlay(
-              key: const ValueKey('danmaku'),
-              controller: session.danmaku,
-              video: session.videoSize,
-              fit: session.videoFit,
-              style: session.danmakuStyle,
-              topLimit: (session.videoSize?.aspectRatio ?? 0) > 1
-                  ? math.max(_bars.top, MediaQuery.paddingOf(context).top) + 56
-                  : null,
-            ),
+            if (!hideVideo)
+              DanmakuOverlay(
+                key: const ValueKey('danmaku'),
+                controller: session.danmaku,
+                video: session.videoSize,
+                fit: session.videoFit,
+                style: session.danmakuStyle,
+                topLimit: (session.videoSize?.aspectRatio ?? 0) > 1
+                    ? math.max(_bars.top, MediaQuery.paddingOf(context).top) +
+                          56
+                    : null,
+              ),
             SwipeControls(
               key: const ValueKey('gestures'),
               session: session,
               enabled: !_pinching && !_session.locked,
-              child: LayoutBuilder(
-                builder: (context, constraints) => GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: _pinching || _session.locked
-                      ? null
-                      : session.togglePlayback,
-                  onLongPressStart: _pinching || _session.locked
-                      ? null
-                      : (details) => _pressStart(details, constraints.maxWidth),
-                  onLongPressMoveUpdate: _session.locked ? null : _pressMove,
-                  onLongPressEnd: _session.locked ? null : (_) => _pressEnd(),
-                  onLongPressCancel: _session.locked ? null : _pressEnd,
-                ),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _pinching || _session.locked
+                    ? null
+                    : session.togglePlayback,
+                onLongPressStart: _pinching || _session.locked
+                    ? null
+                    : (_) => _pressStart(),
+                onLongPressMoveUpdate: _session.locked ? null : _pressMove,
+                onLongPressEnd: _session.locked ? null : (_) => _pressEnd(),
+                onLongPressCancel: _session.locked
+                    ? null
+                    : () => _pressEnd(commit: false),
               ),
             ),
           ],
@@ -637,16 +726,24 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   Widget _controls(BuildContext context) {
     final session = _session;
     final live = MediaQuery.paddingOf(context);
+    final exploration = widget.exploration;
+    final view = View.of(context);
     final padding = _bars = EdgeInsets.only(
       left: live.left,
       top: math.max(_bars.top, live.top),
       right: live.right,
-      bottom: math.max(_bars.bottom, live.bottom),
+      bottom: exploration == null
+          ? math.max(_bars.bottom, live.bottom)
+          : view.viewPadding.bottom / view.devicePixelRatio,
     );
     final left = padding.left;
     final right = padding.right;
     final bottom = padding.bottom;
+    final actionBottom = bottom + (exploration == null ? 16.0 : 8.0);
     final locked = session.boostLocked;
+    final onOrientation = exploration?.onOrientation ?? widget.onFullscreen;
+    final onFollow = exploration?.onFollow;
+    final orientationSpace = onOrientation == null ? 0.0 : 52.0;
     _syncSystemBars();
     return Stack(
       fit: StackFit.expand,
@@ -747,34 +844,63 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           key: const ValueKey('progress'),
           left: left + 16,
           right: right + 16,
-          bottom: bottom + 60,
+          bottom: actionBottom + 44,
           height: 32,
           child: _chrome(_progress(context)),
         ),
         Positioned(
           key: const ValueKey('episodes'),
           left: left + 16,
-          right: right + (widget.onFullscreen == null ? 16 : 68),
-          bottom: bottom + 16,
+          right: right + 16 + orientationSpace + (onFollow == null ? 0 : 52),
+          bottom: actionBottom,
           height: 44,
           child: _chrome(_episodeStrip()),
         ),
-        if (widget.onFullscreen case final onFullscreen?)
+        if (onFollow != null)
+          Positioned(
+            right: right + 16 + orientationSpace,
+            bottom: actionBottom,
+            width: 44,
+            height: 44,
+            child: _chrome(
+              IconButton(
+                onPressed: onFollow,
+                icon: Icon(
+                  exploration!.following
+                      ? Icons.explore_outlined
+                      : Icons.playlist_play_rounded,
+                ),
+                color: Colors.white,
+                tooltip: tr(exploration.following ? '继续观看' : '返回探索'),
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: .14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (onOrientation != null)
           Positioned(
             key: const ValueKey('fullscreen'),
             right: right + 16,
-            bottom: bottom + 16,
+            bottom: actionBottom,
             width: 44,
             height: 44,
             child: _chrome(
               IconButton(
                 onPressed: () {
                   setState(_wake);
-                  onFullscreen();
+                  onOrientation();
                 },
-                icon: const Icon(Icons.fullscreen_rounded),
+                icon: Icon(
+                  widget.exploration == null
+                      ? Icons.fullscreen_rounded
+                      : Icons.screen_rotation_alt_rounded,
+                ),
                 color: Colors.white,
-                tooltip: tr('全屏'),
+                tooltip: tr(desktopPlatform ? '全屏' : '切换横屏'),
                 style: IconButton.styleFrom(
                   backgroundColor: Colors.white.withValues(alpha: .14),
                   shape: RoundedRectangleBorder(
@@ -801,8 +927,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             bottom: 0,
             height: bottom + _maskHeight,
             child: IgnorePointer(
-              child: ColoredBox(
-                color: Colors.black,
+              child: DecoratedBox(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Colors.transparent, Color(0xAB000000)],
+                  ),
+                ),
                 child: Padding(
                   padding: EdgeInsets.only(bottom: bottom),
                   child: Row(
@@ -903,43 +1035,73 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
 
   Widget _header() {
     final session = _session;
+    final exploration = widget.exploration;
     const shadow = [Shadow(color: Color(0x66000000), blurRadius: 2)];
     return Row(
       spacing: 2,
       children: [
         IconButton(
-          onPressed: () => unawaited(Navigator.maybePop(context)),
+          onPressed:
+              exploration?.onBack ??
+              () => unawaited(widget.handle.maybePop(context)),
           icon: const Icon(Icons.arrow_back_rounded),
           color: Colors.white,
           tooltip: tr('返回'),
           style: IconButton.styleFrom(fixedSize: const Size.square(48)),
         ),
-        if (PlayerHomeButton.available(context)) const PlayerHomeButton(),
+        if (exploration != null)
+          IconButton(
+            onPressed: exploration.onHome,
+            icon: const Icon(Icons.home_rounded),
+            color: Colors.white,
+            tooltip: tr('返回主页'),
+            style: IconButton.styleFrom(fixedSize: const Size.square(48)),
+          )
+        else if (PlayerHomeButton.available(context))
+          PlayerHomeButton(saveProgress: _session.flushProgressOnExit),
         Expanded(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                session.detail.drama.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  shadows: shadow,
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => unawaited(_openSynopsis()),
+                child: Text(
+                  session.detail.drama.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    shadows: shadow,
+                  ),
                 ),
               ),
-              Text(
-                session.episode.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: .78),
-                  fontSize: 12,
-                  shadows: shadow,
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 8,
+                children: [
+                  Flexible(
+                    child: Text(
+                      session.episode.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: .78),
+                        fontSize: 12,
+                        shadows: shadow,
+                      ),
+                    ),
+                  ),
+                  if (exploration != null &&
+                      (exploration.onGroup != null ||
+                          exploration.groupName.isNotEmpty))
+                    Flexible(
+                      child: ExplorationGroupButton(controls: exploration),
+                    ),
+                ],
               ),
             ],
           ),
@@ -951,6 +1113,13 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           activeColor: Theme.of(context).colorScheme.primaryFixedDim,
         ),
         if (!desktopPlatform) PlayerLockButton(locked: false, onPressed: _lock),
+        IconButton(
+          onPressed: () => unawaited(_openSettings()),
+          icon: const Icon(Icons.settings_rounded),
+          color: Colors.white,
+          tooltip: tr('播放设置'),
+          style: IconButton.styleFrom(fixedSize: const Size.square(48)),
+        ),
       ],
     );
   }
@@ -1057,7 +1226,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         activeTrackColor: colors.primary,
         thumbColor: colors.primary,
         inactiveTrackColor: Colors.white.withValues(alpha: .25),
-        secondaryActiveTrackColor: Colors.white.withValues(alpha: .4),
+        secondaryActiveTrackColor: Colors.white.withValues(alpha: .6),
         thumbShape: RoundSliderThumbShape(
           enabledThumbRadius: dragging ? 10 : 6,
         ),
@@ -1068,9 +1237,9 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         slider: Slider(
           value: position,
           max: max,
-          secondaryTrackValue: state.buffer.inMilliseconds.toDouble().clamp(
-            0.0,
-            max,
+          secondaryTrackValue: bufferedTrackEnd(
+            state,
+            displayedPosition: position,
           ),
           semanticFormatterCallback: (value) =>
               formatClock(Duration(milliseconds: value.round())),
@@ -1078,6 +1247,9 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
               ? (value) {
                   _seekTimer?.cancel();
                   _seekTarget = null;
+                  _seekHaptic = SeekDragHaptic(
+                    enabled: _session.store.playbackPreferences.seekDragHaptic,
+                  );
                   setState(() {
                     _dragging = true;
                     _seekValue = value;
@@ -1088,11 +1260,13 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           onChanged: seekable
               ? (value) {
                   setState(() => _seekValue = value);
+                  _seekHaptic?.update(value, max);
                   _schedulePreview();
                 }
               : null,
           onChangeEnd: (value) {
             _dragging = false;
+            _seekHaptic = null;
             _stopPreview();
             _wake();
             if (seekable) {
@@ -1188,18 +1362,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   );
 }
 
-class _PagePhysics extends BouncingScrollPhysics {
-  const _PagePhysics({super.parent});
-
-  @override
-  _PagePhysics applyTo(ScrollPhysics? ancestor) =>
-      _PagePhysics(parent: buildParent(ancestor));
-
-  @override
-  SpringDescription get spring =>
-      SpringDescription.withDampingRatio(mass: .5, stiffness: 400, ratio: 1);
-}
-
 class _Shade extends StatelessWidget {
   const _Shade({required this.height, required this.top});
   final double height;
@@ -1231,11 +1393,15 @@ class EpisodeSheet extends StatefulWidget {
     required this.onSeasons,
     required this.canDownload,
     required this.onDownload,
+    this.initialSingleColumn = false,
+    this.onLayoutChanged,
   });
   final PlaybackSession session;
   final VoidCallback onSeasons;
   final bool canDownload;
   final ValueChanged<List<int>> onDownload;
+  final bool initialSingleColumn;
+  final ValueChanged<bool>? onLayoutChanged;
 
   @override
   State<EpisodeSheet> createState() => _EpisodeSheetState();
@@ -1244,6 +1410,7 @@ class EpisodeSheet extends StatefulWidget {
 class _EpisodeSheetState extends State<EpisodeSheet> {
   final _selected = <int>{};
   bool _selecting = false;
+  late bool _episodesSingleColumn = widget.initialSingleColumn;
 
   PlaybackSession get _session => widget.session;
 
@@ -1300,6 +1467,15 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
                   ]
                 : [
                     Expanded(child: Text(tr('选集'), style: sheetTitle)),
+                    EpisodeLayoutButton(
+                      singleColumn: _episodesSingleColumn,
+                      onPressed: () {
+                        setState(() {
+                          _episodesSingleColumn = !_episodesSingleColumn;
+                        });
+                        widget.onLayoutChanged?.call(_episodesSingleColumn);
+                      },
+                    ),
                     if (widget.canDownload)
                       IconButton(
                         onPressed: () => _select(true),
@@ -1325,13 +1501,23 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
                 selecting: _selecting,
                 selected: _selected,
                 touch: true,
+                singleColumn: _episodesSingleColumn,
                 onSelectionChanged: () => setState(() {}),
                 onPick: (index) {
                   Navigator.pop(context);
-                  if (index != _session.index) {
-                    unawaited(_session.play(index));
-                  }
+                  unawaited(_session.pickEpisode(index));
                 },
+                onRoutePicked: _selecting
+                    ? null
+                    : (route) async {
+                        if (await _session.changeEpisodeRoute(route) ||
+                            !context.mounted) {
+                          return;
+                        }
+                        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                          SnackBar(content: Text(tr('这条线路缺少当前分集，可从列表选择其他集'))),
+                        );
+                      },
               ),
             ),
           ),

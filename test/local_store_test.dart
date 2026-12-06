@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:duanju_app/explore_layout.dart';
 import 'package:duanju_app/follow_state.dart';
 import 'package:duanju_app/local_files.dart';
 import 'package:duanju_app/local_profiles.dart';
@@ -65,7 +66,131 @@ void main() {
   final first = drama('1', title: '旧资料');
   final second = drama('2', title: '新资料');
 
+  test(
+    'credits timestamps persist and clear independently per series',
+    () async {
+      final store = await _open();
+      await store.setCreditPoint(
+        first.id,
+        intro: true,
+        point: const Duration(seconds: 7),
+      );
+      await store.setCreditPoint(
+        first.id,
+        intro: false,
+        point: const Duration(seconds: 5),
+      );
+      await store.setAutoSkipCredits(true);
+      await store.setCreditPoint(first.id, intro: true);
+      expect(store.creditsFor(first.id), (
+        intro: null,
+        outro: const Duration(seconds: 5),
+      ));
+      expect(store.creditsFor(second.id), (intro: null, outro: null));
+      final settings = _read(store, 'users/default/settings.json') as Map;
+      expect(settings['autoSkipCredits'], true);
+      expect(settings['credits'], {
+        first.id: {'outro': 5000},
+      });
+    },
+  );
+
+  test('Discover grid subtitle hiding is per-source and persists', () async {
+    final store = await _open();
+    expect(store.hideExploreGridSubtitle('hongguo'), isFalse);
+
+    await store.setHideExploreGridSubtitle('hongguo', true);
+    final reopened = await openStore(const {}, null, store.files);
+    expect(reopened.hideExploreGridSubtitle('hongguo'), isTrue);
+    expect(reopened.hideExploreGridSubtitle('other'), isFalse);
+
+    await reopened.setHideExploreGridSubtitle('hongguo', false);
+    final reset = await openStore(const {}, null, store.files);
+    expect(reset.hideExploreGridSubtitle('hongguo'), isFalse);
+  });
+
+  test(
+    'Discover layouts preserve saved choices and separate grid columns',
+    () async {
+      final store = await _open();
+      await store.files.persist(
+        _file(store, 'settings.json'),
+        jsonEncode({
+          'exploreLayout': 'waterfall',
+          'sourceExploreLayouts': {
+            'portrait': 'listLeft',
+            'landscape': 'listRight',
+          },
+          'exploreColumns': 4,
+          'waterfallColumns': 3,
+        }),
+      );
+      final saved = await restartStore(store);
+      expect(saved.exploreLayout('portrait'), ExploreLayout.listLeft);
+      expect(saved.exploreLayout('landscape'), ExploreLayout.listRight);
+      expect(saved.exploreLayout('other'), ExploreLayout.waterfall);
+      expect(saved.exploreLayoutColumns(ExploreLayout.wideGrid), 0);
+
+      await saved.setExploreLayout('landscape', ExploreLayout.wideGrid);
+      await saved.setExploreLayout('wide-list', ExploreLayout.wideListLeft);
+      await saved.setExploreColumns(ExploreLayout.wideGrid, 2);
+      final reopened = await restartStore(saved);
+      expect(reopened.exploreLayout('portrait'), ExploreLayout.listLeft);
+      expect(reopened.exploreLayout('landscape'), ExploreLayout.wideGrid);
+      expect(reopened.exploreLayout('wide-list'), ExploreLayout.wideListLeft);
+      expect(reopened.exploreLayoutColumns(ExploreLayout.grid), 4);
+      expect(reopened.exploreLayoutColumns(ExploreLayout.waterfall), 3);
+      expect(reopened.exploreLayoutColumns(ExploreLayout.wideGrid), 2);
+    },
+  );
+
   group('migration', () {
+    test(
+      'a legacy module mirror becomes the first custom repository',
+      () async {
+        final store = await _open();
+        await store.files.persist(
+          _file(store, 'settings.json'),
+          jsonEncode({'moduleMirror': ' owner/legacy '}),
+        );
+        final reopened = await restartStore(store);
+        expect(reopened.moduleMirrors, ['owner/legacy']);
+
+        await reopened.setModuleMirrors([
+          ...reopened.moduleMirrors,
+          'owner/new',
+        ]);
+        final saved = _read(reopened, 'settings.json') as Map;
+        expect(saved.containsKey('moduleMirror'), isFalse);
+        expect(saved['moduleMirrors'], ['owner/legacy', 'owner/new']);
+        final restarted = await restartStore(reopened);
+        expect(restarted.moduleMirrors, ['owner/legacy', 'owner/new']);
+
+        await restarted.setModuleMirrors([]);
+        final cleared = await restartStore(restarted);
+        expect(cleared.moduleMirrors, isEmpty);
+      },
+    );
+
+    test(
+      'official repository override persists and resets independently',
+      () async {
+        final store = await _open();
+        expect(store.officialModuleMirror, isEmpty);
+        await store.setModuleMirrors(['owner/custom']);
+        await store.setOfficialModuleMirror(' owner/override ');
+
+        final reopened = await restartStore(store);
+        expect(reopened.officialModuleMirror, 'owner/override');
+        expect(reopened.moduleMirrors, ['owner/custom']);
+        await reopened.setOfficialModuleMirror('');
+
+        final reset = await restartStore(reopened);
+        expect(reset.officialModuleMirror, isEmpty);
+        expect(reset.moduleMirrors, ['owner/custom']);
+      },
+    );
+
     test('a v1 snapshot and standalone settings move into files', () async {
       final store = await _open({
         LocalSnapshot.storageKey: _snapshot({
@@ -316,6 +441,31 @@ void main() {
       expect(Directory('${root.path}.old').existsSync(), isFalse);
     });
 
+    test('late history snapshots do not overwrite newer playback', () async {
+      final store = await _open();
+      final firstSample = DateTime(2026, 10, 20);
+      await store.saveWatch(
+        WatchEntry(
+          drama: first,
+          episode: 1,
+          position: 20,
+          duration: 100,
+          updatedAt: firstSample.add(const Duration(seconds: 1)),
+        ),
+      );
+      await store.saveWatch(
+        WatchEntry(
+          drama: first,
+          episode: 1,
+          position: 40,
+          duration: 100,
+          updatedAt: firstSample,
+        ),
+        quiet: true,
+      );
+      expect((await restartStore(store)).watched(first.id)?.position, 20);
+    });
+
     test('playback progress rewrites only the history file', () async {
       final store = await _open();
       await store.toggleFavorite(first);
@@ -395,6 +545,7 @@ void main() {
       await store.toggleFavorite(first);
       await store.saveWatch(watching(first, episode: 2, position: 11));
       await store.setThemeMode('dark');
+      await store.setFrostedSkin(true);
       await store.setFollowSystemColor(false);
       await store.setThemeColor(ThemeColor.violet);
       await store.setAutoExport(true);
@@ -405,6 +556,7 @@ void main() {
       await store.toggleFavorite(first);
       await store.clearHistory();
       await store.setThemeMode('light');
+      await store.setFrostedSkin(false);
       await store.setFollowSystemColor(true);
       await store.setThemeColor(ThemeColor.blue);
       await store.setAutoExport(false);
@@ -415,11 +567,55 @@ void main() {
       expect(restarted.favorites.single.id, first.id);
       expect(restarted.watched(first.id)?.position, 11);
       expect(restarted.themeMode, 'dark');
+      expect(restarted.frostedSkin, isTrue);
       expect(restarted.followSystemColor, isFalse);
       expect(restarted.themeColor, ThemeColor.violet);
       expect(restarted.autoExport, isTrue);
       expect(restarted.shareUsage, isFalse);
       expect(restarted.preferences.getString('plugin_secret'), 'stays-local');
+    });
+
+    test('bottom bar history and Me history persist independently', () async {
+      final store = await _open();
+      expect(store.historyTab, isTrue);
+      expect(store.mineHistory, isFalse);
+      await store.setHistoryTab(false);
+      await store.setMineHistory(true);
+      final restarted = await restartStore(store);
+      expect(restarted.historyTab, isFalse);
+      expect(restarted.mineHistory, isTrue);
+      await restarted.setMineHistory(false);
+      expect((await restartStore(restarted)).mineHistory, isFalse);
+    });
+
+    test('automatic follow preserves queued manual follow decisions', () async {
+      final store = await _open();
+      await store.setPlaybackPreferences(
+        store.playbackPreferences.copyWith(
+          autoFollow: true,
+          autoFollowEpisodes: 1,
+        ),
+      );
+
+      await Future.wait([
+        store.toggleFavorite(first),
+        store.recordAutoFollow(
+          first,
+          epoch: store.profileEpoch,
+          completedEpisode: '1',
+        ),
+      ]);
+      expect(store.isFavorite(first.id), isTrue);
+
+      await Future.wait([
+        store.toggleFavorite(first),
+        store.recordAutoFollow(
+          first,
+          epoch: store.profileEpoch,
+          completedEpisode: '2',
+        ),
+      ]);
+      expect(store.isFavorite(first.id), isFalse);
     });
 
     test('source switches survive a round trip', () async {
@@ -467,6 +663,32 @@ void main() {
         ]);
       },
     );
+
+    test('source picker order preserves positions beyond 100', () async {
+      final sites = [
+        for (var index = 0; index < 104; index++)
+          SourceSite('source$index', 'Source $index', ''),
+      ];
+      SourceSite.install(sites);
+      addTearDown(installSourceFixture);
+      final store = await _open();
+      final expected = [for (final site in sites) site.id];
+      expected[101] = 'source103';
+      expected[103] = 'source101';
+
+      await store.setSourceOrder([
+        'source103',
+        'source101',
+      ], preserveOtherPositions: true);
+      expect(SourceSite.allValues.map((site) => site.id), expected);
+
+      final backup = await store.exportBackup();
+      await store.setSourceOrder(['source0']);
+      await store.importBackup(backup);
+      final restarted = await restartStore(store);
+      expect(restarted.sourceOrder, expected);
+      expect(SourceSite.allValues.map((site) => site.id), expected);
+    });
 
     test('the backed up module list is offered once after a restore', () async {
       final store = await _open();
@@ -522,7 +744,8 @@ void main() {
       'cover blur settings restore and older launch flags migrate',
       () async {
         final store = await _open();
-        expect(store.blurCoversLaunch, 'off');
+        expect(store.blurCoversLaunch, 'adult');
+        expect(store.blurCoversButton, isFalse);
         expect(store.blurAllCovers, isTrue);
         await store.setBlurCoversLaunch('adult');
         await store.setBlurAllCovers(false);
@@ -755,6 +978,30 @@ void main() {
     expect(store.recentSearches, ['丙', '甲']);
     final restarted = await restartStore(store);
     expect(restarted.recentSearches, ['丙', '甲']);
+  });
+
+  test('recent searches keep up to 100 entries across backups', () async {
+    final store = await _open();
+    for (var i = 1; i <= 105; i++) {
+      await store.rememberSearch('关键词$i');
+    }
+    expect(store.recentSearches.length, 100);
+    expect(store.recentSearches.first, '关键词105');
+    expect(store.recentSearches.last, '关键词6');
+
+    final backup = jsonDecode(await store.exportBackup()) as Map;
+    await store.clearRecentSearches();
+    await store.importBackup(jsonEncode(backup));
+    expect(store.recentSearches.length, 100);
+    expect(store.recentSearches.first, '关键词105');
+    expect(store.recentSearches.last, '关键词6');
+
+    final library = (backup['libraries'] as Map)['default'] as Map;
+    library['recentSearches'] = [for (var i = 0; i <= 100; i++) '词$i'];
+    await expectLater(
+      store.importBackup(jsonEncode(backup)),
+      throwsFormatException,
+    );
   });
 
   test('erasing all data clears preferences and blocks later writes', () async {

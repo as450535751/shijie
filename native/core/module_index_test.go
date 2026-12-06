@@ -87,6 +87,13 @@ func TestModuleIndexInstallFallsBackAndVerifies(t *testing.T) {
 	if _, err := engine.prepareModule(ctx, "", "", "future", false); err == nil || !strings.Contains(err.Error(), "没有 future") {
 		t.Fatalf("future error = %v", err)
 	}
+	unavailable := server.URL + "/broken/index.json"
+	if _, err := engine.prepareModule(ctx, "", "", "jsexample", false, unavailable); err == nil {
+		t.Fatal("selected repository silently fell back to the official index")
+	}
+	if result, err := engine.prepareModule(ctx, "", "", "jsexample", false, unavailable, ""); err != nil || firstModule(result).ID != "jsexample" {
+		t.Fatalf("legacy repository fallback = %+v, %v", result, err)
+	}
 
 	previous := bundledModules
 	bundledModules = fstest.MapFS{

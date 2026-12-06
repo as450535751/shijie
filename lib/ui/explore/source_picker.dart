@@ -1,13 +1,18 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../source_modules.dart';
 import '../app_scope.dart';
+import '../theme/operation_skin.dart';
 import '../modules/module_editor.dart';
 import '../modules/module_debug.dart';
 import '../settings/sorani_account_view.dart';
 import '../settings/settings_rows.dart';
 import 'custom_action_sheet.dart';
+import 'site_rotation_sheet.dart';
 import '../shell/app_shell.dart';
 import '../widgets/choice_panel.dart';
 
@@ -42,6 +47,7 @@ class SourcePicker extends StatefulWidget {
 class _SourcePickerState extends State<SourcePicker> {
   late String _bucket;
   bool _searching = false;
+  Map<String, ModuleHealth> _health = const {};
   final _query = TextEditingController();
   final _scroll = ScrollController();
 
@@ -49,6 +55,9 @@ class _SourcePickerState extends State<SourcePicker> {
   void initState() {
     super.initState();
     _bucket = _initialBucket();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _loadHealth();
+    });
   }
 
   @override
@@ -59,6 +68,28 @@ class _SourcePickerState extends State<SourcePicker> {
   }
 
   LocalStore get _store => widget.store;
+
+  Future<void> _loadHealth() async {
+    try {
+      final health = await AppScope.of(context).repository.moduleHealth([
+        for (final site in _manageableSources) site.id,
+      ]);
+      if (mounted) setState(() => _health = health);
+    } catch (_) {}
+  }
+
+  Future<void> _showHealth(SourceSite site) async {
+    final repository = AppScope.of(context).repository;
+    await showModuleHealth(
+      context,
+      name: site.name,
+      initial: _health[site.id],
+      probe: _store.profile.admin
+          ? () => repository.probeModule(site.id)
+          : null,
+    );
+    if (mounted) await _loadHealth();
+  }
 
   String _initialBucket() {
     final saved = _store.sourceGroup;
@@ -83,12 +114,12 @@ class _SourcePickerState extends State<SourcePicker> {
     return backend.length > 8 ? backend.substring(0, 8) : backend;
   }
 
-  List<SourceSite> get _manageableSources =>
+  Iterable<SourceSite> get _manageableSources =>
       _store.profile.admin && !_store.locked
-      ? _store.permittedSources
-            .where((site) => SourceSite.isAvailable(site.id))
-            .toList()
-      : _store.sources;
+      ? _store.permittedSources.where(
+          (site) => _store.sourceEnabled(site.id) && _store.showInCatalog(site),
+        )
+      : _store.catalogSources;
 
   List<_Group> _groups() {
     var total = 0;
@@ -129,21 +160,34 @@ class _SourcePickerState extends State<SourcePicker> {
             (_bucket == _ungroupedKey
                 ? _groupOf(site).isEmpty
                 : _groupOf(site) == _bucket))
-          if (query.isEmpty || site.name.toLowerCase().contains(query)) site,
+          if (query.isEmpty ||
+              site.name.toLowerCase().contains(query) ||
+              tr(site.name).toLowerCase().contains(query))
+            site,
     ];
   }
 
   void _choose(String id) => Navigator.of(context).pop(id);
 
-  /// 分组管理：新建 / 重命名 / 删除。
-  Future<void> _manageGroups() async {
-    await showModalBottomSheet<void>(
+  Future<void> _sortSources() async {
+    final labels = {for (final site in _manageableSources) site.id: site.name};
+    final order = await showDialog<List<String>>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _GroupEditor(store: _store),
+      builder: (_) => _OrderDialog(title: tr('站源排序'), labels: labels),
+    );
+    if (!mounted || order == null || listEquals(order, labels.keys.toList())) {
+      return;
+    }
+    await saveSetting(
+      context,
+      () => _store.setSourceOrder(order, preserveOtherPositions: true),
     );
     if (mounted) setState(() {});
+  }
+
+  Future<void> _manageGroups() async {
+    await showSourceGroupManager(context, _store);
+    if (mounted) setState(() => _bucket = _initialBucket());
   }
 
   void _selectBucket(String key) {
@@ -159,170 +203,187 @@ class _SourcePickerState extends State<SourcePicker> {
     final groups = _groups();
     final items = _visible();
     final current = _store.source;
-    return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.of(context).viewInsets.bottom,
-      ),
-      child: Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.78,
-        ),
-        decoration: BoxDecoration(
-          color: colors.surfaceContainerLow,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 8),
-              Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: colors.onSurfaceVariant.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
-                child: Row(
-                  children: [
-                    if (_store.profile.admin)
-                      IconButton(
-                        tooltip: '分组管理',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _manageGroups,
-                        icon: const Icon(Icons.tune_rounded, size: 20),
-                      )
-                    else
-                      const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Text(
-                            '选择站点',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            '长按设直连 / 代理 · 共 ${items.length} 个',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              fontSize: 10.5,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+    const radius = BorderRadius.vertical(top: Radius.circular(22));
+    final panel = SafeArea(
+      top: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 8),
+          Container(
+            width: 36,
+            height: 4,
+            decoration: BoxDecoration(
+              color: colors.onSurfaceVariant.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.circular(999),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+            child: Row(
+              children: [
+                if (_store.profile.admin)
+                  IconButton(
+                    tooltip: '分组管理',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _manageGroups,
+                    icon: const Icon(Icons.tune_rounded, size: 20),
+                  )
+                else
+                  const SizedBox(width: 12),
+                if (_store.profile.admin && !_store.locked)
+                  IconButton(
+                    tooltip: tr('站源排序'),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _manageableSources.length > 1
+                        ? _sortSources
+                        : null,
+                    icon: const Icon(Icons.swap_vert_rounded, size: 22),
+                  ),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        '选择站点',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      tooltip: _searching ? '收起搜索' : '搜索站点',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () {
-                        setState(() {
-                          _searching = !_searching;
-                          if (!_searching) _query.clear();
-                        });
-                      },
-                      icon: Icon(
-                        _searching ? Icons.close_rounded : Icons.search_rounded,
-                        size: 22,
+                      Text(
+                        '长按设直连 / 代理 · 共 ${items.length} 个',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontSize: 10.5,
+                          color: colors.onSurfaceVariant,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-              if (_searching)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
-                  child: TextField(
-                    controller: _query,
-                    autofocus: true,
-                    onChanged: (_) => setState(() {}),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      hintText: '搜索站源名称…',
-                      prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
+                    ],
                   ),
                 ),
-              SizedBox(
-                height: 36,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  children: [
-                    for (final group in groups)
-                      if (group.key.isEmpty || group.count > 0)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            visualDensity: VisualDensity.compact,
-                            label: Text(
-                              group.key.isEmpty
-                                  ? '${group.label} ${group.count}'
-                                  : group.label,
-                            ),
-                            selected: _bucket == group.key,
-                            onSelected: (_) => _selectBucket(group.key),
-                          ),
-                        ),
-                  ],
+                IconButton(
+                  tooltip: _searching ? '收起搜索' : '搜索站点',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    setState(() {
+                      _searching = !_searching;
+                      if (!_searching) _query.clear();
+                    });
+                  },
+                  icon: Icon(
+                    _searching ? Icons.close_rounded : Icons.search_rounded,
+                    size: 22,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_searching)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
+              child: TextField(
+                controller: _query,
+                autofocus: true,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  hintText: '搜索站源名称…',
+                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                 ),
               ),
-              Flexible(
-                child: items.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.all(28),
-                        child: Text(
-                          '没有匹配的站源',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
+            ),
+          SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              children: [
+                for (final group in groups)
+                  if (group.key.isEmpty ||
+                      group.count > 0 ||
+                      group.key == _bucket)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        showCheckmark: false,
+                        label: Text(
+                          group.key.isEmpty
+                              ? '${group.label} ${group.count}'
+                              : tr(group.label),
                         ),
-                      )
-                    : GridView.builder(
-                        controller: _scroll,
-                        shrinkWrap: true,
-                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
-                        gridDelegate:
-                            const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 2,
-                              crossAxisSpacing: 10,
-                              mainAxisSpacing: 10,
-                              mainAxisExtent: 46,
-                            ),
-                        itemCount: items.length,
-                        itemBuilder: (_, index) {
-                          final site = items[index];
-                          return _SourceChip(
-                            site: site,
-                            selected: site.id == current,
-                            networkMode: _store.sourceNetworkMode(site.id),
-                            enabled: _store.sourceEnabled(site.id),
-                            onTap: () => _store.sourceEnabled(site.id)
-                                ? _choose(site.id)
-                                : _pickNetworkMode(site),
-                            onPickNetwork: () => _pickNetworkMode(site),
-                          );
-                        },
+                        selected: _bucket == group.key,
+                        onSelected: (_) => _selectBucket(group.key),
                       ),
-              ),
-            ],
+                    ),
+              ],
+            ),
           ),
+          Flexible(
+            child: items.isEmpty
+                ? Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: Text(
+                      '没有匹配的站源',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  )
+                : GridView.builder(
+                    controller: _scroll,
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          crossAxisSpacing: 8,
+                          mainAxisSpacing: 8,
+                          mainAxisExtent: 46,
+                        ),
+                    itemCount: items.length,
+                    itemBuilder: (_, index) {
+                      final site = items[index];
+                      return _SourceChip(
+                        site: site,
+                        selected: site.id == current,
+                        networkMode: _store.sourceNetworkMode(site.id),
+                        enabled: _store.sourceEnabled(site.id),
+                        onTap: () => _store.sourceEnabled(site.id)
+                            ? _choose(site.id)
+                            : _pickNetworkMode(site),
+                        onPickNetwork: () => _pickNetworkMode(site),
+                        health: _health[site.id],
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.78,
         ),
+        child: OperationSkin.isFrosted(theme)
+            ? FrostedSurface(borderRadius: radius, child: panel)
+            : DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainerLow,
+                  borderRadius: radius,
+                ),
+                child: panel,
+              ),
       ),
     );
   }
@@ -335,15 +396,19 @@ class _SourcePickerState extends State<SourcePicker> {
       context: context,
       title: site.name,
       options: [
-        if (admin && site.account) const ChoiceOption('login', '登录／账号'),
+        if (admin && site.account) const ChoiceOption('login', '登录'),
         if (admin) ChoiceOption('toggle', enabled ? '禁用' : '启用'),
+        if (admin) const ChoiceOption('edit', '编辑'),
         if (admin) const ChoiceOption('debug', '调试'),
         if (admin) const ChoiceOption('remove', '卸载'),
-        if (admin) const ChoiceOption('edit', '编辑'),
-        const ChoiceOption('network', '网络策略'),
-        const ChoiceOption('group', '站点分组'),
-        // 模块 manifest 里声明了 customAction 才出现这一项
-        if (site.hasCustomAction)
+        const ChoiceOption('group', '分组'),
+        if (admin && site.siteRotation) const ChoiceOption('site', '换源'),
+        if (enabled) const ChoiceOption('health', '检测'),
+        const ChoiceOption('network', '代理'),
+        // 模块 manifest 里声明了 customAction 才出现这一项；
+        // 管理员已开启换源授权的模块用宿主面板接管「换源」。
+        if (site.hasCustomAction &&
+            !(admin && site.siteRotation && site.customActionLabel == '换源'))
           ChoiceOption('custom', site.customActionLabel),
       ],
       selected: null,
@@ -364,7 +429,7 @@ class _SourcePickerState extends State<SourcePicker> {
         await CustomActionSheet.show(
           context,
           source: site.id,
-          title: '${site.name} · 登录／账号',
+          title: '${site.name} · 登录',
           account: true,
         );
       }
@@ -393,9 +458,15 @@ class _SourcePickerState extends State<SourcePicker> {
     if (action == 'remove' && admin) return _uninstall(site);
     if (action == 'edit' && admin) return _openEditor(site);
     if (action == 'network') return _editNetwork(site);
+    if (action == 'health') return _showHealth(site);
     if (action == 'group') return _editGroup(site);
+    if (action == 'site') {
+      await SiteRotationSheet.show(context, site);
+      if (mounted) setState(() {});
+      return;
+    }
     if (action == 'custom') {
-      return CustomActionSheet.show(
+      await CustomActionSheet.show(
         context,
         source: site.id,
         title: site.customActionLabel,
@@ -515,6 +586,7 @@ class _SourceChip extends StatelessWidget {
     required this.enabled,
     required this.onTap,
     required this.onPickNetwork,
+    required this.health,
   });
 
   final SourceSite site;
@@ -523,6 +595,7 @@ class _SourceChip extends StatelessWidget {
   final bool enabled;
   final VoidCallback onTap;
   final VoidCallback onPickNetwork;
+  final ModuleHealth? health;
 
   @override
   Widget build(BuildContext context) {
@@ -556,7 +629,7 @@ class _SourceChip extends StatelessWidget {
           children: [
             Flexible(
               child: Text(
-                enabled ? site.name : '${site.name} · 已禁用',
+                enabled ? tr(site.name) : '${tr(site.name)} · 已禁用',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
@@ -567,6 +640,11 @@ class _SourceChip extends StatelessWidget {
                 ),
               ),
             ),
+            if (health case final status? when enabled)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: ModuleHealthIndicator(health: status),
+              ),
             if (netLabel.isNotEmpty) ...[
               const SizedBox(width: 5),
               Container(
@@ -592,6 +670,121 @@ class _SourceChip extends StatelessWidget {
   }
 }
 
+class ModuleHealthIndicator extends StatelessWidget {
+  const ModuleHealthIndicator({
+    super.key,
+    required this.health,
+    this.showLabel = false,
+  });
+
+  final ModuleHealth? health;
+  final bool showLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final status = health;
+    final color = switch (status) {
+      null => colors.outline,
+      ModuleHealth(ok: true, latencyMs: <= 2000) => Colors.green,
+      ModuleHealth(ok: false, inconclusive: false, failures: >= 2) =>
+        colors.error,
+      _ => Colors.orange,
+    };
+    final label = status?.label ?? '未检测';
+    return Tooltip(
+      message: label,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 4,
+        children: [
+          Icon(Icons.circle, size: 9, color: color),
+          if (showLabel)
+            Text(
+              status?.ok == true ? '${status!.latencyMs} ms' : label,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> showModuleHealth(
+  BuildContext context, {
+  required String name,
+  ModuleHealth? initial,
+  Future<ModuleHealth?> Function()? probe,
+}) => showDialog<void>(
+  context: context,
+  builder: (_) => _HealthDialog(name: name, initial: initial, probe: probe),
+);
+
+class _HealthDialog extends StatefulWidget {
+  const _HealthDialog({required this.name, this.initial, this.probe});
+
+  final String name;
+  final ModuleHealth? initial;
+  final Future<ModuleHealth?> Function()? probe;
+
+  @override
+  State<_HealthDialog> createState() => _HealthDialogState();
+}
+
+class _HealthDialogState extends State<_HealthDialog> {
+  late ModuleHealth? _health = widget.initial;
+  bool _loading = false;
+  String? _error;
+
+  Future<void> _probe() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final result = await widget.probe!();
+      if (mounted && result != null) setState(() => _health = result);
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final health = _health;
+    return AlertDialog(
+      title: Text('${widget.name} · 站源状态'),
+      content: Text(
+        [
+          health?.label ?? '暂无探测结果',
+          if (health?.checkedAt case final time?)
+            '检测于 ${MaterialLocalizations.of(context).formatCompactDate(time)} ${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(time))}',
+          if (health != null && health.statusCode > 0)
+            'HTTP ${health.statusCode}',
+          if (health != null && health.error.isNotEmpty) health.error,
+          ?_error,
+        ].join('\n'),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+        if (widget.probe != null)
+          FilledButton.tonal(
+            onPressed: _loading ? null : _probe,
+            child: Text(_loading ? '正在检测…' : '立即检测'),
+          ),
+      ],
+    );
+  }
+}
+
 class _Group {
   const _Group(this.key, this.label, this.count);
   final String key;
@@ -599,10 +792,23 @@ class _Group {
   final int count;
 }
 
-/// 分组管理：新建 / 重命名 / 删除，并显示每组站源数。
+Future<void> showSourceGroupManager(
+  BuildContext context,
+  LocalStore store, {
+  List<SourceModule>? modules,
+}) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  backgroundColor: Colors.transparent,
+  builder: (_) => _GroupEditor(store: store, modules: modules),
+);
+
+typedef _GroupMember = ({String id, String name, String? subtitle});
+
 class _GroupEditor extends StatefulWidget {
-  const _GroupEditor({required this.store});
+  const _GroupEditor({required this.store, this.modules});
   final LocalStore store;
+  final List<SourceModule>? modules;
 
   @override
   State<_GroupEditor> createState() => _GroupEditorState();
@@ -611,31 +817,67 @@ class _GroupEditor extends StatefulWidget {
 class _GroupEditorState extends State<_GroupEditor> {
   LocalStore get _store => widget.store;
 
+  bool get _editable => _store.profile.admin && !_store.locked;
+
+  List<_GroupMember> get _members {
+    if (widget.modules case final modules?) {
+      return [
+        for (final module in modules)
+          (id: module.id, name: module.name, subtitle: module.id),
+      ];
+    }
+    return [
+      for (final site in _store.catalogSources)
+        (
+          id: site.id,
+          name: site.name,
+          subtitle: site.group.isEmpty
+              ? null
+              : tr('来自 {0}', [
+                  site.groupLabel.isEmpty ? site.group : site.groupLabel,
+                ]),
+        ),
+    ];
+  }
+
+  Future<void> _save(Future<void> Function() change) async {
+    if (!mounted || !_editable) return;
+    await saveSetting(context, change);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _sortGroups() async {
+    final groups = _store.sourceGroups;
+    final order = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => _OrderDialog(
+        title: tr('分组排序'),
+        labels: {for (final group in groups) group: group},
+      ),
+    );
+    if (order == null || listEquals(order, groups)) return;
+    await _save(() => _store.setSourceGroups(order));
+  }
+
   Future<void> _create() async {
     final name = await _ask(null);
-    if (name == null) return;
-    await _store.setSourceGroups([..._store.sourceGroups, name]);
-    if (mounted) setState(() {});
+    if (name == null || _store.sourceGroups.contains(name)) return;
+    await _save(() => _store.setSourceGroups([..._store.sourceGroups, name]));
   }
 
   Future<void> _rename(String old) async {
     final name = await _ask(old);
-    if (name == null || name == old) return;
-    final groups = [
-      for (final item in _store.sourceGroups) item == old ? name : item,
-    ];
-    await _store.setSourceGroups(groups);
-    // 组内站源跟着改名
-    for (final site in _store.sources) {
-      if (_store.sourceGroupOf(site.id) == old) {
-        await _store.setSourceGroupOf(site.id, name);
-      }
-    }
-    if (mounted) setState(() {});
+    if (name == null || _store.sourceGroups.contains(name)) return;
+    await _save(() async {
+      await _store.setSourceGroups([
+        for (final item in _store.sourceGroups) item == old ? name : item,
+      ]);
+      if (_store.sourceGroup == old) await _store.setSourceGroup(name);
+    });
   }
 
-  /// 在一个列表里勾选站源，勾上就归到这个分组，取消就移出。
   Future<void> _assign(String name) async {
+    final members = _members;
     final result = await showModalBottomSheet<Set<String>>(
       context: context,
       isScrollControlled: true,
@@ -643,66 +885,60 @@ class _GroupEditorState extends State<_GroupEditor> {
       builder: (_) => _SourceChecklist(
         store: _store,
         groupName: name,
-        sites: _store.sources,
+        members: members,
+        searchHint: tr(widget.modules == null ? '筛站源' : '筛选模块'),
       ),
     );
-    if (result == null) return;
-    for (final site in _store.sources) {
-      final should = result.contains(site.id);
-      final current = _store.sourceGroupOf(site.id) == name;
-      if (should && !current) {
-        await _store.setSourceGroupOf(site.id, name);
-      } else if (!should && current) {
-        await _store.setSourceGroupOf(site.id, '');
+    if (result == null || !_store.sourceGroups.contains(name)) return;
+    await _save(() async {
+      for (final member in members) {
+        final should = result.contains(member.id);
+        final current = _store.sourceGroupOf(member.id) == name;
+        if (should != current) {
+          await _store.setSourceGroupOf(member.id, should ? name : '');
+        }
       }
-    }
-    if (mounted) setState(() {});
+    });
   }
 
-  Future<void> _delete(String name) async {
+  Future<void> _delete(String name) => _save(() async {
     await _store.setSourceGroups([
       for (final item in _store.sourceGroups)
         if (item != name) item,
     ]);
-    for (final site in _store.sources) {
-      if (_store.sourceGroupOf(site.id) == name) {
-        await _store.setSourceGroupOf(site.id, '');
-      }
-    }
-    if (mounted) setState(() {});
-  }
+    if (_store.sourceGroup == name) await _store.setSourceGroup('');
+  });
 
   Future<String?> _ask(String? initial) async {
-    final controller = TextEditingController(text: initial ?? '');
+    var value = initial ?? '';
     final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(initial == null ? '新建分组' : '重命名分组'),
-        content: TextField(
-          controller: controller,
+        title: Text(tr(initial == null ? '新建分组' : '重命名分组')),
+        content: TextFormField(
+          initialValue: initial,
           autofocus: true,
           maxLength: 8,
-          decoration: const InputDecoration(
-            labelText: '分组名称',
+          decoration: InputDecoration(
+            labelText: tr('分组名称'),
             counterText: '',
-            border: OutlineInputBorder(),
+            border: const OutlineInputBorder(),
           ),
-          onSubmitted: (value) => Navigator.of(dialogContext).pop(value.trim()),
+          onChanged: (text) => value = text,
+          onFieldSubmitted: (text) => Navigator.of(dialogContext).pop(text),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('取消'),
+            child: Text(tr('取消')),
           ),
           FilledButton(
-            onPressed: () =>
-                Navigator.of(dialogContext).pop(controller.text.trim()),
-            child: const Text('确定'),
+            onPressed: () => Navigator.of(dialogContext).pop(value),
+            child: Text(tr('确定')),
           ),
         ],
       ),
     );
-    controller.dispose();
     final name = result?.trim() ?? '';
     return name.isEmpty ? null : name;
   }
@@ -713,8 +949,8 @@ class _GroupEditorState extends State<_GroupEditor> {
     final colors = theme.colorScheme;
     final groups = _store.sourceGroups;
     final counts = <String, int>{};
-    for (final site in _store.sources) {
-      final key = _store.sourceGroupOf(site.id).trim();
+    for (final member in _members) {
+      final key = _store.sourceGroupOf(member.id).trim();
       if (key.isNotEmpty) counts[key] = (counts[key] ?? 0) + 1;
     }
     return Container(
@@ -743,16 +979,21 @@ class _GroupEditorState extends State<_GroupEditor> {
               children: [
                 Expanded(
                   child: Text(
-                    '分组管理',
+                    tr('分组管理'),
                     style: theme.textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
                 TextButton.icon(
+                  onPressed: groups.length > 1 ? _sortGroups : null,
+                  icon: const Icon(Icons.swap_vert_rounded, size: 18),
+                  label: Text(tr('排序')),
+                ),
+                TextButton.icon(
                   onPressed: _create,
                   icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('新建'),
+                  label: Text(tr('新建')),
                 ),
               ],
             ),
@@ -762,7 +1003,7 @@ class _GroupEditorState extends State<_GroupEditor> {
                 ? Padding(
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
                     child: Text(
-                      '还没有分组。点右上「新建」建一个，再长按站源把它放进去。',
+                      tr('还没有分组。点右上角「新建」后，即可选择分组成员。'),
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: colors.onSurfaceVariant,
                       ),
@@ -785,12 +1026,18 @@ class _GroupEditorState extends State<_GroupEditor> {
                           color: colors.onSurfaceVariant,
                         ),
                         title: Text(name),
-                        subtitle: Text('${counts[name] ?? 0} 个站源'),
+                        subtitle: Text(
+                          widget.modules == null
+                              ? tr('{0} 个站源', [counts[name] ?? 0])
+                              : tr('{0} 个模块', [counts[name] ?? 0]),
+                        ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             IconButton(
-                              tooltip: '选择站源',
+                              tooltip: tr(
+                                widget.modules == null ? '选择站源' : '选择模块',
+                              ),
                               onPressed: () => _assign(name),
                               icon: const Icon(
                                 Icons.checklist_rounded,
@@ -798,12 +1045,12 @@ class _GroupEditorState extends State<_GroupEditor> {
                               ),
                             ),
                             IconButton(
-                              tooltip: '重命名',
+                              tooltip: tr('重命名'),
                               onPressed: () => _rename(name),
                               icon: const Icon(Icons.edit_outlined, size: 20),
                             ),
                             IconButton(
-                              tooltip: '删除',
+                              tooltip: tr('删除'),
                               onPressed: () => _delete(name),
                               icon: const Icon(Icons.delete_outline, size: 20),
                             ),
@@ -819,16 +1066,99 @@ class _GroupEditorState extends State<_GroupEditor> {
   }
 }
 
+class _OrderDialog extends StatefulWidget {
+  const _OrderDialog({required this.title, required this.labels});
+
+  final String title;
+  final Map<String, String> labels;
+
+  @override
+  State<_OrderDialog> createState() => _OrderDialogState();
+}
+
+class _OrderDialogState extends State<_OrderDialog> {
+  late final _order = widget.labels.keys.toList();
+
+  void _move(int from, int to) {
+    setState(() => _order.insert(to, _order.removeAt(from)));
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: SizedBox(
+      width: 360,
+      height: (_order.length * 56.0).clamp(
+        0,
+        MediaQuery.sizeOf(context).height * 0.5,
+      ),
+      child: ReorderableListView.builder(
+        buildDefaultDragHandles: false,
+        onReorderItem: _move,
+        itemCount: _order.length,
+        itemBuilder: (context, index) {
+          final id = _order[index];
+          return ListTile(
+            key: ValueKey(id),
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              widget.labels[id]!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: tr('上移'),
+                  onPressed: index > 0 ? () => _move(index, index - 1) : null,
+                  icon: const Icon(Icons.keyboard_arrow_up_rounded),
+                ),
+                IconButton(
+                  tooltip: tr('下移'),
+                  onPressed: index < _order.length - 1
+                      ? () => _move(index, index + 1)
+                      : null,
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                ),
+                ReorderableDragStartListener(
+                  index: index,
+                  child: const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Icon(Icons.drag_handle_rounded),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(tr('取消')),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _order),
+        child: Text(tr('保存')),
+      ),
+    ],
+  );
+}
+
 /// 给某个分组批量勾选站源。返回勾选后的 id 集合；取消返回 null。
 class _SourceChecklist extends StatefulWidget {
   const _SourceChecklist({
     required this.store,
     required this.groupName,
-    required this.sites,
+    required this.members,
+    required this.searchHint,
   });
   final LocalStore store;
   final String groupName;
-  final List<SourceSite> sites;
+  final List<_GroupMember> members;
+  final String searchHint;
 
   @override
   State<_SourceChecklist> createState() => _SourceChecklistState();
@@ -836,8 +1166,8 @@ class _SourceChecklist extends StatefulWidget {
 
 class _SourceChecklistState extends State<_SourceChecklist> {
   late final Set<String> _picked = {
-    for (final site in widget.sites)
-      if (widget.store.sourceGroupOf(site.id) == widget.groupName) site.id,
+    for (final member in widget.members)
+      if (widget.store.sourceGroupOf(member.id) == widget.groupName) member.id,
   };
   var _query = '';
 
@@ -847,8 +1177,10 @@ class _SourceChecklistState extends State<_SourceChecklist> {
     final colors = theme.colorScheme;
     final keyword = _query.trim().toLowerCase();
     final visible = [
-      for (final site in widget.sites)
-        if (keyword.isEmpty || site.name.toLowerCase().contains(keyword)) site,
+      for (final member in widget.members)
+        if (member.name.toLowerCase().contains(keyword) ||
+            member.id.toLowerCase().contains(keyword))
+          member,
     ];
     return Container(
       constraints: BoxConstraints(
@@ -876,17 +1208,17 @@ class _SourceChecklistState extends State<_SourceChecklist> {
               children: [
                 Expanded(
                   child: Text(
-                    '归入「${widget.groupName}」',
+                    tr('归入「{0}」', [widget.groupName]),
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
-                Text('已选 ${_picked.length}'),
+                Text(tr('已选 {0} 个', [_picked.length])),
                 IconButton(
                   onPressed: () => Navigator.of(context).pop(_picked),
                   icon: const Icon(Icons.check_rounded),
-                  tooltip: '完成',
+                  tooltip: tr('完成'),
                 ),
               ],
             ),
@@ -894,10 +1226,10 @@ class _SourceChecklistState extends State<_SourceChecklist> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: TextField(
-              decoration: const InputDecoration(
-                hintText: '筛站源',
-                prefixIcon: Icon(Icons.search_rounded, size: 18),
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                hintText: widget.searchHint,
+                prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                border: const OutlineInputBorder(),
                 isDense: true,
               ),
               onChanged: (value) => setState(() => _query = value),
@@ -909,22 +1241,21 @@ class _SourceChecklistState extends State<_SourceChecklist> {
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
               itemCount: visible.length,
               itemBuilder: (_, index) {
-                final site = visible[index];
-                final checked = _picked.contains(site.id);
+                final member = visible[index];
+                final checked = _picked.contains(member.id);
                 return CheckboxListTile(
                   dense: true,
                   value: checked,
-                  title: Text(site.name),
-                  subtitle: site.group.isEmpty
-                      ? null
-                      : Text(
-                          '来自 ${site.groupLabel.isEmpty ? site.group : site.groupLabel}',
-                        ),
+                  title: Text(member.name),
+                  subtitle: switch (member.subtitle) {
+                    final subtitle? => Text(subtitle),
+                    null => null,
+                  },
                   onChanged: (value) => setState(() {
                     if (value == true) {
-                      _picked.add(site.id);
+                      _picked.add(member.id);
                     } else {
-                      _picked.remove(site.id);
+                      _picked.remove(member.id);
                     }
                   }),
                 );

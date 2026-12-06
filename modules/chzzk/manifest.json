@@ -1,0 +1,28 @@
+{
+  "id": "chzzk",
+  "name": "CHZZK直播",
+  "version": "1.0.1",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "description": "CHZZK（네이버 치지직）直播：全站热门 + 频道分类，游标翻页聚合多页房间。",
+  "capabilities": [
+    "live"
+  ],
+  "group": "live",
+  "groupName": "直播",
+  "entryName": "CHZZK直播",
+  "baseUrl": "https://chzzk.naver.com",
+  "allowEmptyCatalog": true,
+  "hosts": [
+    "api.chzzk.naver.com",
+    "chzzk.naver.com",
+    "*.akamaized.net",
+    "*.naver.com"
+  ],
+  "hostSuffixes": [
+    "chzzk.naver.com",
+    "akamaized.net",
+    "naver.com"
+  ]
+}

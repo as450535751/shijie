@@ -5,6 +5,49 @@ import 'package:duanju_app/playback_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('history limit defaults on and an explicit opt-out round trips', () {
+    final old = PlaybackPreferences.fromJson(const {'speed': 1.5});
+    expect(old.speed, 1.5);
+    expect(old.autoFollow, isFalse);
+    expect(old.limitWatchHistory, isTrue);
+    expect(const PlaybackPreferences().limitWatchHistory, isTrue);
+
+    final changed = old.copyWith(
+      autoFollow: true,
+      autoFollowEpisodes: 0,
+      autoFollowSeconds: 57,
+      limitWatchHistory: false,
+      minimumWatchHistorySeconds: 17,
+    );
+    final restored = PlaybackPreferences.fromJson(changed.toJson());
+    expect(restored.toJson(), changed.toJson());
+    expect(restored.autoFollowEpisodes, 0);
+    expect(restored.autoFollowSeconds, 57);
+    expect(restored.minimumWatchHistorySeconds, 17);
+  });
+
+  test('Discover completion options default and persist independently', () {
+    const defaults = PlaybackPreferences();
+    final legacy = PlaybackPreferences.fromJson(const {
+      'returnToDiscoveryOnCompletion': false,
+    });
+    final missing = PlaybackPreferences.fromJson(const {});
+    expect(defaults.recommendOnDiscoveryCompletion, isFalse);
+    expect(defaults.returnToDiscoveryOnCompletion, isTrue);
+    expect(missing.recommendOnDiscoveryCompletion, isFalse);
+    expect(missing.returnToDiscoveryOnCompletion, isTrue);
+    expect(legacy.recommendOnDiscoveryCompletion, isFalse);
+    expect(legacy.returnToDiscoveryOnCompletion, isFalse);
+
+    final changed = legacy.copyWith(recommendOnDiscoveryCompletion: true);
+    final restored = PlaybackPreferences.fromJson(changed.toJson());
+    expect(restored.recommendOnDiscoveryCompletion, isTrue);
+    expect(restored.returnToDiscoveryOnCompletion, isFalse);
+    final both = restored.copyWith(returnToDiscoveryOnCompletion: true);
+    expect(both.recommendOnDiscoveryCompletion, isTrue);
+    expect(both.returnToDiscoveryOnCompletion, isTrue);
+  });
+
   test('old payloads fall back to the danmaku defaults', () {
     final preferences = PlaybackPreferences.fromJson(const {
       'speed': 1.5,
