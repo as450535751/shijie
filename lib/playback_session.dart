@@ -806,20 +806,6 @@ class PlaybackSession extends ChangeNotifier {
       ? player.state.position.inMilliseconds / 1000
       : _resumePosition;
 
-  bool _isUnexpectedPositionDrop(Duration position) {
-    if (_openedIndex != _index || _resumePosition < 15) return false;
-    final allowUntil = _seekAllowDropUntil;
-    if (allowUntil != null && DateTime.now().isBefore(allowUntil)) {
-      return false;
-    }
-    return position.inMilliseconds / 1000 < _resumePosition - 10;
-  }
-
-  Duration _effectivePosition(Duration position) =>
-      _isUnexpectedPositionDrop(position)
-      ? Duration(milliseconds: (_resumePosition * 1000).round())
-      : position;
-
   bool get _usable => !_closed && !_leaving && store.profileEpoch == _epoch;
   bool _current(int ticket) => _usable && ticket == _generation;
 

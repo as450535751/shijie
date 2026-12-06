@@ -131,6 +131,20 @@ class AppFailure implements Exception {
     this.status,
     this.retryAt,
   });
+
+  factory AppFailure.fromNative(Map<String, dynamic> response) {
+    final message = response['error'] as String? ?? tr('读取失败，请重试');
+    final deadline = message.contains('context deadline exceeded');
+    final retryAt = response['retryAt'];
+    return AppFailure(
+      deadline ? tr('站源响应超时，请重试') : message,
+      code: deadline ? 'source_timeout' : (response['code'] as String? ?? ''),
+      origin: response['origin'] as String? ?? '',
+      status: response['status'] as int?,
+      retryAt: retryAt is String ? DateTime.tryParse(retryAt)?.toUtc() : null,
+    );
+  }
+
   final String message;
   final String code;
   final String origin;
