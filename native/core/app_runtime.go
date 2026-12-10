@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,7 +31,7 @@ type Downloader struct {
 	client             *http.Client
 	reserveMu          sync.Mutex
 	reserveNext        uint64
-	reservations       map[uint64]func()
+	reservations       map[uint64]reservation
 	providerMu         sync.Mutex
 	providerHosts      map[string]string
 	providersMu        sync.Mutex
@@ -308,18 +307,12 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	d := &Downloader{cfg: cfg, providerHosts: map[string]string{}, proxyRouter: router,
 		limiter: newRequestLimiter(3, 0), diagnostics: newDiagnosticLog(directory)}
 	router.record = d.recordDiagnostic
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = baseTLSConfig()
-	transport.MaxIdleConnsPerHost = 8
-	transport.ResponseHeaderTimeout = 20 * time.Second
-	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	transport.Proxy = router.proxy
+	transport := newCoreTransport(router.proxy, cfg.InsecureTLS)
 	resolver := newDNSResolver(transport)
 	cdn := newCDNTransport(transport, resolver)
 	cdn.record = d.recordDiagnostic
 	loadNetworkDNSState(filepath.Join(directory, "network-dns.json"), resolver)
 	browser := newHuangguoBrowserTransport(cdn, d)
-	// HTTP/3（QUIC）优先，失败自动回退 TCP；不支持 QUIC 的主机只探测一次。
 	httpTransport := newHTTP3Fallback(browser, cdn)
 	d.client = &http.Client{Transport: httpTransport, Timeout: 45 * time.Second,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
@@ -401,6 +394,9 @@ func NativeRequest(raw string) (result string) {
 			if failure.code == sourceChallengeCode {
 				envelope["origin"] = failure.origin
 			}
+		}
+		if errors.Is(err, ErrSourceUnavailable) {
+			envelope["code"] = "source_unavailable"
 		}
 		var backoff *RequestBackoff
 		if errors.As(err, &backoff) {
@@ -498,6 +494,9 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return true, nil
 	case "updateSystemProxy":
 		return true, engine.updateSystemProxy(input.SystemProxy)
+	case "resetNetwork":
+		engine.resetNetwork()
+		return true, nil
 	case "resourceSettings":
 		return engine.resourceSettings(), nil
 	case "saveResourceSettings":
@@ -713,9 +712,9 @@ func nativeDispatch(input nativeInput) (any, error) {
 	case "metadata":
 		return engine.nativeMetadata(ctx, input.Drama)
 	case "followCheck":
-		return engine.nativeFollowCheck(ctx, input.Drama)
+		return engine.nativeFollowCheck(ctx, input.Drama, input.Force)
 	case "followSeasons":
-		return engine.nativeFollowSeasons(ctx, input.Drama)
+		return engine.nativeFollowSeasons(ctx, input.Drama, input.Force)
 	case "resolve", "fallback":
 		playback, finish, err := engine.nativeBeginPlayback(ctx, input.Sequence)
 		if err != nil {

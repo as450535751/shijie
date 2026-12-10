@@ -16,6 +16,8 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
   private(set) var selectedHandle: Int64?
   private var playing = false
   private var starting = false
+  private var restoring = false
+  private var stopping = false
   private var hasFrame = false
   private var possibleObservation: NSKeyValueObservation?
 
@@ -27,6 +29,7 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     layer.videoGravity = .resizeAspect
     controller.delegate = self
     controller.requiresLinearPlayback = true
+    controller.canStartPictureInPictureAutomaticallyFromInline = false
     possibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.new]) {
       [weak self] _, _ in
       DispatchQueue.main.async { self?.publishAvailability() }
@@ -49,6 +52,7 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     if handle == nil {
       controller.canStartPictureInPictureAutomaticallyFromInline = false
       if controller.isPictureInPictureActive {
+        stopping = true
         controller.stopPictureInPicture()
       } else if !starting {
         layer.removeFromSuperlayer()
@@ -79,12 +83,16 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
   func start() -> Bool {
     guard possible else { return false }
     starting = true
+    restoring = false
+    stopping = false
     controller.startPictureInPicture()
     return true
   }
 
   func stop() {
-    if controller.isPictureInPictureActive { controller.stopPictureInPicture() }
+    guard controller.isPictureInPictureActive else { return }
+    stopping = true
+    controller.stopPictureInPicture()
   }
 
   private func publishAvailability() {
@@ -178,12 +186,15 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
 
   func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
     starting = true
+    restoring = false
+    stopping = false
     channel.invokeMethod("pictureInPicturePending", arguments: nil)
   }
 
   func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
     starting = false
     if selectedHandle == nil {
+      stopping = true
       controller.stopPictureInPicture()
       return
     }
@@ -197,11 +208,22 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
   }
 
   func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
-    finish()
+    let dismissed = selectedHandle != nil && !restoring && !stopping
+    finish(dismissed: dismissed)
   }
 
-  private func finish() {
+  private func finish(dismissed: Bool = false) {
     starting = false
+    restoring = false
+    stopping = false
+    if dismissed {
+      controller.canStartPictureInPictureAutomaticallyFromInline = false
+      if playing {
+        playing = false
+        controller.invalidatePlaybackState()
+      }
+      channel.invokeMethod("pictureInPictureAction", arguments: ["action": "pause"])
+    }
     if selectedHandle == nil { layer.removeFromSuperlayer() }
     channel.invokeMethod("pictureInPictureChanged", arguments: ["active": false])
   }
@@ -210,6 +232,7 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate,
     _ controller: AVPictureInPictureController,
     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completion: @escaping (Bool) -> Void
   ) {
+    restoring = true
     completion(selectedHandle != nil)
   }
 

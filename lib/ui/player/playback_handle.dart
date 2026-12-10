@@ -98,6 +98,8 @@ class PlaybackHandle {
     );
   }
 
+  PlaybackHandle.forSession(this.session);
+
   late final PlaybackSession session;
   final _videos = <Player, VideoController>{};
 

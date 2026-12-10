@@ -19,13 +19,14 @@ import (
 )
 
 const (
-	moduleAPIVersion  = 1
-	moduleRuntimeJS   = "js"
-	moduleDirectory   = "modules"
-	moduleManifest    = "manifest.json"
-	moduleEntry       = "main.js"
-	moduleEntryBytes  = 4 << 20
-	moduleStatePrefix = "module-"
+	moduleMinAPIVersion = 1
+	moduleAPIVersion    = 2
+	moduleRuntimeJS     = "js"
+	moduleDirectory     = "modules"
+	moduleManifest      = "manifest.json"
+	moduleEntry         = "main.js"
+	moduleEntryBytes    = 4 << 20
+	moduleStatePrefix   = "module-"
 )
 
 var moduleIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -62,8 +63,9 @@ type ModuleManifest struct {
 	Description       string   `json:"description"`
 	Runtime           string   `json:"runtime"`
 	API               int      `json:"api"`
-	Hosts             []string `json:"hosts"`
-	Capabilities      []string `json:"capabilities"`
+	Hosts             []string            `json:"hosts"`
+	DynamicHosts      *ModuleDynamicHosts `json:"dynamicHosts,omitempty"`
+	Capabilities      []string            `json:"capabilities"`
 	Adult             *bool    `json:"adult"`
 	AllowEmptyCatalog bool     `json:"allowEmptyCatalog"`
 
@@ -101,11 +103,14 @@ type ModuleCustomAction struct {
 }
 
 type jsModule struct {
-	manifest     ModuleManifest
-	program      *goja.Program
-	capabilities map[reflect.Type]bool
-	active       atomic.Pointer[jsProvider]
-	revision     [32]byte
+	manifest       ModuleManifest
+	program        *goja.Program
+	capabilities   map[reflect.Type]bool
+	active         atomic.Pointer[jsProvider]
+	revision       [32]byte
+	dynamicMu      sync.RWMutex
+	dynamicEntries []dynamicHostEntry
+	discovered     map[string]time.Time
 }
 
 var loadedModules = struct {
@@ -146,11 +151,14 @@ func parseModule(raw, code []byte) (*jsModule, error) {
 	if manifest.Runtime != moduleRuntimeJS {
 		return nil, fmt.Errorf("不支持的模块运行时 %q", manifest.Runtime)
 	}
-	if manifest.API != moduleAPIVersion {
-		return nil, fmt.Errorf("模块接口版本为 %d，当前应用支持 %d", manifest.API, moduleAPIVersion)
+	if manifest.API < moduleMinAPIVersion || manifest.API > moduleAPIVersion {
+		return nil, fmt.Errorf("模块接口版本为 %d，当前应用支持 %d~%d", manifest.API, moduleMinAPIVersion, moduleAPIVersion)
 	}
 	if manifest.Adult == nil {
 		return nil, errors.New("模块缺少 adult 声明")
+	}
+	if err := validateDynamicHosts(&manifest); err != nil {
+		return nil, err
 	}
 	if manifest.HealthProbePath != "" {
 		if _, err := parseHealthProbePath(manifest.HealthProbePath); err != nil {
@@ -210,6 +218,10 @@ func (module *jsModule) descriptor() SourceDescriptor {
 	for _, ranking := range module.manifest.Rankings {
 		rankings = append(rankings, RankingBoard{ID: ranking.ID, Source: module.manifest.ID, Name: ranking.Name, Description: ranking.Description})
 	}
+	var matchesHost func(string) bool
+	if module.manifest.DynamicHosts != nil {
+		matchesHost = module.allowsDynamicHost
+	}
 	return SourceDescriptor{
 		Rankings:          rankings,
 		ID:                module.manifest.ID,
@@ -227,6 +239,8 @@ func (module *jsModule) descriptor() SourceDescriptor {
 
 		Hosts:              append([]string(nil), module.manifest.Hosts...),
 		HostSuffixes:       module.manifest.HostSuffixes,
+		StaticHosts:        module.manifest.Hosts,
+		MatchesHost:        matchesHost,
 		BaseURL:            module.manifest.BaseURL,
 		HealthProbe:        module.manifest.HealthProbe,
 		HealthProbePath:    module.manifest.HealthProbePath,
@@ -239,17 +253,7 @@ func (module *jsModule) descriptor() SourceDescriptor {
 }
 
 func (module *jsModule) allowsHost(host string) bool {
-	host = strings.ToLower(host)
-	for _, pattern := range module.manifest.Hosts {
-		pattern = strings.ToLower(strings.TrimSpace(pattern))
-		if suffix, wildcard := strings.CutPrefix(pattern, "*"); wildcard && strings.HasPrefix(suffix, ".") && strings.HasSuffix(host, suffix) {
-			return true
-		}
-		if pattern != "" && pattern == host {
-			return true
-		}
-	}
-	return false
+	return module.allowsStaticHost(host) || module.allowsDynamicHost(host)
 }
 
 func (d *Downloader) loadModules() {
@@ -315,10 +319,26 @@ func (d *Downloader) reloadModuleLocked(id string) {
 func (d *Downloader) replaceModuleLocked(module *jsModule) {
 	id := module.manifest.ID
 	var state json.RawMessage
+	var carriedHosts []string
+	var carriedDiscovered []string
 	if previous, ok := d.provider(id); ok {
 		if stateful, ok := providerAs[CatalogStateful](previous); ok {
 			state = stateful.CatalogState()
 		}
+		if prevJS, ok := previous.(*jsProvider); ok &&
+			prevJS.module.manifest.DynamicHosts != nil &&
+			module.manifest.DynamicHosts != nil &&
+			prevJS.module.manifest.DynamicHosts.fingerprint() == module.manifest.DynamicHosts.fingerprint() {
+			carriedHosts = prevJS.module.dynamicHostsSnapshot()
+			carriedDiscovered = prevJS.module.discoveredHostsSnapshot()
+		}
+	}
+	d.loadModuleDynamicHosts(module)
+	if len(carriedHosts) > 0 && len(module.dynamicHostsSnapshot()) == 0 {
+		module.restoreDynamicHosts(carriedHosts)
+	}
+	if len(carriedDiscovered) > 0 {
+		module.recordDiscoveredHosts(carriedDiscovered...)
 	}
 	Replace(module.descriptor(), module.provider)
 	loadedModules.ids[id] = true
@@ -343,13 +363,14 @@ func (d *Downloader) registerModuleLocked(name string) {
 		d.recordModuleFailure(name, err)
 		return
 	}
+	d.loadModuleDynamicHosts(module)
 	Register(module.descriptor(), module.provider)
 	loadedModules.ids[module.manifest.ID] = true
 }
 
 func moduleConflict(manifest ModuleManifest) error {
 	for _, name := range append([]string{manifest.ID}, manifest.Aliases...) {
-		if owner, taken := registeredSource(name); taken && owner != manifest.ID {
+		if owner, taken := registeredStaticSource(name); taken && owner != manifest.ID {
 			return fmt.Errorf("模块标识或别名 %q 与已有站源 %q 重复", name, owner)
 		}
 	}

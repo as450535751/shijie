@@ -415,17 +415,35 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     _session.endBoost();
   }
 
+  void _saveFailed() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(tr('播放偏好未能保存，请重试'))));
+  }
+
   Future<void> _change(Future<void> Function() change) async {
     _close();
     widget.onSurface();
     try {
       await change();
     } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(tr('播放偏好未能保存，请重试'))));
+      _saveFailed();
     }
+  }
+
+  Future<void> _openDanmakuSettings() async {
+    _close();
+    _hideTimer?.cancel();
+    _overBar = false;
+    await showDanmakuSettingsDrawer(
+      context,
+      session: _session,
+      onFailure: _saveFailed,
+    );
+    if (!mounted) return;
+    widget.onSurface();
+    _scheduleHide();
   }
 
   @override
@@ -444,11 +462,13 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            PlayerVideo(
-              key: ValueKey(_session.player),
-              handle: widget.handle,
-              player: _session.player,
-              fit: _session.videoFit,
+            RepaintBoundary(
+              child: PlayerVideo(
+                key: ValueKey(_session.player),
+                handle: widget.handle,
+                player: _session.player,
+                fit: _session.videoFit,
+              ),
             ),
             DanmakuOverlay(
               controller: _session.danmaku,
@@ -517,18 +537,22 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
               scaleFrom: .9,
               child: _streak != 0 ? _streakBadge() : null,
             ),
-            IgnorePointer(
-              ignoring: !visible,
-              child: ExcludeFocus(
-                excluding: !visible,
-                child: AnimatedOpacity(
-                  opacity: visible ? 1 : 0,
-                  duration: state.playing
-                      ? const Duration(milliseconds: 180)
-                      : Duration.zero,
-                  child: Listener(
-                    onPointerDown: widget.touch ? (_) => _scheduleHide() : null,
-                    child: _controls(context),
+            RepaintBoundary(
+              child: IgnorePointer(
+                ignoring: !visible,
+                child: ExcludeFocus(
+                  excluding: !visible,
+                  child: AnimatedOpacity(
+                    opacity: visible ? 1 : 0,
+                    duration: state.playing
+                        ? const Duration(milliseconds: 180)
+                        : Duration.zero,
+                    child: Listener(
+                      onPointerDown: widget.touch
+                          ? (_) => _scheduleHide()
+                          : null,
+                      child: _controls(context, visible),
+                    ),
                   ),
                 ),
               ),
@@ -657,7 +681,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     );
   }
 
-  Widget _controls(BuildContext context) {
+  Widget _controls(BuildContext context, bool visible) {
     final state = _session.player.state;
     final duration = state.duration;
     final max = duration.inMilliseconds > 0
@@ -785,9 +809,13 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
                 spacing: 12,
                 children: [
                   if (_session.preferences.showNetworkSpeed)
-                    NetworkSpeedText(session: _session, style: _statusStyle),
+                    NetworkSpeedText(
+                      session: _session,
+                      active: visible,
+                      style: _statusStyle,
+                    ),
                   if (_session.preferences.showClock)
-                    const ClockText(style: _statusStyle),
+                    ClockText(style: _statusStyle, active: visible),
                 ],
               ),
             ),
@@ -861,10 +889,12 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     final showWide = !widget.touch && !widget.fullscreen && fits(_iconSlot);
     final showDanmaku = _session.danmakuSupported && fits(_iconSlot + 4);
     final showVolume = !widget.touch && fits(_iconSlot);
+    final showDanmakuSettings = showDanmaku && fits(_iconSlot);
     final showFit = !_session.audio && fits(_iconSlot);
     final showMiniWindow = widget.onMiniWindow != null && fits(_iconSlot);
     final showSleep = fits(_iconSlot);
-    final showBackground = MediaControls.supported && fits(_iconSlot);
+    final showBackground =
+        MediaControls.backgroundToggleSupported && fits(_iconSlot);
     final showCast = castSupported && fits(_iconSlot);
     return Row(
       children: [
@@ -894,7 +924,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
         const Spacer(),
         Text(clock, maxLines: 1, style: clockStyle),
         const Spacer(),
-        if (showDanmaku)
+        if (showDanmaku) ...[
           _icon(
             _session.danmakuEnabled
                 ? Icons.subtitles_rounded
@@ -903,6 +933,13 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
             () => _change(_session.toggleDanmaku),
             color: _session.danmakuEnabled ? colors.primary : null,
           ),
+          if (showDanmakuSettings)
+            _icon(
+              Icons.tune_rounded,
+              tr('弹幕设置'),
+              () => unawaited(_openDanmakuSettings()),
+            ),
+        ],
         if (showQuality)
           _popupTarget(
             _Popup.quality,
@@ -1298,10 +1335,14 @@ class PlaybackProgressBuilder extends StatefulWidget {
     required this.player,
     required this.builder,
     this.active = true,
+    this.listenBuffer = true,
+    this.minInterval = Duration.zero,
   });
   final Player player;
   final WidgetBuilder builder;
   final bool active;
+  final bool listenBuffer;
+  final Duration minInterval;
 
   @override
   State<PlaybackProgressBuilder> createState() =>
@@ -1310,6 +1351,7 @@ class PlaybackProgressBuilder extends StatefulWidget {
 
 class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
   final List<StreamSubscription<Duration>> _subscriptions = [];
+  final Stopwatch _throttle = Stopwatch();
 
   @override
   void initState() {
@@ -1321,8 +1363,13 @@ class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
   void didUpdateWidget(PlaybackProgressBuilder oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.player, widget.player) ||
-        oldWidget.active != widget.active) {
+        oldWidget.active != widget.active ||
+        oldWidget.listenBuffer != widget.listenBuffer) {
       _listen();
+    } else if (oldWidget.minInterval != widget.minInterval) {
+      _throttle
+        ..stop()
+        ..reset();
     }
   }
 
@@ -1336,16 +1383,31 @@ class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
     _cancel();
     if (!widget.active) return;
     final stream = widget.player.stream;
-    for (final changes in [stream.position, stream.buffer, stream.duration]) {
-      _subscriptions.add(
-        changes.listen((_) {
-          if (mounted) setState(() {});
-        }),
-      );
+    final streams = [
+      stream.position,
+      if (widget.listenBuffer) stream.buffer,
+    ];
+    for (final changes in streams) {
+      _subscriptions.add(changes.listen(_onProgress));
     }
   }
 
+  void _onProgress(Duration _) {
+    if (!mounted) return;
+    final interval = widget.minInterval;
+    if (interval > Duration.zero) {
+      if (_throttle.isRunning && _throttle.elapsed < interval) return;
+      _throttle
+        ..reset()
+        ..start();
+    }
+    setState(() {});
+  }
+
   void _cancel() {
+    _throttle
+      ..stop()
+      ..reset();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }

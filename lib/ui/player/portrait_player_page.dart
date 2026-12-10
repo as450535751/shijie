@@ -579,14 +579,19 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                       ),
                     ),
                   ),
-                  IgnorePointer(
-                    ignoring: _scrolling,
-                    child: Listener(
-                      onPointerSignal: widget.exploration == null
-                          ? null
-                          : (event) =>
-                                _inputs.wheel(event, context, volumeOnly: true),
-                      child: _controls(context),
+                  RepaintBoundary(
+                    child: IgnorePointer(
+                      ignoring: _scrolling,
+                      child: Listener(
+                        onPointerSignal: widget.exploration == null
+                            ? null
+                            : (event) => _inputs.wheel(
+                                event,
+                                context,
+                                volumeOnly: true,
+                              ),
+                        child: _controls(context),
+                      ),
                     ),
                   ),
                   PlayerLockOverlay(
@@ -1201,10 +1206,12 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     if (mounted && _seekPreview != null) setState(() => _seekPreview = null);
   }
 
-  Widget _progress(BuildContext context) => PlaybackProgressBuilder(
-    player: _session.player,
-    active: _chromeShown,
-    builder: _progressBar,
+  Widget _progress(BuildContext context) => RepaintBoundary(
+    child: PlaybackProgressBuilder(
+      player: _session.player,
+      active: _chromeShown,
+      builder: _progressBar,
+    ),
   );
 
   Widget _progressBar(BuildContext context) {

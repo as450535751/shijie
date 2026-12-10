@@ -360,6 +360,8 @@ const englishTexts = <String, String>{
   '继续播放 · 第 {0} 集': 'Continue · Episode {0}',
   '立即播放': 'Play now',
   '剧集信息暂时不可用': 'Drama info is unavailable right now',
+  '剧集已下架或不存在': 'This drama has been taken down or does not exist',
+  '该剧集可能已被下架或删除。': 'This drama may have been taken down or removed.',
   '暂时没有可播放的集数': 'No playable episodes yet',
   '可以更新剧集信息后重试。': 'Update the drama info and try again.',
   '重试': 'Retry',
@@ -552,6 +554,15 @@ const englishTexts = <String, String>{
   '观看记录会保留。': 'Watch history will be kept.',
   '取消追剧': 'Unfollow',
   '搜索追剧': 'Search follows',
+  '检查中 {0}/{1}': 'Checking {0}/{1}',
+  '已停止，发现 {0} 部有更新': 'Stopped. Found updates for {0} follows',
+  '已停止检查更新': 'Stopped checking for updates',
+  '当前追剧无需检查更新': 'No followed dramas need checking',
+  '发现 {0} 部有更新，{1} 部检查失败':
+      'Found updates for {0} follows ({1} failed)',
+  '发现 {0} 部追剧有更新': 'Found updates for {0} follows',
+  '暂无更新，{0} 部检查失败': 'No updates found ({0} failed)',
+  '已检查 {0} 部追剧，暂无更新': 'Checked {0} follows; no updates',
   '有更新': 'Updated',
   '其他追剧': 'Other follows',
   '还没有追剧': 'Not following anything yet',
@@ -715,6 +726,19 @@ const englishTexts = <String, String>{
   '内容分级': 'Content rating',
   '非限制级': 'Unrestricted',
   '可访问的域名': 'Accessible domains',
+  '动态域名': 'Dynamic domains',
+  '当前动态域名': 'Active dynamic domains',
+  '尚未获取': 'Not resolved yet',
+  '由 {0} 动态发现的 {1} 公网域名（最多 {2} 个）':
+      'Public {1} domains discovered from {0} (up to {2})',
+  '由 {0} 动态发现的 {1} 公网域名及子域名（最多 {2} 个）':
+      'Public {1} domains and subdomains discovered from {0} (up to {2})',
+  '模块可自行注册任意 {0} 公网域名（最多 {1} 个），请仅安装信任来源的模块':
+      'Module can register any public {0} domain (up to {1}). Only install from trusted sources',
+  '模块可自行注册任意 {0} 公网域名及子域名（最多 {1} 个），请仅安装信任来源的模块':
+      'Module can register any public {0} domain and its subdomains (up to {1}). Only install from trusted sources',
+  '注意：该模块支持账号登录，账号凭证可能发往动态域名':
+      'Warning: This module supports account login; credentials may be sent to dynamic domains',
   '无': 'None',
   '提供的功能': 'Features',
   '目录、详情和播放': 'Catalog, details and playback',
@@ -738,6 +762,7 @@ const englishTexts = <String, String>{
   '展开选集': 'Show episodes',
   '投屏': 'Cast',
   '播放设置': 'Playback settings',
+  '弹幕设置': 'Danmaku settings',
   '选择投屏设备': 'Choose a cast device',
   '重新搜索': 'Search again',
   '没有找到可投屏的设备。\n请确认电视或盒子已开机，并且和本机连着同一个 Wi-Fi，然后重新搜索。':
@@ -817,6 +842,14 @@ const englishTexts = <String, String>{
   '后台播放': 'Background playback',
   '离开应用或锁屏后继续播放': 'Keep playing after leaving the app or locking the screen',
   '最小化后继续播放': 'Keep playing when minimized',
+  '退出播放页后继续播放': 'Keep playing after leaving player',
+  '播放中返回主界面时保持音频播放，在底部显示控制条':
+      'Keep audio playing when returning to the main screen, with a mini control bar at the bottom',
+  '播放中返回主界面时继续播放': 'Keep playing when returning to the main screen',
+  '播放失败': 'Playback failed',
+  '正在加载 · {0}': 'Loading · {0}',
+  '已暂停 · {0}': 'Paused · {0}',
+  '停止播放': 'Stop playback',
   '播完本集': 'End of episode',
   '{0} 分钟': '{0} min',
   '定时停止 · 本集播完后暂停': 'Sleep timer · pause after this episode',

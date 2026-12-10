@@ -41,7 +41,7 @@ func classifyTransportFailure(err error) error {
 	var record tls.RecordHeaderError
 	var timedOut net.Error
 	const winsockConnectionReset = syscall.Errno(10054)
-	code, message := "source_request_failed", "HTTP 请求未完成"
+	code, message := "source_request_failed", Truncate(err.Error(), 200)
 	switch {
 	case errors.Is(err, context.Canceled):
 		code, message = "source_canceled", "请求已取消"

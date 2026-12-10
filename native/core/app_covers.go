@@ -389,6 +389,9 @@ func (cache *nativeCoverCache) download(ctx context.Context, imageRequest coverF
 	}
 	response, err := client.Do(request)
 	if err != nil {
+		if shouldResetOnTransportError(ctx, err) {
+			cache.downloader.resetClientConnections(cache.downloader.client)
+		}
 		return coverDownload{}, fmt.Errorf("%s 海报请求失败：%w", request.URL.Hostname(), classifyTransportFailure(err))
 	}
 	defer response.Body.Close()

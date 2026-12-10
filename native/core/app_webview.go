@@ -36,7 +36,7 @@ func (engine *nativeEngine) sourceChallengeURL(source, origin string) string {
 		}
 		site := ProviderMediaOrigin(address)
 		if module, ok := provider.(*jsProvider); ok {
-			if module.allowedAddress(site) == nil {
+			if _, allowedErr := module.allowedAddress(site); allowedErr == nil {
 				return site + "/"
 			}
 		} else if ProviderSourceForURL(site) == id || nativeSameOriginURLs(site, descriptor.BaseURL) {

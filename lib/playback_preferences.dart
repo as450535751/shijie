@@ -211,6 +211,7 @@ class PlaybackPreferences {
     this.autoPictureInPicture = false,
     this.backgroundPlayback = false,
     this.cacheSeconds = 300,
+    this.keepPlayingOnExit = false,
     this.videoFit = VideoFit.auto,
     this.desktopBindings = const DesktopPlayerBindings(),
     this.abLoop = false,
@@ -283,6 +284,7 @@ class PlaybackPreferences {
   final bool autoPictureInPicture;
   final bool backgroundPlayback;
   final int cacheSeconds;
+  final bool keepPlayingOnExit;
   final VideoFit videoFit;
   final DesktopPlayerBindings desktopBindings;
   final bool abLoop;
@@ -341,6 +343,7 @@ class PlaybackPreferences {
     bool? autoPictureInPicture,
     bool? backgroundPlayback,
     int? cacheSeconds,
+    bool? keepPlayingOnExit,
     VideoFit? videoFit,
     DesktopPlayerBindings? desktopBindings,
     bool? abLoop,
@@ -401,6 +404,7 @@ class PlaybackPreferences {
     autoPictureInPicture: autoPictureInPicture ?? this.autoPictureInPicture,
     backgroundPlayback: backgroundPlayback ?? this.backgroundPlayback,
     cacheSeconds: cacheSeconds ?? this.cacheSeconds,
+    keepPlayingOnExit: keepPlayingOnExit ?? this.keepPlayingOnExit,
     videoFit: videoFit ?? this.videoFit,
     desktopBindings: desktopBindings ?? this.desktopBindings,
     abLoop: abLoop ?? this.abLoop,
@@ -459,6 +463,7 @@ class PlaybackPreferences {
     'autoPictureInPicture': autoPictureInPicture,
     'backgroundPlayback': backgroundPlayback,
     'cacheSeconds': cacheSeconds,
+    if (keepPlayingOnExit) 'keepPlayingOnExit': keepPlayingOnExit,
     'videoFit': videoFit.name,
     if (!desktopBindings.isDefault) 'desktopBindings': desktopBindings.toJson(),
     'abLoop': abLoop,
@@ -576,6 +581,7 @@ class PlaybackPreferences {
         60,
         1800,
       ),
+      keepPlayingOnExit: value['keepPlayingOnExit'] as bool? ?? false,
       videoFit: VideoFit.values.asNameMap()[value['videoFit']] ?? VideoFit.auto,
       desktopBindings: DesktopPlayerBindings.fromJson(value['desktopBindings']),
       abLoop: value['abLoop'] as bool? ?? false,

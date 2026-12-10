@@ -214,4 +214,16 @@ void main() {
       AndroidPlayerEngine.mpv,
     );
   });
+
+  test('keepPlayingOnExit defaults to false and round trips', () {
+    expect(
+      PlaybackPreferences.fromJson(const {'speed': 1}).keepPlayingOnExit,
+      isFalse,
+    );
+    const enabled = PlaybackPreferences(keepPlayingOnExit: true);
+    expect(
+      PlaybackPreferences.fromJson(enabled.toJson()).keepPlayingOnExit,
+      isTrue,
+    );
+  });
 }

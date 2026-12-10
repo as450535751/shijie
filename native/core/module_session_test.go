@@ -87,7 +87,7 @@ func TestModuleRememberSiteKeepsManifestScopeAndInstance(t *testing.T) {
 			t.Fatalf("remember %s = %v, current %s", raw, err, p.preferredSite())
 		}
 	}
-	if err := p.allowedAddress("https://evil.test/stream"); err == nil || !strings.Contains(err.Error(), "未声明") {
+	if _, err := p.allowedAddress("https://evil.test/stream"); err == nil || !strings.Contains(err.Error(), "未声明") {
 		t.Fatalf("unlisted address = %v", err)
 	}
 	other := sessionTestProvider(t, host, `,"hostRotation":true`)

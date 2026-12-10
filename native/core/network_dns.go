@@ -63,10 +63,29 @@ type dnsResolver struct {
 func newDNSResolver(transport *http.Transport) *dnsResolver {
 	lookupTransport := transport.Clone()
 	lookupTransport.TLSClientConfig = nil
+	lookupTransport.ResponseHeaderTimeout = 4 * time.Second
 	return &dnsResolver{
 		client: &http.Client{Transport: lookupTransport, Timeout: 4 * time.Second},
 		cache:  map[string]dnsCacheEntry{}, inFlight: map[string]chan struct{}{},
+		endpoints: []string{
+			"https://dns.alidns.com/resolve",
+			"https://223.5.5.5/resolve",
+			"https://dns.google/resolve",
+			"https://8.8.8.8/resolve",
+		},
 	}
+}
+
+func (resolver *dnsResolver) reset() {
+	if resolver == nil {
+		return
+	}
+	if resolver.client != nil {
+		resolver.client.CloseIdleConnections()
+	}
+	resolver.mu.Lock()
+	resolver.cache = map[string]dnsCacheEntry{}
+	resolver.mu.Unlock()
 }
 
 func (resolver *dnsResolver) lookupEntry(ctx context.Context, host, subnet string) (dnsCacheEntry, error) {
@@ -130,14 +149,6 @@ func dnsGroup(ctx context.Context, host string) string {
 		}
 	}
 	return "mixed"
-}
-
-func (resolver *dnsResolver) reset() {
-	resolver.mu.Lock()
-	defer resolver.mu.Unlock()
-	resolver.generation++
-	clear(resolver.cache)
-	resolver.client.CloseIdleConnections()
 }
 
 func (resolver *dnsResolver) query(ctx context.Context, host, subnet, group string) (dnsCacheEntry, error) {

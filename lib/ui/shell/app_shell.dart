@@ -19,6 +19,7 @@ import '../explore/source_actions.dart';
 import '../follow/follow_page.dart';
 import '../history/history_page.dart';
 import '../mine/mine_page.dart';
+import '../player/docked_playback_bar.dart';
 import '../update_prompt.dart';
 import '../modules/module_install.dart';
 import '../widgets/bar_button.dart';
@@ -139,7 +140,7 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   final _navigators = [
     for (final _ in AppTab.values) GlobalKey<NavigatorState>(),
   ];
@@ -171,6 +172,7 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addListener(_followFocus);
     _startupExplorationPending =
         widget.store.explorationPreferences.launchOnStartup;
@@ -216,10 +218,17 @@ class _AppShellState extends State<AppShell> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _downloads ??= DownloadOverview(
-      AppScope.of(context).repository,
-      widget.store,
-    );
+    if (_downloads == null) {
+      final overview = DownloadOverview(
+        AppScope.of(context).repository,
+        widget.store,
+      );
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+        overview.setForeground(false);
+      }
+      _downloads = overview;
+    }
     _converter ??= DownloadConverter(
       AppScope.of(context).repository,
       _downloads!,
@@ -233,7 +242,22 @@ class _AppShellState extends State<AppShell> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        _downloads?.setForeground(true);
+        _followUpdater?.trigger(delay: const Duration(seconds: 3));
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        _downloads?.setForeground(false);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeListener(_followFocus);
     for (final node in _tabFocus) {
       node.dispose();
@@ -266,6 +290,7 @@ class _AppShellState extends State<AppShell> {
     }
     _barsShown.value = true;
     setState(() => _tab = tab);
+    if (tab == AppTab.follow) _followUpdater?.trigger();
   }
 
   void _leaveExploration() => _select(
@@ -392,6 +417,7 @@ class _AppShellState extends State<AppShell> {
     AppTab.explore => ExplorePage(key: _explore, store: widget.store),
     AppTab.follow => FollowPage(
       store: widget.store,
+      updater: _followUpdater,
       entryFocus: _followEntry,
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
     ),
@@ -493,12 +519,23 @@ class _AppShellState extends State<AppShell> {
               onNotification: _scrolled,
               child: pages,
             ),
-            bottomNavigationBar: covered || exploring
-                ? null
-                : HideOnScroll(
-                    alignment: Alignment.topCenter,
-                    child: _bottomBar(tabs, frosted: frosted),
+            bottomNavigationBar: ValueListenableBuilder<bool>(
+              valueListenable: _barsShown,
+              builder: (context, shown, _) => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DockedPlaybackBar(
+                    store: widget.store,
+                    bottomInset: covered || exploring || !shown,
                   ),
+                  if (!covered && !exploring)
+                    HideOnScroll(
+                      alignment: Alignment.topCenter,
+                      child: _bottomBar(tabs, frosted: frosted),
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
         FormFactor.pad => exploring ? pages : _wide(pages),
@@ -633,7 +670,15 @@ class _AppShellState extends State<AppShell> {
                   builder: (body) => MediaQuery.removePadding(
                     context: body,
                     removeLeft: true,
-                    child: pages,
+                    child: Column(
+                      children: [
+                        Expanded(child: pages),
+                        DockedPlaybackBar(
+                          store: widget.store,
+                          bottomInset: true,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

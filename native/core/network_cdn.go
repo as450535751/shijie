@@ -3,15 +3,18 @@ package core
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,7 +49,7 @@ func canRetryWithoutBody(request *http.Request) bool {
 func (transport *cdnTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	host := request.URL.Hostname()
 	if !isPublicDNSName(host) || !canRetryWithoutBody(request) {
-		return transport.base.RoundTrip(request)
+		return transport.roundTripWithFallback(request)
 	}
 	if transport.base.Proxy != nil {
 		proxyURL, err := transport.base.Proxy(request)
@@ -54,7 +57,7 @@ func (transport *cdnTransport) RoundTrip(request *http.Request) (*http.Response,
 			return nil, err
 		}
 		if proxyURL != nil {
-			return transport.base.RoundTrip(request)
+			return transport.roundTripWithFallback(request)
 		}
 	}
 	fastPath := request.URL.Scheme == "https" &&
@@ -71,11 +74,7 @@ func (transport *cdnTransport) RoundTrip(request *http.Request) (*http.Response,
 				return response, err
 			}
 			tried[preferred.address] = true
-			transport.mu.Lock()
-			if transport.preferred[routeKey] == preferred {
-				delete(transport.preferred, routeKey)
-			}
-			transport.mu.Unlock()
+			transport.invalidateRoute(routeKey, preferred.address)
 		}
 	}
 	response, err := transport.base.RoundTrip(request)
@@ -136,7 +135,6 @@ func (transport *cdnTransport) prewarm(tcp http.RoundTripper, source, origin str
 	}
 	transport.warmed[key] = time.Now().Add(time.Minute)
 	transport.mu.Unlock()
-	// Use the normal TCP stack and independently warm direct HTTPS name lookups.
 	if transport.base.Proxy != nil {
 		proxy, err := transport.base.Proxy(request)
 		if err == nil && proxy == nil {
@@ -157,6 +155,20 @@ func (transport *cdnTransport) routeKey(request *http.Request) string {
 	return request.URL.Host + "|" + dnsGroup(request.Context(), request.URL.Hostname())
 }
 
+func (transport *cdnTransport) invalidateRoute(routeKey, address string) {
+	transport.mu.Lock()
+	if current, ok := transport.preferred[routeKey]; ok && current.address == address {
+		delete(transport.preferred, routeKey)
+	}
+	key := routeKey + "|" + address
+	pinned := transport.transports[key]
+	delete(transport.transports, key)
+	transport.mu.Unlock()
+	if pinned != nil {
+		pinned.CloseIdleConnections()
+	}
+}
+
 func (transport *cdnTransport) roundTripResolved(request *http.Request, routeKey string, subnets []string, tried map[string]bool, lastErr error) (*http.Response, error) {
 	transport.mu.Lock()
 	generation := transport.generation
@@ -172,10 +184,11 @@ func (transport *cdnTransport) roundTripResolved(request *http.Request, routeKey
 		}
 		var addresses []string
 		for _, address := range entry.addresses {
-			if !tried[address] && len(tried) < 4 {
-				tried[address] = true
-				addresses = append(addresses, address)
+			if tried[address] || len(addresses) >= 4 {
+				continue
 			}
+			tried[address] = true
+			addresses = append(addresses, address)
 		}
 		for len(addresses) > 0 {
 			attempted = true
@@ -286,6 +299,13 @@ func (transport *cdnTransport) roundTripAddress(request *http.Request, routeKey,
 		upstream.Host = request.URL.Host
 	}
 	upstream.URL.Host = address
+	if request.Body != nil && request.Body != http.NoBody {
+		body, err := request.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		upstream.Body = body
+	}
 	if port := request.URL.Port(); port != "" {
 		upstream.URL.Host = net.JoinHostPort(address, port)
 	}
@@ -320,6 +340,128 @@ func (transport *cdnTransport) pinnedTransport(host, routeKey, address string) *
 	return pinned
 }
 
+func (transport *cdnTransport) roundTripWithFallback(request *http.Request) (*http.Response, error) {
+	if !canFallbackToDoH(request) {
+		response, err := transport.base.RoundTrip(request)
+		if err != nil && shouldResetOnTransportError(request.Context(), err) {
+			transport.base.CloseIdleConnections()
+		}
+		return response, err
+	}
+	var gotConn atomic.Bool
+	var preConnectFailed atomic.Bool
+	var attemptedMu sync.Mutex
+	attemptedIPs := map[string]bool{}
+	trace := &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) {
+			gotConn.Store(true)
+		},
+		DNSDone: func(info httptrace.DNSDoneInfo) {
+			if info.Err != nil {
+				preConnectFailed.Store(true)
+			}
+		},
+		ConnectDone: func(_, addr string, err error) {
+			if err != nil {
+				preConnectFailed.Store(true)
+			}
+			if host, _, splitErr := net.SplitHostPort(addr); splitErr == nil {
+				if ip := net.ParseIP(host); ip != nil {
+					attemptedMu.Lock()
+					attemptedIPs[ip.String()] = true
+					attemptedMu.Unlock()
+				}
+			}
+		},
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err != nil {
+				preConnectFailed.Store(true)
+			}
+		},
+	}
+	tracedRequest := request.WithContext(httptrace.WithClientTrace(request.Context(), trace))
+	response, err := transport.base.RoundTrip(tracedRequest)
+	if err == nil {
+		if response != nil {
+			response.Request = request
+		}
+		return response, nil
+	}
+	if shouldResetOnTransportError(request.Context(), err) {
+		transport.base.CloseIdleConnections()
+	}
+	if request.Context().Err() != nil || gotConn.Load() || (!preConnectFailed.Load() && !isPreConnectTransportError(err)) {
+		return nil, err
+	}
+	if transport.hasProxy(request) {
+		return nil, err
+	}
+	tried := map[string]bool{}
+	attemptedMu.Lock()
+	for ip := range attemptedIPs {
+		tried[ip] = true
+	}
+	attemptedMu.Unlock()
+	if ip := dialErrorIP(err); ip != "" {
+		tried[ip] = true
+	}
+	return transport.roundTripResolved(request, transport.routeKey(request), []string{"", dnsAlternateSubnet}, tried, err)
+}
+
+func (transport *cdnTransport) hasProxy(request *http.Request) bool {
+	if transport.base.Proxy == nil {
+		return false
+	}
+	proxyURL, proxyErr := transport.base.Proxy(request)
+	return proxyErr != nil || proxyURL != nil
+}
+
+func canFallbackToDoH(request *http.Request) bool {
+	if request.URL == nil || (request.URL.Scheme != "http" && request.URL.Scheme != "https") {
+		return false
+	}
+	host := strings.TrimSuffix(request.URL.Hostname(), ".")
+	if host == "" || net.ParseIP(host) != nil || strings.EqualFold(host, "localhost") || !strings.Contains(host, ".") {
+		return false
+	}
+	return request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
+}
+
+func isPreConnectTransportError(err error) bool {
+	var lookupErr *net.DNSError
+	if errors.As(err, &lookupErr) {
+		return true
+	}
+	var dialErr *net.OpError
+	if errors.As(err, &dialErr) && dialErr.Op == "dial" {
+		return true
+	}
+	var certVerifyErr *tls.CertificateVerificationError
+	var recordHeaderErr tls.RecordHeaderError
+	var alertErr tls.AlertError
+	var hostnameErr x509.HostnameError
+	var unknownAuthErr x509.UnknownAuthorityError
+	var certInvalidErr x509.CertificateInvalidError
+	return errors.As(err, &certVerifyErr) ||
+		errors.As(err, &recordHeaderErr) ||
+		errors.As(err, &alertErr) ||
+		errors.As(err, &hostnameErr) ||
+		errors.As(err, &unknownAuthErr) ||
+		errors.As(err, &certInvalidErr)
+}
+
+func dialErrorIP(err error) string {
+	var dialErr *net.OpError
+	if !errors.As(err, &dialErr) || dialErr.Op != "dial" {
+		return ""
+	}
+	address, ok := dialErr.Addr.(*net.TCPAddr)
+	if !ok || address == nil || address.IP == nil {
+		return ""
+	}
+	return address.IP.String()
+}
+
 type dnsNetworkState struct {
 	Resolver map[string]dnsPersistEntry `json:"resolver"`
 }
@@ -344,7 +486,9 @@ func saveNetworkDNSState(path string, resolver *dnsResolver) {
 
 func (transport *cdnTransport) CloseIdleConnections() {
 	transport.base.CloseIdleConnections()
-	transport.resolver.client.CloseIdleConnections()
+	if transport.resolver != nil {
+		transport.resolver.reset()
+	}
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
 	for key, pinned := range transport.transports {

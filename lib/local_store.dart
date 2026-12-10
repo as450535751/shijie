@@ -393,9 +393,13 @@ class LocalStore extends ChangeNotifier {
     );
   }
 
-  Future<void> _write(String name, Object? value) async {
+  Future<void> _write(String name, Object? value, {bool flush = true}) async {
     try {
-      await files.write(name, value);
+      if (flush) {
+        await files.write(name, value);
+      } else {
+        await files.writeUnflushed(name, value);
+      }
     } catch (_) {
       throw StateError(tr('未能保存，原有记录已保留；请检查存储空间和权限后重试'));
     }
@@ -1352,11 +1356,14 @@ class LocalStore extends ChangeNotifier {
       ..addAll(favorites);
   }
 
-  Future<void> _saveHistory(Iterable<WatchEntry> entries) async {
+  Future<void> _saveHistory(
+    Iterable<WatchEntry> entries, {
+    bool flush = true,
+  }) async {
     final rows = entries.toList();
     await _write(_userFile(_current, 'history'), [
       for (final entry in rows) entry.toJson(),
-    ]);
+    ], flush: flush);
     _history
       ..clear()
       ..addEntries(rows.map((entry) => MapEntry(entry.drama.id, entry)));
@@ -1675,7 +1682,7 @@ class LocalStore extends ChangeNotifier {
           if (other.drama.id != id) other,
         current,
       ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      await _saveHistory(sorted.take(300));
+      await _saveHistory(sorted.take(300), flush: !quiet);
       if (_syncMeta.historyDeletedAt.containsKey(id)) {
         final historyDeleted = Map<String, int>.of(_syncMeta.historyDeletedAt)
           ..remove(id);

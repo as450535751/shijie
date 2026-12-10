@@ -96,6 +96,7 @@ class DramaDetails extends ChangeNotifier {
   String get warning => _warning;
   String? get error => _error;
   AppFailure? get failure => _failure;
+  String get errorCode => _failure?.code ?? '';
   bool get loading => _loading;
   bool get allowed =>
       store.profileEpoch == _epoch && store.allowsSource(_drama.source);
@@ -426,7 +427,7 @@ class DramaDetails extends ChangeNotifier {
       }
     } catch (error) {
       if (!_current(generation)) return;
-      _error = error.toString();
+      _error = error is AppFailure ? error.message : error.toString();
       _failure = error is AppFailure ? error : null;
       _loading = false;
       _notify();
@@ -451,9 +452,22 @@ class DramaDetails extends ChangeNotifier {
   }
 
   void _seedFollowSeasons() {
-    if (_seasons.isEmpty ||
-        !allowed ||
-        !store.isFavorite(_drama.id) ||
+    if (!allowed) return;
+    if (_seasons.isEmpty) {
+      if (!SourceSite.byId(_drama.source).seasons ||
+          !store.isFavorite(_drama.id)) {
+        return;
+      }
+      final state = store.following(_drama.id);
+      if (state == null || state.seasonsSeeded) return;
+      unawaited(
+        store
+            .observeFollowSeasons(_drama.id, const [], baseline: true)
+            .catchError((Object _) {}),
+      );
+      return;
+    }
+    if (!store.isFavorite(_drama.id) ||
         store.following(_drama.id)?.seasonsSeeded == true) {
       return;
     }

@@ -23,6 +23,7 @@ import '../widgets/episode_layout_button.dart';
 import '../widgets/motion/motion_widgets.dart';
 import 'cast_page.dart';
 import 'danmaku_overlay.dart';
+import 'danmaku_settings.dart';
 import '../widgets/follow_button.dart';
 import 'episode_grid.dart';
 import 'exploration_player_controls.dart';
@@ -39,7 +40,7 @@ import 'swipe_controls.dart';
 import 'window_fullscreen.dart';
 import 'player_input.dart';
 
-enum _Panel { episodes, settings, speed, quality, fit }
+enum _Panel { episodes, settings, danmaku, speed, quality, fit }
 
 class LandscapePlayerPage extends StatefulWidget {
   const LandscapePlayerPage({
@@ -78,7 +79,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   Timer? _hideTimer;
   Timer? _tapTimer;
   Timer? _streakTimer;
-  Timer? _clockTimer;
   Timer? _seekTimer;
   Timer? _hintTimer;
   Timer? _previewTimer;
@@ -98,9 +98,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   int _streakTaps = 0;
   _Panel? _panel;
   int _sidePanelMount = 0;
+  int _sheets = 0;
   bool _sidePanelShown = false;
-  DateTime _now = DateTime.now();
-  ({int level, bool charging})? _battery;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -147,12 +146,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         full ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
       ).catchError((Object _) {}),
     );
-    _clockTimer?.cancel();
-    _clockTimer = null;
-    if (full) {
-      _tick();
-      _clockTimer = Timer.periodic(const Duration(seconds: 20), (_) => _tick());
-    }
   }
 
   @override
@@ -165,7 +158,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     _hideTimer?.cancel();
     _tapTimer?.cancel();
     _streakTimer?.cancel();
-    _clockTimer?.cancel();
     _seekTimer?.cancel();
     _hintTimer?.cancel();
     _previewTimer?.cancel();
@@ -225,16 +217,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     if (mounted) setState(() {});
   }
 
-  void _tick() {
-    _now = DateTime.now();
-    _refresh();
-    unawaited(
-      AppDevice.battery().then((battery) {
-        if (mounted) setState(() => _battery = battery);
-      }),
-    );
-  }
-
   void _endSeek() {
     _seekTimer?.cancel();
     _seekTarget = null;
@@ -242,7 +224,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   }
 
   bool get _pinned =>
-      _session.paused || !_session.ready || _dragging || _panel != null;
+      _session.paused ||
+      !_session.ready ||
+      _dragging ||
+      _panel != null ||
+      _sheets > 0;
 
   void _scheduleHide() {
     _hideTimer?.cancel();
@@ -438,16 +424,29 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     }
   }
 
-  Future<void> _openSettings() {
+  Future<void> _sheet(WidgetBuilder builder) async {
     _hideTimer?.cancel();
-    return showPlayerSheet(
-      context,
-      (_) => PlaybackSettings(session: _session, onFailure: _saveFailed),
-      dark: false,
-    ).whenComplete(() {
-      if (mounted) _scheduleHide();
-    });
+    setState(() => _sheets++);
+    try {
+      await showPlayerSheet(context, builder, dark: false);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _sheets--;
+          _visible = true;
+        });
+        _scheduleHide();
+      }
+    }
   }
+
+  Future<void> _openSettings() => _sheet(
+    (_) => PlaybackSettings(session: _session, onFailure: _saveFailed),
+  );
+
+  Future<void> _openDanmakuSettings() => _sheet(
+    (_) => DanmakuSettingsSheet(session: _session, onFailure: _saveFailed),
+  );
 
   bool get _canDownload =>
       AppScope.of(context).repository.supportsDownloads &&
@@ -560,11 +559,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             child: Stack(
               fit: StackFit.expand,
               children: [
-                PlayerVideo(
-                  key: ValueKey(session.player),
-                  handle: widget.handle,
-                  player: session.player,
-                  fit: session.videoFit,
+                RepaintBoundary(
+                  child: PlayerVideo(
+                    key: ValueKey(session.player),
+                    handle: widget.handle,
+                    player: session.player,
+                    fit: session.videoFit,
+                  ),
                 ),
                 if (!hideVideo)
                   DanmakuOverlay(
@@ -633,14 +634,18 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           scaleFrom: .9,
           child: _streak != 0 ? _streakBadge(full) : null,
         ),
-        IgnorePointer(
-          ignoring: !visible,
-          child: AnimatedOpacity(
-            opacity: visible ? 1 : 0,
-            duration: const Duration(milliseconds: 180),
-            child: Listener(
-              onPointerDown: (_) => _scheduleHide(),
-              child: full ? _fullControls(context) : _miniControls(context),
+        RepaintBoundary(
+          child: IgnorePointer(
+            ignoring: !visible,
+            child: AnimatedOpacity(
+              opacity: visible ? 1 : 0,
+              duration: const Duration(milliseconds: 180),
+              child: Listener(
+                onPointerDown: (_) => _scheduleHide(),
+                child: full
+                    ? _fullControls(context, visible)
+                    : _miniControls(context, visible),
+              ),
             ),
           ),
         ),
@@ -650,7 +655,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             right: 0,
             bottom: 0,
             height: 2,
-            child: IgnorePointer(child: _thinProgress(context)),
+            child: RepaintBoundary(
+              child: IgnorePointer(child: _thinProgress(context)),
+            ),
           ),
         Positioned(
           left: 0,
@@ -760,9 +767,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   }
 
   bool _sidePanel(_Panel panel) =>
-      panel == _Panel.episodes || panel == _Panel.settings;
+      panel == _Panel.episodes ||
+      panel == _Panel.settings ||
+      panel == _Panel.danmaku;
 
-  Widget _miniControls(BuildContext context) {
+  Widget _miniControls(BuildContext context, bool visible) {
     final session = _session;
     final padding = MediaQuery.paddingOf(context);
     final left = padding.left + 4;
@@ -823,7 +832,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: SizedBox(
                     height: 20,
-                    child: _progress(context, thumb: 6),
+                    child: _progress(context, thumb: 6, active: visible),
                   ),
                 ),
               ),
@@ -833,9 +842,17 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                   children: [
                     _playButton(size: 40, iconSize: 26),
                     const SizedBox(width: 4),
-                    _clock(13),
+                    _clock(13, active: visible),
                     const Spacer(),
-                    if (session.danmakuSupported) _danmakuButton(context),
+                    if (session.danmakuSupported) ...[
+                      _danmakuButton(context),
+                      _icon(
+                        Icons.tune_rounded,
+                        tr('弹幕设置'),
+                        () => unawaited(_openDanmakuSettings()),
+                        size: 40,
+                      ),
+                    ],
                     _icon(
                       Icons.fullscreen_rounded,
                       tr('全屏'),
@@ -852,7 +869,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     );
   }
 
-  Widget _fullControls(BuildContext context) {
+  Widget _fullControls(BuildContext context, bool visible) {
     final session = _session;
     final exploration = widget.exploration;
     final exploreSwipe = exploration?.following == true ? exploration : null;
@@ -998,6 +1015,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
               if (!compact && preferences.showNetworkSpeed) ...[
                 NetworkSpeedText(
                   session: session,
+                  active: visible,
                   style: TextStyle(
                     color: Colors.white.withValues(alpha: .78),
                     fontSize: 12,
@@ -1006,22 +1024,20 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 ),
                 const SizedBox(width: 12),
               ],
-              if (!compact && _battery != null) ...[
-                _batteryMark(_battery!),
-                const SizedBox(width: 12),
-              ],
-              if (!compact && preferences.showClock)
-                Text(
-                  '${_two(_now.hour)}:${_two(_now.minute)}',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
+              _FullSystemStatus(
+                active: visible,
+                showClock: preferences.showClock,
+              ),
               const SizedBox(width: 4),
-              if (session.danmakuSupported) _danmakuButton(context),
+              if (session.danmakuSupported) ...[
+                _danmakuButton(context),
+                _icon(
+                  Icons.tune_rounded,
+                  tr('弹幕设置'),
+                  () => _openPanel(_Panel.danmaku),
+                  size: 40,
+                ),
+              ],
               if (widget.onMiniWindow case final onMiniWindow?)
                 _icon(
                   Icons.picture_in_picture_alt_rounded,
@@ -1041,7 +1057,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           right: right + 8,
           bottom: bottom + (compact ? 96 : 52),
           height: 28,
-          child: _progress(context, thumb: 8),
+          child: _progress(context, thumb: 8, active: visible),
         ),
         if (compact &&
             (exploration.onGroup != null || exploration.groupName.isNotEmpty))
@@ -1066,7 +1082,10 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 Expanded(
                   child: Align(
                     alignment: Alignment.centerRight,
-                    child: FittedBox(fit: BoxFit.scaleDown, child: _clock(13)),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: _clock(13, active: visible),
+                    ),
                   ),
                 ),
               ],
@@ -1085,7 +1104,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
               if (!compact) ...[
                 ...transport,
                 const Spacer(),
-                _clock(13),
+                _clock(13, active: visible),
                 const Spacer(),
               ],
               if (exploration?.onFollow case final onFollow?)
@@ -1158,25 +1177,27 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     );
   }
 
-  Widget _clock(double fontSize) => PlaybackProgressBuilder(
-    player: _session.player,
-    active: _visible || _pinned,
-    builder: (context) {
-      final state = _session.player.state;
-      final position = _seekValue != null
-          ? Duration(milliseconds: _seekValue!.round())
-          : state.position;
-      return Text(
-        '${formatClock(position)} / ${formatClock(state.duration)}',
-        maxLines: 1,
-        style: TextStyle(
-          fontSize: fontSize,
-          color: Colors.white.withValues(alpha: .86),
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
+  Widget _clock(double fontSize, {required bool active}) =>
+      PlaybackProgressBuilder(
+        player: _session.player,
+        active: active,
+        listenBuffer: false,
+        builder: (context) {
+          final state = _session.player.state;
+          final position = _seekValue != null
+              ? Duration(milliseconds: _seekValue!.round())
+              : state.position;
+          return Text(
+            '${formatClock(position)} / ${formatClock(state.duration)}',
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: fontSize,
+              color: Colors.white.withValues(alpha: .86),
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          );
+        },
       );
-    },
-  );
 
   Widget _danmakuButton(BuildContext context) {
     final enabled = _session.danmakuEnabled;
@@ -1233,19 +1254,24 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     ),
   );
 
-  Widget _progress(BuildContext context, {required double thumb}) =>
-      PlaybackProgressBuilder(
-        player: _session.player,
-        active: _visible || _pinned,
-        builder: (context) => Stack(
-          clipBehavior: Clip.none,
-          alignment: Alignment.topCenter,
-          children: [
-            _progressBar(context, thumb: thumb),
-            if (_dragging) Positioned(bottom: 12, child: _seekBubble()),
-          ],
-        ),
-      );
+  Widget _progress(
+    BuildContext context, {
+    required double thumb,
+    required bool active,
+  }) => RepaintBoundary(
+    child: PlaybackProgressBuilder(
+      player: _session.player,
+      active: active,
+      builder: (context) => Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.topCenter,
+        children: [
+          _progressBar(context, thumb: thumb),
+          if (_dragging) Positioned(bottom: 12, child: _seekBubble()),
+        ],
+      ),
+    ),
+  );
 
   Widget _seekBubble() {
     final preview = _seekPreview;
@@ -1395,6 +1421,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   Widget _thinProgress(BuildContext context) => PlaybackProgressBuilder(
     player: _session.player,
+    listenBuffer: false,
+    minInterval: const Duration(seconds: 1),
     builder: (context) {
       final state = _session.player.state;
       final duration = state.duration.inMilliseconds;
@@ -1488,46 +1516,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     ),
   );
 
-  Widget _batteryMark(({int level, bool charging}) battery) {
-    const levels = [
-      Icons.battery_0_bar_rounded,
-      Icons.battery_1_bar_rounded,
-      Icons.battery_2_bar_rounded,
-      Icons.battery_3_bar_rounded,
-      Icons.battery_4_bar_rounded,
-      Icons.battery_5_bar_rounded,
-      Icons.battery_6_bar_rounded,
-      Icons.battery_full_rounded,
-    ];
-    final level = battery.level.clamp(0, 100);
-    return Semantics(
-      label: tr('电量 {0}%', [level]),
-      excludeSemantics: true,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 2,
-        children: [
-          Icon(
-            battery.charging
-                ? Icons.battery_charging_full_rounded
-                : levels[(level * 7 / 100).round()],
-            size: 18,
-            color: Colors.white,
-          ),
-          Text(
-            '$level%',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              fontFeatures: [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _saveWarning(String warning) => Material(
     color: const Color(0xE6322424),
     borderRadius: BorderRadius.circular(10),
@@ -1561,7 +1549,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           children: [
             SheetHeader(
               children: [
-                Text(episodes ? tr('选集') : tr('播放设置'), style: sheetTitle),
+                Text(switch (panel) {
+                  _Panel.episodes => tr('选集'),
+                  _Panel.danmaku => tr('弹幕设置'),
+                  _ => tr('播放设置'),
+                }, style: sheetTitle),
                 Expanded(
                   child: Text(
                     episodes
@@ -1599,6 +1591,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                           unawaited(session.pickEpisode(index));
                         }
                       },
+                    )
+                  : panel == _Panel.danmaku
+                  ? DanmakuSettingsList(
+                      session: session,
+                      onFailure: _saveFailed,
                     )
                   : PlaybackSettingsList(
                       session: session,
@@ -1962,6 +1959,153 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 }
 
 String _two(int value) => value.toString().padLeft(2, '0');
+
+class _FullSystemStatus extends StatefulWidget {
+  const _FullSystemStatus({required this.active, required this.showClock});
+  final bool active;
+  final bool showClock;
+
+  @override
+  State<_FullSystemStatus> createState() => _FullSystemStatusState();
+}
+
+class _FullSystemStatusState extends State<_FullSystemStatus> {
+  static const _interval = Duration(seconds: 20);
+  Timer? _clockTimer;
+  DateTime _now = DateTime.now();
+  DateTime? _lastBatteryAt;
+  bool _batteryLoading = false;
+  ({int level, bool charging})? _battery;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync(fromLifecycle: true);
+  }
+
+  @override
+  void didUpdateWidget(_FullSystemStatus oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active) {
+      _sync(fromLifecycle: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    super.dispose();
+  }
+
+  void _sync({required bool fromLifecycle}) {
+    if (!widget.active) {
+      _clockTimer?.cancel();
+      _clockTimer = null;
+      return;
+    }
+    _tick(notify: !fromLifecycle);
+    _clockTimer ??= Timer.periodic(_interval, (_) => _tick(notify: true));
+  }
+
+  void _tick({required bool notify}) {
+    final now = DateTime.now();
+    if (now.hour != _now.hour || now.minute != _now.minute) {
+      if (notify && mounted) {
+        setState(() => _now = now);
+      } else {
+        _now = now;
+      }
+    }
+    if (!_batteryLoading &&
+        (_lastBatteryAt == null ||
+            now.difference(_lastBatteryAt!) >= _interval)) {
+      _lastBatteryAt = now;
+      _batteryLoading = true;
+      unawaited(_pollBattery());
+    }
+  }
+
+  Future<void> _pollBattery() async {
+    try {
+      final battery = await AppDevice.battery();
+      if (!mounted) return;
+      if (battery != _battery) {
+        if (widget.active) {
+          setState(() => _battery = battery);
+        } else {
+          _battery = battery;
+        }
+      }
+    } finally {
+      _batteryLoading = false;
+    }
+  }
+
+  Widget _batteryMark(({int level, bool charging}) battery) {
+    const levels = [
+      Icons.battery_0_bar_rounded,
+      Icons.battery_1_bar_rounded,
+      Icons.battery_2_bar_rounded,
+      Icons.battery_3_bar_rounded,
+      Icons.battery_4_bar_rounded,
+      Icons.battery_5_bar_rounded,
+      Icons.battery_6_bar_rounded,
+      Icons.battery_full_rounded,
+    ];
+    final level = battery.level.clamp(0, 100);
+    return Semantics(
+      label: tr('电量 {0}%', [level]),
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 2,
+        children: [
+          Icon(
+            battery.charging
+                ? Icons.battery_charging_full_rounded
+                : levels[(level * 7 / 100).round()],
+            size: 18,
+            color: Colors.white,
+          ),
+          Text(
+            '$level%',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final battery = _battery;
+    if (battery == null && !widget.showClock) return const SizedBox.shrink();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (battery != null) ...[
+          _batteryMark(battery),
+          const SizedBox(width: 12),
+        ],
+        if (widget.showClock)
+          Text(
+            '${_two(_now.hour)}:${_two(_now.minute)}',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+      ],
+    );
+  }
+}
 
 class _Shade extends StatelessWidget {
   const _Shade({required this.height, required this.top});

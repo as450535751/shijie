@@ -4,6 +4,7 @@ import 'package:duanju_app/local_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fakes.dart';
+import 'support/source_fixture.dart';
 
 DramaDetails _open(FakeRepository repository, LocalStore store, Drama drama) {
   final details = DramaDetails(repository, store, drama);
@@ -12,6 +13,7 @@ DramaDetails _open(FakeRepository repository, LocalStore store, Drama drama) {
 }
 
 void main() {
+  setUpAll(installSourceFixture);
   final first = drama('a', title: '剧甲');
 
   test(

@@ -15,6 +15,7 @@ import '../../webview_bridge.dart';
 import '../app_scope.dart';
 import '../downloads/download_picker_page.dart';
 import '../explore/discovery_playback.dart';
+import '../player/docked_playback_bar.dart';
 import '../player/playback_handle.dart';
 import '../player/playback_page.dart';
 import '../search/search_page.dart';
@@ -341,7 +342,12 @@ class _DetailPageState extends State<DetailPage> {
         _watching ||
         !mounted ||
         !_ready ||
-        !details.allowed) {
+        !details.allowed ||
+        (AppScope.of(context).backgroundPlayback?.matchesDrama(
+              details.drama.id,
+              episodeCount: details.episodes.length,
+            ) ??
+            false)) {
       return;
     }
     final index = details.resumeIndex;
@@ -383,10 +389,31 @@ class _DetailPageState extends State<DetailPage> {
     if (!mounted || !details.allowed) return false;
     final position = details.resumePositionAt(index, useHistory: resume);
     details.consumeInitialEpisode(playedIndex: index);
-    final handle = _handle ?? _open(index, position: position);
-    _handle = null;
-    handle.session.syncSeasons(details.seasons);
-    handle.session.start(index, position: position);
+    final background = AppScope.of(context).backgroundPlayback;
+    final docked = background?.takeMatching(
+      details.drama.id,
+      episodeCount: details.episodes.length,
+      index: index,
+      episodeNumber: episode.number,
+    );
+    final PlaybackHandle handle;
+    if (docked != null) {
+      _handle?.dispose();
+      _handle = null;
+      handle = docked;
+      handle.session.syncSeasons(details.seasons);
+      if (index != handle.session.index || !resume) {
+        handle.session.start(index, position: position);
+      } else if (handle.session.paused) {
+        handle.session.setPlaying(true);
+      }
+    } else {
+      background?.stop();
+      handle = _handle ?? _open(index, position: position);
+      _handle = null;
+      handle.session.syncSeasons(details.seasons);
+      handle.session.start(index, position: position);
+    }
     _watching = true;
     _watched = handle;
     final origin = widget.discoveryOrigin;
@@ -711,32 +738,38 @@ class _DetailPageState extends State<DetailPage> {
           ],
         ),
       ),
-      bottomNavigationBar: Material(
-        color: Theme.of(context).colorScheme.surfaceContainerLow,
-        child: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
-            child: Row(
-              spacing: 12,
-              children: [
-                if (_canDownload)
-                  FocusRing(
-                    radius: m.button / 2,
-                    child: IconButton.filledTonal(
-                      tooltip: tr('下载选集'),
-                      onPressed: _ready ? _download : null,
-                      style: IconButton.styleFrom(
-                        minimumSize: Size.square(m.button),
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          DockedPlaybackBar(store: widget.store),
+          Material(
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+                child: Row(
+                  spacing: 12,
+                  children: [
+                    if (_canDownload)
+                      FocusRing(
+                        radius: m.button / 2,
+                        child: IconButton.filledTonal(
+                          tooltip: tr('下载选集'),
+                          onPressed: _ready ? _download : null,
+                          style: IconButton.styleFrom(
+                            minimumSize: Size.square(m.button),
+                          ),
+                          icon: const Icon(Icons.download_rounded),
+                        ),
                       ),
-                      icon: const Icon(Icons.download_rounded),
-                    ),
-                  ),
-                Expanded(child: _playButton(details, m)),
-              ],
+                    Expanded(child: _playButton(details, m)),
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -1380,29 +1413,40 @@ class _DetailPageState extends State<DetailPage> {
     final challenge =
         WebViewBridge.supported &&
         WebViewBridge.isChallengeError(details.failure, details.error ?? '');
+    final unavailable = details.errorCode == 'source_unavailable';
     return StatusView(
       key: const ValueKey('error'),
       title: challenge
           ? tr('需要完成人机验证')
+          : unavailable
+          ? tr('剧集已下架或不存在')
           : details.error != null
           ? tr('剧集信息暂时不可用')
           : tr('暂时没有可播放的集数'),
-      message: details.error ?? tr('可以更新剧集信息后重试。'),
+      message: unavailable
+          ? tr('该剧集可能已被下架或删除。')
+          : details.error ?? tr('可以更新剧集信息后重试。'),
       icon: challenge
           ? Icons.verified_user_outlined
           : Icons.error_outline_rounded,
-      action: challenge ? tr('完成人机验证') : tr('重试'),
-      onAction: () async {
-        if (challenge &&
-            !await WebViewBridge.verifySource(
-              details.repository,
-              details.drama.source,
-              origin: details.failure?.origin ?? '',
-            )) {
-          return;
-        }
-        if (mounted) await details.load();
-      },
+      action: unavailable
+          ? null
+          : challenge
+          ? tr('完成人机验证')
+          : tr('重试'),
+      onAction: unavailable
+          ? null
+          : () async {
+              if (challenge &&
+                  !await WebViewBridge.verifySource(
+                    details.repository,
+                    details.drama.source,
+                    origin: details.failure?.origin ?? '',
+                  )) {
+                return;
+              }
+              if (mounted) await details.load();
+            },
       secondaryAction: tr('去其它源找这部剧'),
       onSecondaryAction: () => _search(details),
       autofocus: autofocus,

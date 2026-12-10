@@ -729,7 +729,8 @@ func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address
 			return 0, false, ctx.Err()
 		}
 		if requestCtx.Err() != nil {
-			return 0, false, errNativeDownloadIncomplete
+			manager.engine.downloader.resetClientConnections(&client)
+			return 0, false, errors.New("下载连接 30 秒没有响应，请检查网络后继续")
 		}
 		var transport *url.Error
 		if errors.As(err, &transport) {
@@ -813,6 +814,9 @@ func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
+				if ctx.Err() == nil {
+					manager.engine.downloader.resetClientConnections(&client)
+				}
 				err = errNativeDownloadIncomplete
 			}
 			break

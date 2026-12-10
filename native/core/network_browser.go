@@ -3,11 +3,11 @@ package core
 import (
 	"crypto/tls"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
-	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 	tlsclient "github.com/bogdanfinn/tls-client"
@@ -86,18 +86,21 @@ func (transport *huangguoBrowserTransport) source(address *url.URL) string {
 				return descriptor.ID
 			}
 		}
+		if descriptor.MatchesHost != nil && descriptor.MatchesHost(hostname) {
+			return descriptor.ID
+		}
 	}
 	return ""
 }
 
 func (transport *huangguoBrowserTransport) createClient(proxy string, ownCookies bool) (browserHTTPClient, error) {
-	idleTimeout := 90 * time.Second
+	idleTimeout := coreIdleConnTimeout
+	dialer := net.Dialer{Timeout: coreDialTimeout, KeepAlive: coreDialKeepAlive}
 	options := []tlsclient.HttpClientOption{
 		tlsclient.WithClientProfile(profiles.Chrome_150),
 		tlsclient.WithRandomTLSExtensionOrder(),
 		tlsclient.WithNotFollowRedirects(),
-		tlsclient.WithTimeoutSeconds(45),
-		tlsclient.WithProxyUrl(proxy),
+		tlsclient.WithTimeoutSeconds(30),
 		tlsclient.WithTransportOptions(&tlsclient.TransportOptions{
 			IdleConnTimeout: &idleTimeout, MaxIdleConns: 8, MaxIdleConnsPerHost: 4,
 			MaxResponseHeaderBytes: 1 << 20,
@@ -106,7 +109,7 @@ func (transport *huangguoBrowserTransport) createClient(proxy string, ownCookies
 	if proxy == "" {
 		options = append(options, tlsclient.WithProtocolRacing())
 	} else {
-		options = append(options, tlsclient.WithDisableHttp3())
+		options = append(options, tlsclient.WithDisableHttp3(), tlsclient.WithProxyUrl(proxy), tlsclient.WithDialer(dialer))
 	}
 	if !ownCookies {
 		options = append(options, tlsclient.WithCookieJar(tlsclient.NewCookieJar()))
@@ -206,6 +209,11 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 	}
 	credentials, _ := request.Context().Value(MediaCredentialsKey{}).(*MediaCredentials)
 	preserveHeaders := manifestHost || credentials != nil
+	if requiresPublicNetworkOnly(request.Context()) {
+		if _, hostErr := normalizeDynamicHost(request.URL.Hostname()); hostErr != nil {
+			return nil, hostErr
+		}
+	}
 	client, err := transport.client(request, preserveHeaders || moduleSessionFromContext(request.Context()) != nil)
 	if err != nil {
 		return nil, fmt.Errorf("浏览器指纹客户端初始化失败：%w", PublicError(err))
@@ -233,6 +241,9 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 			failure := classifyTransportFailure(err)
 			transport.record(diagnosticEvent{Event: "network.browser_request", Level: "error", Source: source,
 				Host: request.URL.Hostname(), Client: huangguoBrowserProfile, Code: sourceErrorCode(failure), Message: diagnosticRequestFailure(failure)})
+		}
+		if shouldResetOnTransportError(request.Context(), err) {
+			client.CloseIdleConnections()
 		}
 		return nil, PublicError(err)
 	}
@@ -262,6 +273,21 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 	return result, nil
 }
 
+func (transport *huangguoBrowserTransport) closeIdlePool() {
+	transport.mu.Lock()
+	clients := make([]browserHTTPClient, 0, len(transport.clients))
+	for _, client := range transport.clients {
+		clients = append(clients, client)
+	}
+	transport.mu.Unlock()
+	for _, client := range clients {
+		client.CloseIdleConnections()
+	}
+	if closer, ok := transport.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
 func (transport *huangguoBrowserTransport) CloseIdleConnections() {
 	transport.mu.Lock()
 	for key, client := range transport.clients {
@@ -272,8 +298,4 @@ func (transport *huangguoBrowserTransport) CloseIdleConnections() {
 	if closer, ok := transport.base.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
 	}
-}
-
-func (transport *huangguoBrowserTransport) closeIdlePool() {
-	transport.CloseIdleConnections()
 }

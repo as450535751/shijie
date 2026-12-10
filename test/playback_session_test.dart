@@ -14,6 +14,9 @@ import 'support/fake_player.dart';
 import 'support/fakes.dart';
 
 class _PlaybackRepository extends FakeRepository {
+  _PlaybackRepository({this.planBuilder});
+
+  final PlaybackPlan Function(int episode, int session, int route)? planBuilder;
   final resolved = <({int episode, int quality})>[];
   final released = <String>[];
   final preloaded = <int>[];
@@ -23,8 +26,11 @@ class _PlaybackRepository extends FakeRepository {
   AppFailure? preloadFailure;
   var _sessions = 0;
 
-  PlaybackPlan _plan({int route = 0}) {
+  PlaybackPlan _plan({int episode = 0, int route = 0}) {
     _sessions++;
+    if (planBuilder case final build?) {
+      return build(episode, _sessions, route);
+    }
     return PlaybackPlan(
       url: 'https://media.test/$_sessions.m3u8',
       decryptedUrl: 'https://media.test/$_sessions.m3u8?decrypt=1',
@@ -44,7 +50,7 @@ class _PlaybackRepository extends FakeRepository {
   }) async {
     resolved.add((episode: episode.number, quality: quality));
     if (resolveFailure.isNotEmpty) throw AppFailure(resolveFailure);
-    return _plan();
+    return _plan(episode: episode.number);
   }
 
   @override
@@ -62,7 +68,7 @@ class _PlaybackRepository extends FakeRepository {
   }) async {
     preloaded.add(episode.number);
     if (preloadFailure case final failure?) throw failure;
-    return _plan();
+    return _plan(episode: episode.number);
   }
 
   @override
@@ -176,6 +182,68 @@ class _PendingStandby extends FakePlayer {
 }
 
 final _show = drama('show', title: '测试剧');
+
+class _BufferPlayer extends FakePlayer {
+  final _buffer = StreamController<Duration>.broadcast(sync: true);
+  final _playing = StreamController<bool>.broadcast(sync: true);
+  final _completed = StreamController<bool>.broadcast(sync: true);
+  final _position = StreamController<Duration>.broadcast(sync: true);
+  final _duration = StreamController<Duration>.broadcast(sync: true);
+  final _error = StreamController<String>.broadcast(sync: true);
+  final _buffering = StreamController<bool>.broadcast(sync: true);
+
+  late final PlayerStream _stream = PlayerStream(
+    const Stream.empty(),
+    _playing.stream,
+    _completed.stream,
+    _position.stream,
+    _duration.stream,
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    _buffering.stream,
+    const Stream.empty(),
+    _buffer.stream,
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    const Stream.empty(),
+    _error.stream,
+  );
+
+  @override
+  PlayerStream get stream => _stream;
+
+  void emitBuffer(Duration buffer) {
+    state = state.copyWith(buffer: buffer);
+    _buffer.add(buffer);
+  }
+
+  @override
+  void progress(Duration position, {Duration? duration}) {
+    state = state.copyWith(
+      position: position,
+      duration: duration ?? state.duration,
+    );
+    if (duration != null) _duration.add(duration);
+    _position.add(position);
+  }
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    await super.open(playable, play: play);
+    _playing.add(play);
+  }
+}
 
 Future<(PlaybackSession, FakePlayer)> _open(
   _PlaybackRepository repository,
@@ -1961,6 +2029,87 @@ void main() {
       await session.saveProgress();
       expect(session.currentPosition, 5);
       expect(store.watched(_show.id)!.position, 5);
+    },
+  );
+
+
+
+
+  test(
+    'health timer runs only during active foreground playback',
+    () async {
+      final repository = _PlaybackRepository();
+      final store = await openStore();
+      final (session, player) = await _open(repository, store, index: 2);
+
+      expect(session.healthTimerActive, isTrue);
+
+      session.togglePlayback();
+      expect(session.healthTimerActive, isFalse);
+
+      session.togglePlayback();
+      expect(session.healthTimerActive, isTrue);
+
+      session.setForeground(false);
+      expect(session.healthTimerActive, isFalse);
+
+      session.setForeground(true);
+      expect(session.healthTimerActive, isFalse);
+
+      session.start(2);
+      expect(session.healthTimerActive, isTrue);
+
+      player.progress(_seconds(100), duration: _seconds(100));
+      player.finish();
+      expect(session.healthTimerActive, isFalse);
+
+      repository.resolveFailure = '播放失败';
+      await session.retryFromStart();
+      expect(session.healthTimerActive, isFalse);
+
+      _close(session);
+      await pumpEventQueue();
+      expect(session.healthTimerActive, isFalse);
+    },
+  );
+
+  test(
+    'buffer updates trigger preload without re-syncing danmaku',
+    () async {
+      final repository = _PlaybackRepository(
+        planBuilder: (episode, session, _) => PlaybackPlan(
+          url: 'https://media.test/$session.m3u8',
+          session: 'session-$session',
+          danmakuId: 'dm-$episode',
+        ),
+      );
+      final store = await openStore();
+      final player = _BufferPlayer();
+      final session = PlaybackSession(
+        repository: repository,
+        store: store,
+        detail: dramaDetail(_show, count: 3),
+        player: player,
+        index: 0,
+      );
+      addTearDown(() {
+        if (_closed.add(session)) session.dispose();
+      });
+      await pumpEventQueue();
+
+      player.progress(_seconds(60), duration: _seconds(100));
+      await pumpEventQueue();
+      expect(repository.preloaded, isEmpty);
+
+      var danmakuNotifications = 0;
+      session.danmaku.addListener(() => danmakuNotifications++);
+
+      player.emitBuffer(_seconds(75));
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      await pumpEventQueue();
+
+      expect(repository.preloaded, [2]);
+      expect(danmakuNotifications, 0);
     },
   );
 }

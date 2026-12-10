@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,11 +41,14 @@ type HTTPRequest struct {
 	Limit   int64
 	Timeout time.Duration
 
-	AcceptJSONStatus []int
-	FollowRedirects  bool
-	AnyStatus        bool
-	Direct           bool
-	Ticket           uint64
+	AcceptJSONStatus  []int
+	FollowRedirects   bool
+	NoRedirect        bool
+	AnyStatus         bool
+	Direct            bool
+	PublicNetworkOnly bool
+	Ticket            uint64
+	ValidateRedirect  func(*http.Request, []*http.Request) error
 }
 
 type HTTPResponse struct {
@@ -79,6 +83,9 @@ func (d *Downloader) ResolveRedirect(ctx context.Context, raw string) (string, e
 		if err != nil {
 			if response != nil && response.Body != nil {
 				response.Body.Close()
+			}
+			if shouldResetOnTransportError(ctx, err) {
+				d.resetClientConnections(&client)
 			}
 			return "", err
 		}
@@ -174,6 +181,13 @@ func (d *Downloader) FetchPlaylist(ctx context.Context, address, referer string,
 }
 
 func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse, error) {
+	if input.Ticket != 0 {
+		release, reserved := d.takeReservation(input.Ticket)
+		if !reserved {
+			return HTTPResponse{}, errors.New("站源请求名额已失效")
+		}
+		defer release()
+	}
 	limit, timeout := input.Limit, input.Timeout
 	if limit <= 0 {
 		limit = 4 << 20
@@ -186,6 +200,9 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
+	if input.PublicNetworkOnly {
+		ctx = withPublicNetworkOnly(ctx)
+	}
 	var payload io.Reader
 	if input.Body != nil {
 		payload = bytes.NewReader(input.Body)
@@ -197,14 +214,7 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 	for name, value := range input.Header {
 		request.Header.Set(name, value)
 	}
-
-	if input.Ticket != 0 {
-		release, reserved := d.takeReservation(input.Ticket)
-		if !reserved {
-			return HTTPResponse{}, errors.New("站源请求名额已失效")
-		}
-		defer release()
-	} else if d.limiter != nil {
+	if input.Ticket == 0 && d.limiter != nil {
 		release, err := d.limiter.acquire(ctx, request)
 		if err != nil {
 			return HTTPResponse{}, err
@@ -216,7 +226,13 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 		base = d.directClient()
 	}
 	transport := *base
-	if !input.FollowRedirects {
+	switch {
+	case input.NoRedirect:
+		transport.Jar = nil
+		transport.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	case !input.FollowRedirects:
 		origin := ProviderMediaOrigin(request.URL)
 		if moduleSessionFromContext(ctx) == nil {
 			transport.Jar = nil
@@ -231,9 +247,24 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 			}
 			return nil
 		}
+	case input.ValidateRedirect != nil:
+		previousRedirect := transport.CheckRedirect
+		transport.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			stripSensitiveCrossHostHeaders(next, via)
+			if err := input.ValidateRedirect(next, via); err != nil {
+				return err
+			}
+			if previousRedirect != nil {
+				return previousRedirect(next, via)
+			}
+			return nil
+		}
 	}
 	response, err := moduleSessionClient(&transport, request).Do(request)
 	if err != nil {
+		if shouldResetOnTransportError(ctx, err) {
+			d.resetClientConnections(base)
+		}
 		return HTTPResponse{}, fmt.Errorf("%s：%w", input.Label, classifyTransportFailure(err))
 	}
 	defer response.Body.Close()
@@ -241,6 +272,9 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 		d.limiter.observe(request, response)
 	}
 	result, failure, bodyErr := readSourceResponse(response, limit)
+	if bodyErr != nil && shouldResetOnTransportError(ctx, bodyErr) {
+		d.resetClientConnections(base)
+	}
 	result.URL = request.URL.String()
 	if response.Request != nil && response.Request.URL != nil {
 		result.URL = response.Request.URL.String()
@@ -248,7 +282,8 @@ func (d *Downloader) Fetch(ctx context.Context, input HTTPRequest) (HTTPResponse
 	if bodyErr == nil && slices.Contains(input.AcceptJSONStatus, result.Status) && !result.Blocked && json.Valid(result.Body) {
 		return result, nil
 	}
-	if result.Blocked || !input.AnyStatus && (result.Status < 200 || result.Status >= 300) {
+	isRedirect := input.NoRedirect && result.Status >= 300 && result.Status < 400
+	if result.Blocked || !input.AnyStatus && !isRedirect && (result.Status < 200 || result.Status >= 300) {
 		if bodyErr != nil && !input.AnyStatus {
 			return result, errors.Join(bodyErr, failure)
 		}
@@ -326,33 +361,39 @@ func (d *Downloader) SaveState(name string, data []byte) error {
 	return nativeDownloadWrite(path, data)
 }
 
+type reservation struct {
+	release func()
+	timer   *time.Timer
+	stop    func() bool
+}
+
+func (d *Downloader) directTransport() *http.Transport {
+	var proxy func(*http.Request) (*url.URL, error)
+	if d.proxyRouter != nil {
+		proxy = d.proxyRouter.proxy
+	}
+	transport := newCoreTransport(proxy, d.cfg.InsecureTLS)
+	if d.cfg.InsecureTLS && transport.TLSClientConfig != nil {
+		transport.TLSClientConfig.InsecureSkipVerify = true
+	}
+	return transport
+}
+
 func (d *Downloader) directClient() *http.Client {
 	d.directOnce.Do(func() {
 		if d.client != nil && d.client.Transport != nil {
 			client := *d.client
-			switch transport := client.Transport.(type) {
-			case *http3FallbackTransport:
-				client.Transport = transport.cdn.base
-			case *huangguoBrowserTransport:
-				if cdn, ok := transport.base.(*cdnTransport); ok {
-					client.Transport = cdn.base
-				} else {
-					client.Transport = transport.base
-				}
+			switch client.Transport.(type) {
+			case *http3FallbackTransport, *huangguoBrowserTransport:
+				client.Transport = d.directTransport()
 			}
+			d.directMu.Lock()
 			d.direct = &client
+			d.directMu.Unlock()
 			return
 		}
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.TLSClientConfig = baseTLSConfig()
-		if d.cfg.InsecureTLS {
-			transport.TLSClientConfig.InsecureSkipVerify = true
-		}
-		if d.proxyRouter != nil {
-			transport.Proxy = d.proxyRouter.proxy
-		}
-		d.direct = &http.Client{
-			Transport: transport,
+		client := &http.Client{
+			Transport: d.directTransport(),
 			CheckRedirect: func(request *http.Request, via []*http.Request) error {
 				if len(via) >= 10 {
 					return errors.New("站源接口重定向次数过多")
@@ -360,6 +401,9 @@ func (d *Downloader) directClient() *http.Client {
 				return nil
 			},
 		}
+		d.directMu.Lock()
+		d.direct = client
+		d.directMu.Unlock()
 	})
 	return d.direct
 }
@@ -392,30 +436,54 @@ func (d *Downloader) Reserve(ctx context.Context, address, lane string) (uint64,
 	d.reserveNext++
 	ticket := d.reserveNext
 	if d.reservations == nil {
-		d.reservations = map[uint64]func(){}
+		d.reservations = map[uint64]reservation{}
 	}
+	d.reservations[ticket] = reservation{release: release}
+	d.reserveMu.Unlock()
+
 	expire := func() {
-		if release, reserved := d.takeReservation(ticket); reserved {
-			release()
-		}
+		d.ReleaseReservation(ticket)
 	}
 	timer := time.AfterFunc(reservationLifetime, expire)
 	stop := context.AfterFunc(ctx, expire)
-	d.reservations[ticket] = func() {
+
+	d.reserveMu.Lock()
+	if current, exists := d.reservations[ticket]; exists {
+		current.timer = timer
+		current.stop = stop
+		d.reservations[ticket] = current
+	} else {
 		timer.Stop()
 		stop()
-		release()
 	}
 	d.reserveMu.Unlock()
 	return ticket, nil
 }
 
+func (d *Downloader) ReleaseReservation(ticket uint64) {
+	if ticket == 0 {
+		return
+	}
+	if release, reserved := d.takeReservation(ticket); reserved {
+		release()
+	}
+}
+
 func (d *Downloader) takeReservation(ticket uint64) (func(), bool) {
 	d.reserveMu.Lock()
-	defer d.reserveMu.Unlock()
-	release, reserved := d.reservations[ticket]
+	entry, reserved := d.reservations[ticket]
 	delete(d.reservations, ticket)
-	return release, reserved
+	d.reserveMu.Unlock()
+	if !reserved {
+		return nil, false
+	}
+	if entry.timer != nil {
+		entry.timer.Stop()
+	}
+	if entry.stop != nil {
+		entry.stop()
+	}
+	return entry.release, true
 }
 
 func (d *Downloader) PreferredSite(source string) string {

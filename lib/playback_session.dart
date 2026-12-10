@@ -273,7 +273,7 @@ class PlaybackSession extends ChangeNotifier {
     }
     _bind();
     _saveTimer = Timer.periodic(
-      const Duration(seconds: 5),
+      const Duration(seconds: 30),
       (_) => saveProgress(quiet: true),
     );
     _healthTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -322,7 +322,10 @@ class PlaybackSession extends ChangeNotifier {
     _subscriptions.addAll([
       if (queue != null) queue.onQueueTransition.listen(_handleQueueTransition),
       stream.error.listen(_playerError),
-      stream.completed.listen(_completed),
+      stream.completed.listen((completed) {
+        _syncHealthTimer();
+        _completed(completed);
+      }),
       stream.position.listen((position) {
         final state = player.state;
         if (!_closed &&
@@ -365,7 +368,8 @@ class PlaybackSession extends ChangeNotifier {
         _buffering(buffering);
         _sync();
       }),
-      for (final changes in [stream.duration, stream.buffer, stream.rate])
+      stream.buffer.listen((_) => _syncPreload()),
+      for (final changes in [stream.duration, stream.rate])
         changes.listen((_) => _sync()),
       stream.tracks.listen((tracks) {
         _tracks = realTracks(tracks);
@@ -555,6 +559,7 @@ class PlaybackSession extends ChangeNotifier {
   bool _acceptErrors = false;
   bool _foreground = true;
   bool _visible = true;
+  bool _docked = false;
   bool _playIntent = true;
   bool _pendingError = false;
   bool _boosting = false;
@@ -668,6 +673,9 @@ class PlaybackSession extends ChangeNotifier {
   bool get loginRequired => _loginRequired;
   String? get saveWarning => _saveWarning;
   bool get ready => !_loading && _error == null;
+  @visibleForTesting
+  bool get healthTimerActive => _healthTimer?.isActive ?? false;
+  int get videoGeneration => _generation;
 
   bool get stalled => _stalled;
 
@@ -721,6 +729,9 @@ class PlaybackSession extends ChangeNotifier {
   bool get danmakuSupported => SourceSite.byId(detail.drama.source).danmaku;
   bool get danmakuEnabled => _danmakuEnabled;
   bool get backgroundPlayback => _backgroundPlayback;
+  bool get keepPlayingOnExit => store.playbackPreferences.keepPlayingOnExit;
+  bool get docked => _docked;
+  bool get usable => _usable;
   PlaybackPreferences get preferences => _preferences;
   DanmakuStyle get danmakuStyle => DanmakuStyle.of(store.playbackPreferences);
   List<Episode>? _routeEpisodes;
@@ -875,8 +886,53 @@ class PlaybackSession extends ChangeNotifier {
     }
   }
 
+  bool get _shouldMonitorHealth =>
+      !_closed &&
+      _acceptErrors &&
+      _playIntent &&
+      _foreground &&
+      !_loading &&
+      _error == null &&
+      !player.state.completed;
+
+  void _syncHealthTimer() {
+    if (_shouldMonitorHealth) {
+      _healthTimer ??= Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _checkHealth(),
+      );
+    } else {
+      _healthTimer?.cancel();
+      _healthTimer = null;
+      _health.reset();
+    }
+  }
+
+  void _checkHealth() {
+    if (!_shouldMonitorHealth) {
+      _syncHealthTimer();
+      return;
+    }
+    if (_health.stalled(
+      position: player.state.position,
+      playing:
+          (player.state.playing || player.state.buffering) &&
+          _playIntent &&
+          !player.state.completed,
+      foreground: _foreground,
+      now: DateTime.now(),
+    )) {
+      DiaryService.add(
+        '[Play] 停滞检测 位置=${player.state.position.inSeconds}s '
+        '播放=${player.state.playing} 缓冲=${player.state.buffering}',
+      );
+      unawaited(_recover('position_stalled_20s'));
+    }
+  }
+
   void _notify() {
     if (_closed) return;
+    _syncHealthTimer();
     notifyListeners();
     _syncMedia();
   }
@@ -917,7 +973,8 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   bool get _backgroundPlayback => store.playbackPreferences.backgroundPlayback;
-  bool get _videoHidden => Platform.isIOS && !_visible && _backgroundPlayback;
+  bool get _videoHidden =>
+      Platform.isIOS && (_docked || !_visible && _backgroundPlayback);
 
   void _syncMedia() {
     if (_closed) return;
@@ -971,6 +1028,19 @@ class PlaybackSession extends ChangeNotifier {
 
   void pause() => _pause();
 
+  void setPlaying(bool playing) {
+    if (!_usable) return;
+    if (!ready) {
+      if (_loading && _error == null && _playIntent != playing) {
+        _playIntent = playing;
+        _notify();
+      }
+      return;
+    }
+    if (_playIntent == playing) return;
+    togglePlayback();
+  }
+
   void _pause() {
     if (!_usable || !_playIntent) return;
     if (ready && player.state.playing) {
@@ -993,7 +1063,7 @@ class PlaybackSession extends ChangeNotifier {
       speed: state.rate,
       playing: state.playing && _playIntent && !state.completed,
       buffering: state.buffering,
-      foreground: _foreground,
+      foreground: _foreground && !_docked,
       available:
           ready &&
           _openedIndex == _index &&
@@ -1440,6 +1510,7 @@ class PlaybackSession extends ChangeNotifier {
       return;
     }
     _acceptErrors = false;
+    _syncHealthTimer();
     danmaku.setPlan(null);
     _errorTimer?.cancel();
     _pendingError = false;
@@ -2601,6 +2672,7 @@ class PlaybackSession extends ChangeNotifier {
       failed = true;
       if (_current(ticket)) {
         _acceptErrors = true;
+        _syncHealthTimer();
         _queueRecovery('engine_fallback');
       }
     } finally {
@@ -3142,8 +3214,13 @@ class PlaybackSession extends ChangeNotifier {
     await _savePreferences(_preferences.copyWith(quality: value));
     _quality = value;
     _preloader.clear();
+    if (_plan?.local == true) {
+      _dropStandby();
+      _dropQueuedNext();
+      _notify();
+      return;
+    }
     _notify();
-    if (_plan?.local == true) return;
     await play(
       _index,
       position: currentPosition,
@@ -3225,6 +3302,19 @@ class PlaybackSession extends ChangeNotifier {
 
   void suspendExploration() => setForeground(false, forcePause: true);
 
+  Future<void> setKeepPlayingOnExit(bool value) async {
+    if (value == keepPlayingOnExit) return;
+    await _savePreferences(_preferences.copyWith(keepPlayingOnExit: value));
+    _notify();
+  }
+
+  void setDocked(bool docked) {
+    if (_closed || _docked == docked) return;
+    _docked = docked;
+    _syncVideoVisibility();
+    _sync();
+  }
+
   void setForeground(bool visible, {bool forcePause = false}) {
     if (_closed) return;
     final visibilityChanged = visible != _visible;
@@ -3258,6 +3348,7 @@ class PlaybackSession extends ChangeNotifier {
       unawaited(saveProgress());
       _notify();
     } else {
+      _syncHealthTimer();
       _holdNetworkSpeed();
       if (_pendingError) _queueRecovery('foreground_pending_error');
       if (visibilityChanged) notifyListeners();
@@ -3275,6 +3366,11 @@ class PlaybackSession extends ChangeNotifier {
       _dropStandby();
       _preloader.clear();
     }
+    _syncVideoVisibility();
+  }
+
+  void _syncVideoVisibility() {
+    if (!Platform.isIOS) return;
     for (final target in [_player, ?_standby]) {
       final platform = target.platform;
       if (platform is! NativePlayer) continue;
@@ -3464,7 +3560,9 @@ class PlaybackSession extends ChangeNotifier {
     store.removeListener(_syncMedia);
     MediaControls.instance.release(this);
     _saveTimer?.cancel();
+    _saveTimer = null;
     _healthTimer?.cancel();
+    _healthTimer = null;
     _errorTimer?.cancel();
     _boostTimer?.cancel();
     _stallTimer?.cancel();

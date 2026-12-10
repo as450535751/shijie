@@ -206,6 +206,9 @@ func (d *Downloader) fetchProviderRequest(ctx context.Context, rawURL, referer s
 			var failure error
 			switch {
 			case readErr != nil || closeErr != nil:
+				if readErr != nil && shouldResetOnTransportError(ctx, readErr) {
+					d.resetClientConnections(d.client)
+				}
 				failure = sourceNetworkError{code: "source_body_read", message: "读取 HTTP 响应体失败", cause: errors.Join(readErr, closeErr)}
 			case oversized:
 				failure = fmt.Errorf("response exceeds %d bytes", ProviderMaxBodyBytes)

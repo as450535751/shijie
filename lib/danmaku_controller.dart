@@ -194,6 +194,7 @@ class DanmakuController extends ChangeNotifier implements DanmakuTimeline {
     _buffering = buffering;
     _foreground = foreground;
     _available = available;
+    if (!visible && !wasVisible) return;
     if (wasVisible && !visible) _cancel();
     final motionChanged = wasMoving != moving || previousRate != rate;
     if (jumped || durationChanged || wasVisible != visible) {

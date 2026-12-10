@@ -122,10 +122,10 @@ func TestGrantedOriginScopedToAuthorizedSite(t *testing.T) {
 	if got, ok := p.grantedOrigin(address); !ok || got != origin {
 		t.Fatalf("grantedOrigin = %q, %v", got, ok)
 	}
-	if err := p.allowedAddress("https://granted.example.com/api/list"); err != nil {
+	if _, err := p.allowedAddress("https://granted.example.com/api/list"); err != nil {
 		t.Fatalf("granted host should pass: %v", err)
 	}
-	if err := p.allowedAddress("https://other.example.com/api/list"); err == nil {
+	if _, err := p.allowedAddress("https://other.example.com/api/list"); err == nil {
 		t.Fatal("unlisted host should still be rejected")
 	}
 }
@@ -213,7 +213,7 @@ func TestSiteGrantRejectedWithoutHostRotation(t *testing.T) {
 	if _, err := p.siteStatus(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(p.allowedAddress("https://granted.example.com/").Error(), "未声明") {
+	if _, err := p.allowedAddress("https://granted.example.com/"); err == nil || !strings.Contains(err.Error(), "未声明") {
 		t.Fatal("non-hostRotation module should not allow the grant")
 	}
 }
