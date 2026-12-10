@@ -43,6 +43,45 @@ Go 核心产物不入库（`android/app/src/main/jniLibs/`、`windows/runner/*.d
 - 不要提交 `android/app/src/main/jniLibs` 里的核心库。
 - 新增 `AppRepository` 方法时带默认实现，避免所有测试替身同步修改。
 
+## 合并上游
+
+上游 `Xanerix/guoapp` 只能 fetch，不能 push：
+
+```bash
+git remote add upstream https://github.com/Xanerix/guoapp.git
+git config remote.upstream.pushurl no_push
+```
+
+每次合并单独开分支，解决冲突并验证后再合回 `main`：
+
+```bash
+git switch main && git fetch upstream
+git tag pre-upstream-$(date +%Y%m%d)
+git switch -c merge-upstream-$(date +%Y%m%d)
+git merge upstream/main
+```
+
+固定用 merge，不要 rebase：`main` 有大量合并提交和已发布 tag，rewrite 会让
+所有下游失效。合并后按顺序验证：
+
+```bash
+cd native && go test ./... -count=1     # Go 核心
+flutter analyze                          # Dart
+flutter build windows --debug            # 改了 C++ 必须过这一步
+```
+
+冲突集中在这些被上游频繁改动、同时我们又改过行为的文件：
+
+`native/core/{network_browser,network_transport,app_runtime,app_stream,app_downloads,app_download_transfer}.go`、
+`lib/{playback_session,resource_settings,danmaku_controller,app_language_en}.dart`、
+`lib/ui/{player/playback_sheets,settings/settings_sections,modules/modules_page}.dart`。
+
+这些文件只改行为，不动格式、行尾和注释，减少无意义冲突。仓库根 `.gitattributes`
+统一 LF，提交前跑 `git diff --check`。
+
+上游 `.github/workflows` 依赖其 Release 变量和预编译依赖，未移植到本仓库，
+需要时单独适配后再启用。
+
 ## 站源模块
 
 站源是运行时加载的 JS 模块，放在 `modules/<标识>/`，两个文件：

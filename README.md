@@ -65,4 +65,8 @@ flutter build apk --release --target-platform android-arm64
 
 ## 许可
 
-见 `LICENSE`。
+GNU General Public License v3.0，见 `LICENSE`。
+
+本仓库基于 [guoapp](https://github.com/Xanerix/guoapp)（作者 Xanerix，GPL-3.0）
+持续开发，保留原项目版权声明，并在其之上做了品牌、界面、原生核心与站源模块的改造。
+上游仓库以只读远端 `upstream` 跟踪，合并方式见 `DEVELOPMENT.md`。
