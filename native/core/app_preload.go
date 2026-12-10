@@ -90,6 +90,9 @@ func (stream *nativeStreamServer) nativeServePrefix(ctx context.Context, writer 
 			return false
 		}
 	}
+	if asset.kind == "media" {
+		session.observePlaybackVersion(nativePlaybackMediaVersion{asset.etag, asset.total})
+	}
 	writer.Header().Set("Content-Type", asset.contentType)
 	writer.Header().Set("Accept-Ranges", "bytes")
 	writer.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))

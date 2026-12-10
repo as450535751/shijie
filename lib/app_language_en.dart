@@ -1019,6 +1019,12 @@ const englishTexts = <String, String>{
   '默认画质、VIP 集、同时下载数量': 'Default quality, VIP episodes, concurrent downloads',
   '下载目录、清理缓存、删除全部数据': 'Download folder, clear cache, delete all data',
   '连接方式、代理地址': 'Connection mode, proxy address',
+  '归入分组': 'Assign to group',
+  '分组已变更，请重试': 'The group changed. Try again.',
+  '代理连接方式': 'Proxy connection mode',
+  '同一代理组内的其他站源也会使用此设置':
+      'Other sources in the same proxy group will also use this setting.',
+  '站源未注册': 'Source is not registered',
   '版本未知': 'Version unknown',
   '版本 {0}': 'Version {0}',
   '播放调试日记、备份与恢复': 'Playback debug logs, backup and restore',

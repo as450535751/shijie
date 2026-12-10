@@ -73,6 +73,22 @@ class ResourceSettings {
         },
       );
 
+  ResourceSettings withSourceProxies(
+    Iterable<String> groups, {
+    String mode = 'follow',
+    String address = '',
+  }) {
+    final proxies = {...sourceProxies};
+    for (final group in groups) {
+      if (mode == 'follow') {
+        proxies.remove(group);
+      } else {
+        proxies[group] = SourceProxy(mode, address);
+      }
+    }
+    return copyWith(sourceProxies: proxies);
+  }
+
   Map<String, dynamic> toJson() => {
     'proxyMode': proxyMode,
     'proxyUrl': proxyUrl,

@@ -19,6 +19,7 @@ import '../app_scope.dart';
 import '../explore/custom_action_sheet.dart';
 import '../explore/source_picker.dart'
     show ModuleHealthIndicator, showModuleHealth, showSourceGroupManager;
+import '../settings/proxy_options.dart';
 import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
 import 'lan_transfer_dialog.dart';
@@ -90,7 +91,7 @@ typedef _InstalledOptions = ({
 
 enum _TileAction { update, toggle, group, detect, debug, edit, uninstall }
 
-enum _BatchAction { enable, disable, detect, uninstall }
+enum _BatchAction { enable, disable, detect, group, uninstall }
 
 const _ungrouped = '未分组';
 const _defaultOfficialAddress =
@@ -780,13 +781,39 @@ class _ModulesPageState extends State<ModulesPage>
     }
   }
 
+  List<SourceModule> get _selectedModules => [
+    for (final module in _modules ?? const <SourceModule>[])
+      if (_checked.contains(module.id)) module,
+  ];
+
+  bool _batchProfileIsCurrent(LocalStore store, int epoch) =>
+      mounted &&
+      identical(_store, store) &&
+      store.profileEpoch == epoch &&
+      !store.locked &&
+      store.profile.admin;
+
   Future<void> _runBatch(_BatchAction action) async {
-    final selected = [
-      for (final module in _modules ?? const <SourceModule>[])
-        if (_checked.contains(module.id)) module,
-    ];
+    final selected = _selectedModules;
     if (!_canInstall || selected.isEmpty) return;
-    if (action == _BatchAction.uninstall) {
+    final store = _store;
+    final epoch = store.profileEpoch;
+    String? group;
+    if (action == _BatchAction.group) {
+      final groups = {
+        for (final module in selected) store.sourceGroupOf(module.id),
+      };
+      group = await _chooseGroup(groups.length == 1 ? groups.single : null);
+      if (group == null ||
+          !_batchProfileIsCurrent(store, epoch) ||
+          !_canInstall) {
+        return;
+      }
+      if (group.isNotEmpty && !store.sourceGroups.contains(group)) {
+        _show(tr('分组已变更，请重试'));
+        return;
+      }
+    } else if (action == _BatchAction.uninstall) {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -804,16 +831,18 @@ class _ModulesPageState extends State<ModulesPage>
           ],
         ),
       );
-      if (!mounted || confirmed != true || !_canInstall) return;
+      if (confirmed != true ||
+          !_batchProfileIsCurrent(store, epoch) ||
+          !_canInstall) {
+        return;
+      }
     }
     final repository = _repository;
-    final store = _store;
-    final epoch = store.profileEpoch;
     await _run(() async {
       final results = <String>[];
       var succeeded = 0;
       for (final module in selected) {
-        if (!mounted || store.profileEpoch != epoch || store.locked) return;
+        if (!_batchProfileIsCurrent(store, epoch)) return;
         try {
           switch (action) {
             case _BatchAction.enable:
@@ -829,34 +858,113 @@ class _ModulesPageState extends State<ModulesPage>
             case _BatchAction.detect:
               final health = await _probe(repository, module.id);
               results.add('${module.name} · ${health?.label ?? '暂无结果'}');
+            case _BatchAction.group:
+              await store.setSourceGroupOf(module.id, group!);
             case _BatchAction.uninstall:
               await _uninstallModule(module);
           }
           succeeded++;
-          if (mounted) setState(() => _checked.remove(module.id));
+          if (_batchProfileIsCurrent(store, epoch)) {
+            setState(() => _checked.remove(module.id));
+          }
         } catch (error) {
           results.add('${module.name} · $error');
         }
       }
-      if (!mounted || store.profileEpoch != epoch || store.locked) return;
-      if (results.isEmpty) {
-        _show('已处理 $succeeded 个模块');
+      if (!_batchProfileIsCurrent(store, epoch)) return;
+      await _showBatchResults(selected.length, succeeded, results);
+    });
+  }
+
+  Future<void> _setBatchProxy() async {
+    final selected = _selectedModules;
+    if (!_canInstall || selected.isEmpty) return;
+    final store = _store;
+    final epoch = store.profileEpoch;
+    final repository = _repository;
+    await _run(() async {
+      final sites = {for (final site in SourceSite.allValues) site.id: site};
+      final targets = {
+        for (final module in selected)
+          if (sites[module.id] case final site?) module.id: site.groupId,
+      };
+      final skipped = [
+        for (final module in selected)
+          if (!targets.containsKey(module.id))
+            '${module.name} · ${tr('站源未注册')}',
+      ];
+      if (targets.isEmpty) {
+        await _showBatchResults(selected.length, 0, skipped);
         return;
       }
-      await showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text('已处理 $succeeded / ${selected.length} 个模块'),
-          content: SingleChildScrollView(child: Text(results.join('\n'))),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('关闭'),
-            ),
-          ],
-        ),
+
+      final groups = targets.values.toSet();
+      final settings = await repository.resourceSettings();
+      if (!mounted || !_batchProfileIsCurrent(store, epoch)) return;
+      final current = {
+        for (final group in groups)
+          (
+            mode: settings.sourceProxies[group]?.mode ?? 'follow',
+            url: settings.sourceProxies[group]?.url ?? '',
+          ),
+      };
+      final shared = sites.values.any(
+        (site) =>
+            groups.contains(site.groupId) && !targets.containsKey(site.id),
       );
+      final mode = await showOptionDialog<String>(
+        context,
+        title: tr('代理连接方式'),
+        options: sourceProxyModes,
+        selected: current.length == 1 ? current.single.mode : null,
+        subtitle: shared ? tr('同一代理组内的其他站源也会使用此设置') : null,
+      );
+      if (mode == null || !mounted || !_batchProfileIsCurrent(store, epoch)) {
+        return;
+      }
+      var address = '';
+      if (mode == 'manual') {
+        final entered = await showProxyAddressDialog(
+          context,
+          initial: current.length == 1 ? current.single.url : '',
+        );
+        if (entered == null || !_batchProfileIsCurrent(store, epoch)) return;
+        address = entered;
+      }
+
+      final latest = await repository.resourceSettings();
+      if (!_batchProfileIsCurrent(store, epoch)) return;
+      await repository.saveResourceSettings(
+        latest.withSourceProxies(groups, mode: mode, address: address),
+      );
+      if (!_batchProfileIsCurrent(store, epoch)) return;
+      setState(() => _checked.removeAll(targets.keys));
+      await _showBatchResults(selected.length, targets.length, skipped);
     });
+  }
+
+  Future<void> _showBatchResults(
+    int total,
+    int succeeded,
+    List<String> results,
+  ) async {
+    if (results.isEmpty) {
+      _show('已处理 $succeeded 个模块');
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('已处理 $succeeded / $total 个模块'),
+        content: SingleChildScrollView(child: Text(results.join('\n'))),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _toggle(SourceModule module, bool value) {
@@ -1201,14 +1309,15 @@ class _ModulesPageState extends State<ModulesPage>
     }
   }
 
+  Future<String?> _chooseGroup(String? current) => showDialog<String>(
+    context: context,
+    builder: (context) =>
+        _GroupPickerDialog(groups: _store.sourceGroups, current: current),
+  );
+
   Future<void> _pickGroup(SourceModule module) async {
     final store = _store;
-    final current = store.sourceGroupOf(module.id);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (context) =>
-          _GroupPickerDialog(groups: store.sourceGroups, current: current),
-    );
+    final result = await _chooseGroup(store.sourceGroupOf(module.id));
     if (result == null || !mounted) return;
     await saveSetting(context, () => store.setSourceGroupOf(module.id, result));
     if (mounted) setState(() {});
@@ -1339,14 +1448,21 @@ class _ModulesPageState extends State<ModulesPage>
                     (_BatchAction.enable, '启用'),
                     (_BatchAction.disable, '禁用'),
                     (_BatchAction.detect, '检测'),
+                    (_BatchAction.group, '归入分组'),
                     (_BatchAction.uninstall, '卸载'),
                   ])
                     OutlinedButton(
                       onPressed: enabled && _checked.isNotEmpty
                           ? () => _runBatch(action)
                           : null,
-                      child: Text(label),
+                      child: Text(tr(label)),
                     ),
+                  OutlinedButton(
+                    onPressed: enabled && _checked.isNotEmpty
+                        ? _setBatchProxy
+                        : null,
+                    child: Text(tr('代理连接方式')),
+                  ),
                 ],
               ),
             ],
@@ -3108,11 +3224,11 @@ class _Loading extends StatelessWidget {
 class _GroupPickerDialog extends StatelessWidget {
   const _GroupPickerDialog({required this.groups, required this.current});
   final List<String> groups;
-  final String current;
+  final String? current;
 
   @override
   Widget build(BuildContext context) => SimpleDialog(
-    title: const Text('归入分组'),
+    title: Text(tr('归入分组')),
     children: [
       for (final group in groups)
         SimpleDialogOption(
@@ -3135,13 +3251,13 @@ class _GroupPickerDialog extends StatelessWidget {
         child: Row(
           children: [
             Icon(
-              current.isEmpty
+              current == ''
                   ? Icons.radio_button_checked_rounded
                   : Icons.radio_button_off_rounded,
               size: 20,
             ),
             const SizedBox(width: 12),
-            const Expanded(child: Text(_ungrouped)),
+            Expanded(child: Text(tr(_ungrouped))),
           ],
         ),
       ),

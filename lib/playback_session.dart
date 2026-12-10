@@ -134,10 +134,9 @@ class PlaybackCacheDecision {
     this.drama,
     this.episode,
     PlaybackPlan plan,
-  ) : _epoch = store.profileEpoch {
-    _started = repository
-        .startPlaybackCache(drama, episode, plan, _owner)
-        .catchError((Object _) => false);
+  ) : _epoch = store.profileEpoch,
+      _attachedSession = plan.session {
+    _attachment = _start(plan);
   }
 
   static int _sequence = 0;
@@ -148,7 +147,38 @@ class PlaybackCacheDecision {
   final int _epoch;
   final String _owner =
       '${DateTime.now().microsecondsSinceEpoch}-${++_sequence}';
-  late final Future<bool> _started;
+  late Future<bool> _attachment;
+  String _attachedSession;
+  bool _hasAttachment = false;
+  bool _settling = false;
+
+  Future<bool> _start(PlaybackPlan plan) async {
+    try {
+      final started = await repository.startPlaybackCache(
+        drama,
+        episode,
+        plan,
+        _owner,
+      );
+      _hasAttachment = _hasAttachment || started;
+      return started;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> _attach(PlaybackPlan plan) {
+    if (plan.session == _attachedSession) return _attachment;
+    final previous = _attachment;
+    _attachedSession = plan.session;
+    return _attachment = () async {
+      await previous;
+      if (_settling || !allowed || _attachedSession != plan.session) {
+        return false;
+      }
+      return _start(plan);
+    }();
+  }
 
   bool get allowed =>
       store.profileEpoch == _epoch &&
@@ -156,7 +186,9 @@ class PlaybackCacheDecision {
       store.allowsSource(drama.source);
 
   Future<PlaybackCacheState?> hold() async {
-    if (!await _started) return null;
+    _settling = true;
+    await _attachment;
+    if (!_hasAttachment) return null;
     if (!allowed) {
       await discard();
       return null;
@@ -183,7 +215,9 @@ class PlaybackCacheDecision {
   }
 
   Future<void> discard() async {
-    if (await _started) {
+    _settling = true;
+    await _attachment;
+    if (_hasAttachment) {
       await repository.controlPlaybackCache(drama, episode, _owner, 'discard');
     }
   }
@@ -618,6 +652,7 @@ class PlaybackSession extends ChangeNotifier {
   EqualizerPreset _equalizerPreset = EqualizerPreset.flat;
   List<double> _equalizerGains = const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   PlaybackCacheDecision? _playbackCache;
+  bool? _episodeDownloadWhilePlaying;
   bool _leaving = false;
 
   Player get player => _player;
@@ -1276,6 +1311,7 @@ class PlaybackSession extends ChangeNotifier {
               watch.episode == next.episodes[index].number
           ? watch.position
           : 0.0;
+      _resetEpisodePlaybackCache();
       detail = DramaDetail(
         repository.catalogUpdates.current(season.drama).merge(next.drama),
         next.episodes,
@@ -1586,10 +1622,7 @@ class PlaybackSession extends ChangeNotifier {
     _cancelResumeWatchdog();
     _pausedSince = null;
     _pausedPosition = null;
-    if (index != _index) {
-      _discardPlaybackCache();
-      _online = false;
-    }
+    if (changingEpisode) _online = false;
     if (preparedPlan == null &&
         recovery == null &&
         position == 0 &&
@@ -1703,6 +1736,7 @@ class PlaybackSession extends ChangeNotifier {
     _resumePosition = position;
     _seekAllowDropUntil = null;
     _openedAt = position;
+    if (index != _index) _resetEpisodePlaybackCache();
     _index = index;
     _audioDetected = false;
     if (onEpisodeCompleted != null) {
@@ -1789,10 +1823,12 @@ class PlaybackSession extends ChangeNotifier {
         if (_engaged && _playIntent) {
           final cache = _startPlaybackCache(plan);
           if (cache != null) {
-            await cache._started.timeout(
-              const Duration(milliseconds: 500),
-              onTimeout: () => false,
-            );
+            await cache
+                ._attach(plan)
+                .timeout(
+                  const Duration(milliseconds: 500),
+                  onTimeout: () => false,
+                );
             if (!_current(ticket)) return;
           }
         }
@@ -1876,6 +1912,7 @@ class PlaybackSession extends ChangeNotifier {
     _resumePosition = 0;
     _seekAllowDropUntil = null;
     _openedAt = 0;
+    if (index != _index) _resetEpisodePlaybackCache();
     _index = index;
     _audioDetected = false;
     _error = null;
@@ -1918,18 +1955,24 @@ class PlaybackSession extends ChangeNotifier {
     }
   }
 
+  bool get downloadWhilePlaying =>
+      _episodeDownloadWhilePlaying ??
+      store.playbackPreferences.downloadWhilePlaying;
+
   Future<void> setDownloadWhilePlaying(bool enabled) async {
-    await _savePreferences(
-      _preferences.copyWith(downloadWhilePlaying: enabled),
-    );
+    if (!_usable || !canCachePlayback) return;
+    _episodeDownloadWhilePlaying = enabled;
     _syncPlaybackCache();
     _notify();
   }
 
+  void _resetEpisodePlaybackCache() {
+    _episodeDownloadWhilePlaying = null;
+    _discardPlaybackCache();
+  }
+
   void _syncPlaybackCache() {
-    if (!_usable ||
-        !canCachePlayback ||
-        !store.playbackPreferences.downloadWhilePlaying) {
+    if (!_usable || !canCachePlayback || !downloadWhilePlaying) {
       _discardPlaybackCache();
       return;
     }
@@ -1939,19 +1982,16 @@ class PlaybackSession extends ChangeNotifier {
         _openedIndex == _index &&
         (_playIntent || player.state.playing) &&
         plan != null) {
-      _startPlaybackCache(plan);
+      final cache = _startPlaybackCache(plan);
+      if (cache != null) unawaited(cache._attach(plan));
     }
   }
 
   PlaybackCacheDecision? _startPlaybackCache(PlaybackPlan plan) {
-    if (_playbackCache != null ||
-        !_usable ||
-        !canCachePlayback ||
-        !store.playbackPreferences.downloadWhilePlaying ||
-        plan.local) {
+    if (!_usable || !canCachePlayback || !downloadWhilePlaying || plan.local) {
       return null;
     }
-    return _playbackCache = PlaybackCacheDecision._(
+    return _playbackCache ??= PlaybackCacheDecision._(
       repository,
       store,
       detail.drama,
@@ -2077,7 +2117,7 @@ class PlaybackSession extends ChangeNotifier {
     final plan = _queuedPlan;
     if (plan == null || _closed) return;
     final previousPlan = _plan;
-    if (index != _index) _discardPlaybackCache();
+    if (index != _index) _resetEpisodePlaybackCache();
     if (auto) {
       final duration = player.state.duration > Duration.zero
           ? player.state.duration
@@ -2605,7 +2645,7 @@ class PlaybackSession extends ChangeNotifier {
     _dropStandby();
     _dropQueuedNext();
     _preloader.clear();
-    _discardPlaybackCache();
+    _resetEpisodePlaybackCache();
     detail = work;
     _online = false;
     await _play(

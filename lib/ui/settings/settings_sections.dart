@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -30,6 +29,7 @@ import 'backup_actions.dart';
 import 'boss_key_tile.dart';
 import 'crash_view.dart';
 import 'diary_view.dart';
+import 'proxy_options.dart';
 import 'settings_rows.dart';
 import 'player_bindings_settings.dart';
 import 'storage_view.dart';
@@ -65,15 +65,6 @@ typedef OpenSubpage = void Function(String title, WidgetBuilder body);
 
 String get adminOnly => tr('需要管理员');
 String get _noDownload => tr('当前用户没有下载权限');
-Map<String, String> get _proxyModes => {
-  'auto': tr('自动'),
-  'direct': tr('直连'),
-  'manual': tr('手动代理'),
-};
-Map<String, String> get _sourceProxyModes => {
-  'follow': tr('跟随全局'),
-  ..._proxyModes,
-};
 const _counts = {1: '1', 2: '2', 3: '3', 4: '4', 5: '5', 6: '6'};
 Map<AndroidPlayerEngine, String> get _androidEngines => {
   AndroidPlayerEngine.exoplayer: tr('ExoPlayer（默认）'),
@@ -900,7 +891,7 @@ class SettingsSection extends StatelessWidget {
                     'auto' => tr('使用系统静态代理；未配置时使用环境变量或直连'),
                     _ => null,
                   },
-            options: _proxyModes,
+            options: proxyModes,
             value: mode,
             onChanged: editable
                 ? (value) => value == 'manual'
@@ -941,7 +932,7 @@ class SettingsSection extends StatelessWidget {
           for (final MapEntry(key: group, value: name) in groups.entries) ...[
             ValueTile<String>(
               title: name,
-              options: _sourceProxyModes,
+              options: sourceProxyModes,
               value: settings.sourceProxies[group]?.mode ?? 'follow',
               onChanged: editable
                   ? (value) => switch (value) {
@@ -975,10 +966,9 @@ class SettingsSection extends StatelessWidget {
     ResourceSettings settings,
     String group,
   ) async {
-    final address = await showDialog<String>(
-      context: context,
-      builder: (_) =>
-          _ProxyDialog(initial: settings.sourceProxies[group]?.url ?? ''),
+    final address = await showProxyAddressDialog(
+      context,
+      initial: settings.sourceProxies[group]?.url ?? '',
     );
     if (address == null || !context.mounted) return;
     await _saveResource(
@@ -991,9 +981,9 @@ class SettingsSection extends StatelessWidget {
     BuildContext context,
     ResourceSettings settings,
   ) async {
-    final address = await showDialog<String>(
-      context: context,
-      builder: (_) => _ProxyDialog(initial: settings.proxyUrl),
+    final address = await showProxyAddressDialog(
+      context,
+      initial: settings.proxyUrl,
     );
     if (address == null || !context.mounted) return;
     await _saveResource(
@@ -1167,60 +1157,6 @@ class _Note extends StatelessWidget {
         color: Theme.of(context).colorScheme.onSurfaceVariant,
       ),
     ),
-  );
-}
-
-class _ProxyDialog extends StatefulWidget {
-  const _ProxyDialog({required this.initial});
-  final String initial;
-
-  @override
-  State<_ProxyDialog> createState() => _ProxyDialogState();
-}
-
-class _ProxyDialogState extends State<_ProxyDialog> {
-  late final _address = TextEditingController(text: widget.initial);
-
-  @override
-  void dispose() {
-    _address.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final address = _address.text.trim();
-    if (address.isNotEmpty) Navigator.pop(context, address);
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(tr('代理地址')),
-    content: SizedBox(
-      width: math.min(420.0, MediaQuery.sizeOf(context).width - 48),
-      child: FormTextField(
-        controller: _address,
-        autofocus: true,
-        url: true,
-        onSubmitted: (_) => _submit(),
-        decoration: InputDecoration(
-          hintText: 'http://127.0.0.1:7890',
-          helperText: tr('支持 HTTP、HTTPS、SOCKS5'),
-        ),
-      ),
-    ),
-    actions: [
-      FocusRing(
-        radius: 20,
-        child: TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(tr('取消')),
-        ),
-      ),
-      FocusRing(
-        radius: 20,
-        child: FilledButton(onPressed: _submit, child: Text(tr('保存'))),
-      ),
-    ],
   );
 }
 

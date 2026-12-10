@@ -71,6 +71,7 @@ void _update(
   bool buffering = false,
   bool foreground = true,
   double speed = 1,
+  bool discontinuity = false,
 }) {
   controller.update(
     position: Duration(milliseconds: position),
@@ -80,6 +81,7 @@ void _update(
     buffering: buffering,
     foreground: foreground,
     available: true,
+    discontinuity: discontinuity,
   );
 }
 
@@ -289,7 +291,60 @@ void main() {
     expect(controller.items, hasLength(1));
   });
 
-  test('regular samples keep motion anchors; seeks and speed resync', () async {
+  test('boost keeps its motion revision across delayed position samples', () {
+    var now = DateTime(2026);
+    final repository = _DanmakuRepository()..hold = true;
+    final controller = _open(repository, now: () => now);
+    _update(controller, position: 1000);
+    final initial = controller.motionRevision;
+
+    now = now.add(const Duration(milliseconds: 250));
+    _update(controller, position: 1250);
+    now = now.add(const Duration(milliseconds: 200));
+    _update(controller, position: 1250, speed: 4);
+    expect(controller.drawingPositionMs, 1450);
+    now = now.add(const Duration(milliseconds: 150));
+    _update(controller, position: 1250, speed: 4);
+    expect(controller.drawingPositionMs, 2050);
+    now = now.add(const Duration(milliseconds: 500));
+    _update(controller, position: 4050, speed: 4);
+    expect(controller.drawingPositionMs, 4050);
+    now = now.add(const Duration(milliseconds: 125));
+    _update(controller, position: 4050);
+    expect(controller.drawingPositionMs, 4550);
+    now = now.add(const Duration(milliseconds: 200));
+    expect(controller.drawingPositionMs, 4750);
+
+    expect(controller.motionRevision, initial);
+    expect(repository.cancellations, 0);
+  });
+
+  test('buffering freezes the drawing clock through a boost release', () {
+    var now = DateTime(2026);
+    final controller = _open(_DanmakuRepository(), now: () => now);
+    _update(controller, position: 1000, speed: 3);
+    final initial = controller.motionRevision;
+    now = now.add(const Duration(milliseconds: 200));
+    _update(controller, position: 1000, speed: 3, buffering: true);
+    expect(controller.drawingPositionMs, 1600);
+    now = now.add(const Duration(seconds: 1));
+    _update(controller, position: 1000, buffering: true);
+    expect(controller.drawingPositionMs, 1600);
+    expect(controller.moving, isFalse);
+    _update(controller, position: 1000);
+    expect(controller.drawingPositionMs, 1600);
+
+    now = now.add(const Duration(milliseconds: 100));
+    _update(controller, position: 1250);
+    expect(controller.drawingPositionMs, 1700);
+    now = now.add(const Duration(seconds: 1));
+    expect(controller.drawingPositionMs, 2450);
+    now = now.add(const Duration(milliseconds: 200));
+    expect(controller.drawingPositionMs, 2650);
+    expect(controller.motionRevision, initial);
+  });
+
+  test('regular samples keep motion anchors and seeks reset them', () async {
     var now = DateTime(2026);
     final controller = _open(_DanmakuRepository(), now: () => now);
     _update(controller);
@@ -300,16 +355,25 @@ void main() {
       _update(controller, position: i * 250);
     }
     expect(controller.motionRevision, initial);
-    _update(controller, position: 1000, speed: 3);
-    expect(controller.motionRevision, initial + 1);
-    now = now.add(const Duration(milliseconds: 500));
-    _update(controller, position: 2500, speed: 3);
-    expect(controller.motionRevision, initial + 1);
+    expect(controller.drawingPositionMs, 1000);
+
     controller.beginSeek();
+    expect(controller.visible, isFalse);
+    _update(controller, position: 3000);
     controller.endSeek(const Duration(milliseconds: 3000));
+    expect(controller.motionRevision, initial + 2);
+    expect(controller.drawingPositionMs, 3000);
+    expect(controller.visible, isTrue);
+
+    _update(controller, position: 7300);
     expect(controller.motionRevision, initial + 3);
-    _update(controller, position: 3000, playing: false, speed: 3);
-    expect(controller.moving, isFalse);
+    expect(controller.drawingPositionMs, 7300);
+    _update(controller, position: 7000);
+    expect(controller.motionRevision, initial + 4);
+    expect(controller.drawingPositionMs, 7000);
+    _update(controller, position: 7020, discontinuity: true);
+    expect(controller.motionRevision, initial + 5);
+    expect(controller.drawingPositionMs, 7020);
   });
 
   test('long playback keeps only nearby windows', () async {

@@ -103,9 +103,44 @@ func nativeDownloadAssetName(address, extension string) string {
 	return hex.EncodeToString(digest[:16]) + extension
 }
 
+type nativeDownloadBundle struct {
+	quality   int
+	playlists map[string][]byte
+	originals map[string][]byte
+	assets    []nativeDownloadAsset
+	original  map[string]string
+}
+
+type nativeDownloadAsset struct {
+	address string
+	name    string
+	data    []byte
+	key     bool
+}
+
+func nativeHLSAssetKind(name string, data []byte) string {
+	switch {
+	case data != nil && len(data) == 16:
+		return "key"
+	case strings.HasSuffix(strings.ToLower(name), ".m3u8"):
+		return "child_playlist"
+	default:
+		return "segment"
+	}
+}
+
+func (bundle *nativeDownloadBundle) publishAsset(address, name string, size int64) {
+	if bundle.original == nil {
+		bundle.original = map[string]string{}
+	}
+	if size > 0 {
+		bundle.original[name] = address
+	}
+}
+
 func (manager *nativeDownloads) downloadBundle(ctx context.Context, media ProviderMedia, quality int) (nativeDownloadBundle, error) {
 	ctx = providerMediaContext(ctx, media.Credentials)
-	bundle := nativeDownloadBundle{quality: media.Quality, playlists: map[string][]byte{}}
+	bundle := nativeDownloadBundle{quality: media.Quality, playlists: map[string][]byte{}, originals: map[string][]byte{}, original: map[string]string{}}
 	visited := map[string]string{}
 	pending := map[string]bool{}
 	assets := map[string]bool{}
@@ -199,6 +234,7 @@ func (manager *nativeDownloads) downloadBundle(ctx context.Context, media Provid
 				assets[file] = true
 				bundle.assets = append(bundle.assets, nativeDownloadAsset{address: resolved, name: file, data: data, key: key})
 			}
+			bundle.original[file] = resolved
 			return file, nil
 		}
 		var output []string
@@ -239,6 +275,7 @@ func (manager *nativeDownloads) downloadBundle(ctx context.Context, media Provid
 			}
 			output = append(output, line)
 		}
+		bundle.originals[name] = []byte(body)
 		bundle.playlists[name] = []byte(strings.Join(output, "\n") + "\n")
 		visited[address] = name
 		return name, nil

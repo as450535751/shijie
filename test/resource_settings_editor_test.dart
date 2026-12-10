@@ -12,6 +12,42 @@ class _FailingRepository extends FakeRepository {
 }
 
 void main() {
+  test('batch proxy keeps global settings and untouched groups', () {
+    final legacy = const ResourceSettings(
+      proxyMode: 'direct',
+      proxyUrl: 'http://127.0.0.1:7890',
+      catalogConcurrency: 5,
+      sourceProxies: {
+        'family': SourceProxy('auto'),
+        'elsewhere': SourceProxy('direct'),
+      },
+    );
+    final saved = legacy.withSourceProxies(
+      const ['family', 'gamma'],
+      mode: 'manual',
+      address: 'socks5://127.0.0.1:1080',
+    );
+    expect(saved.proxyMode, 'direct');
+    expect(saved.proxyUrl, 'http://127.0.0.1:7890');
+    expect(saved.catalogConcurrency, 5);
+    expect(saved.sourceProxies['elsewhere']?.mode, 'direct');
+    expect(saved.sourceProxies['family']?.mode, 'manual');
+    expect(saved.sourceProxies['family']?.url, 'socks5://127.0.0.1:1080');
+    expect(saved.sourceProxies['gamma']?.mode, 'manual');
+    expect(saved.sourceProxies['gamma']?.url, 'socks5://127.0.0.1:1080');
+  });
+
+  test('batch follow clears only the requested groups', () {
+    final saved = const ResourceSettings(
+      sourceProxies: {
+        'family': SourceProxy('manual', 'socks5://127.0.0.1:1080'),
+        'gamma': SourceProxy('auto'),
+      },
+    ).withSourceProxies(const ['gamma']);
+    expect(saved.sourceProxies['family']?.mode, 'manual');
+    expect(saved.sourceProxies.containsKey('gamma'), isFalse);
+  });
+
   test('admins load and save, the saved copy replaces the local one', () async {
     final repository = FakeRepository()
       ..resource = const ResourceSettings(catalogConcurrency: 4);

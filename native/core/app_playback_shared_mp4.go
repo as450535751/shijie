@@ -51,17 +51,17 @@ type nativeSharedMP4 struct {
 	ready   chan struct{}
 	slots   chan struct{}
 
-	mu        sync.Mutex
-	refs      int
+	mu         sync.Mutex
+	refs       int
 	onReleased func()
-	reason    string
-	file      *os.File
-	total     int64
-	prefix    int64
-	stored    int64
-	header    http.Header
-	blocks    map[int64]*nativeSharedBlock
-	completed map[int64]int64
+	reason     string
+	file       *os.File
+	total      int64
+	prefix     int64
+	stored     int64
+	header     http.Header
+	blocks     map[int64]*nativeSharedBlock
+	completed  map[int64]int64
 }
 
 func (engine *nativeEngine) nativeSharedPlaybackSession(token string) (nativePlaybackChoice, *nativeStreamServer, *nativeStreamSession, bool) {
@@ -88,11 +88,35 @@ func (engine *nativeEngine) nativePlaybackCacheStatus(token string) (nativePlayb
 		status.Reason = "local-playback"
 		return status, nil
 	}
+	if session != nil && nativePlaybackMediaHLS(choice.media[choice.index]) {
+		session.mu.Lock()
+		hls := session.hlsPlayback
+		session.mu.Unlock()
+		if hls.downloads != nil {
+			if record, found := hls.hlsStatus(); found {
+				total := int64(0)
+				for _, asset := range record.Assets {
+					total += asset.Size
+				}
+				status.Mode, status.Reason, status.TotalBytes = "complete-hls", "", total
+				status.Ranges = append(status.Ranges, nativeCachedBytes{Start: 0, EndExclusive: total})
+				return status, nil
+			}
+		}
+		status.Reason = "hls-original-pipeline"
+		return status, nil
+	}
 	if reason := nativeSharedMP4Exclusion(choice.media[choice.index]); reason != "" {
 		status.Reason = reason
 		return status, nil
 	}
 	if session != nil {
+		if file, media := session.openCompletedPlayback(false); file != nil {
+			_ = file.Close()
+			status.Mode, status.Reason, status.TotalBytes = "complete-mp4", "", media.Size
+			status.Ranges = append(status.Ranges, nativeCachedBytes{Start: 0, EndExclusive: media.Size})
+			return status, nil
+		}
 		session.mu.Lock()
 		shared := session.sharedMP4
 		session.mu.Unlock()
@@ -460,12 +484,22 @@ func (shared *nativeSharedMP4) stale() bool {
 	return shared.reason == "media-version-changed"
 }
 
-func (shared *nativeSharedMP4) serve(ctx context.Context, writer http.ResponseWriter, request *http.Request) bool {
+func (shared *nativeSharedMP4) serve(ctx context.Context, writer http.ResponseWriter, request *http.Request, session *nativeStreamSession) bool {
 	if !shared.acquire() {
 		return false
 	}
 	defer shared.release()
 	if !shared.wait(ctx) {
+		return false
+	}
+	version := nativePlaybackMediaVersion{shared.header.Get("ETag"), shared.total}
+	session.mu.Lock()
+	compatible := session.mediaPending == 0 && (!session.mediaObserved || session.mediaVersion == version)
+	if compatible {
+		session.markPlaybackVersionLocked(version)
+	}
+	session.mu.Unlock()
+	if !compatible {
 		return false
 	}
 	copyHeader(writer.Header(), shared.header)

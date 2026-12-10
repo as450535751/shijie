@@ -110,10 +110,13 @@ func (engine *nativeEngine) warmPlayback(ctx context.Context, playback string, t
 	if previous.PrefetchedSeconds >= target {
 		return previous, nil
 	}
+	session.mu.Lock()
+	hls := session.hlsPlayback
+	session.mu.Unlock()
 	warm := nativeWarmRun{
 		stream: stream, session: session, token: choice.streamSession, ctx: ctx,
 		remainingBytes: nativePreloadLimit - previous.PrefetchedBytes, remainingRequests: requestLimit,
-		legacyQuality: legacyQuality, legacySegments: legacySegments,
+		legacyQuality: legacyQuality, legacySegments: legacySegments, hls: hls,
 	}
 	seconds := warm.coverage(session.entry, target, 0)
 	session.mu.Lock()
@@ -137,6 +140,7 @@ type nativeWarmRun struct {
 	remainingRequests int
 	legacyQuality     int
 	legacySegments    int
+	hls               nativePlaybackCacheBinding
 }
 
 func (warm *nativeWarmRun) asset(local string) nativeStreamAsset {
@@ -151,6 +155,20 @@ func (warm *nativeWarmRun) asset(local string) nativeStreamAsset {
 	session.mu.Unlock()
 	if shared != nil && asset.kind == "media" || !exists || len(asset.data) > 0 || warm.remainingBytes <= 0 || warm.remainingRequests <= 0 || asset.localFile != "" {
 		return asset
+	}
+	if warm.hls.downloads != nil && (asset.kind == "segment" || asset.kind == "map" || asset.kind == "key" || asset.kind == "child_playlist") {
+		if info, found := warm.hls.hlsAssetInfo(asset.address, asset.kind); found {
+			local := nativeStreamAsset{kind: asset.kind, address: asset.address, contentType: asset.contentType, total: info.Size, localOnly: true}
+			if asset.kind == "child_playlist" {
+				if content, size, ok := warm.hls.hlsAssetContent(asset.address, asset.kind); ok {
+					local.data, local.total = content, size
+				}
+			}
+			session.mu.Lock()
+			session.prefetchedBytes += local.total
+			session.mu.Unlock()
+			return local
+		}
 	}
 	warm.remainingRequests--
 	request, err := http.NewRequestWithContext(warm.ctx, http.MethodGet, asset.address, nil)
@@ -241,7 +259,7 @@ func (stream *nativeStreamServer) recordWarmMediaHit(request *http.Request, sess
 }
 
 func nativeWarmAssetComplete(asset nativeStreamAsset) bool {
-	return len(asset.data) > 0 && asset.total <= int64(len(asset.data))
+	return asset.localOnly && asset.total > 0 || len(asset.data) > 0 && asset.total <= int64(len(asset.data))
 }
 
 func nativeHLSText(body []byte) string {

@@ -28,11 +28,17 @@ Future<T?> showOptionDialog<T>(
   required String title,
   required Map<T, String> options,
   required T? selected,
+  String? subtitle,
 }) => showDialog<T>(
   context: context,
   builder: (context) => SimpleDialog(
     title: Text(title),
     children: [
+      if (subtitle != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+          child: Text(subtitle),
+        ),
       for (final option in options.entries)
         TileFocus(
           builder: (focusNode) => ListTile(

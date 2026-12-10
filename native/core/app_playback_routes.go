@@ -13,6 +13,7 @@ type nativePlaybackChoice struct {
 	source        string
 	dramaID       string
 	episodeIndex  int
+	chapter       Chapter
 	danmakuID     string
 	danmakuFile   string
 	danmakuSource string

@@ -74,8 +74,8 @@ func TestNativeSharedMP4PlaybackAndTransferReuseCachedRanges(t *testing.T) {
 	}
 	wantRequests := map[string]int{
 		fmt.Sprintf("bytes=0-%d", nativePreloadLimit-1): 1,
-		fmt.Sprintf("bytes=%d-%d", 4<<20, (5<<20)-1): 1,
-		fmt.Sprintf("bytes=%d-%d", 5<<20, len(data)-1): 1,
+		fmt.Sprintf("bytes=%d-%d", 4<<20, (5<<20)-1):    1,
+		fmt.Sprintf("bytes=%d-%d", 5<<20, len(data)-1):  1,
 	}
 	mu.Lock()
 	matches := reflect.DeepEqual(requests, wantRequests)

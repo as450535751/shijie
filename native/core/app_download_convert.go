@@ -242,7 +242,7 @@ func (manager *nativeDownloads) finishConversion(id, result string, durationMS i
 	previous := *record
 	record.State, record.Error, record.Output = "completed", "", output
 	record.FailureCount = 0
-	record.File, record.Key = "", ""
+	record.File, record.Key, record.CompletedMedia = "", "", nil
 	record.Bytes, record.Total = info.Size(), info.Size()
 	if durationMS > 0 && durationMS <= DanmakuMaxDurationMS {
 		record.DurationMS = durationMS

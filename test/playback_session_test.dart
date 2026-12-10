@@ -80,6 +80,34 @@ class _PlaybackRepository extends FakeRepository {
   Future<void> release(String session) async => released.add(session);
 }
 
+class _EpisodePlaybackCacheRepository extends _PlaybackRepository {
+  final cacheCalls = <(String, int)>[];
+  final attachments = <(String, String)>[];
+
+  @override
+  Future<bool> startPlaybackCache(
+    Drama drama,
+    Episode episode,
+    PlaybackPlan plan,
+    String owner,
+  ) async {
+    cacheCalls.add(('start', episode.number));
+    attachments.add((plan.session, owner));
+    return true;
+  }
+
+  @override
+  Future<String> controlPlaybackCache(
+    Drama drama,
+    Episode episode,
+    String owner,
+    String command,
+  ) async {
+    cacheCalls.add((command, episode.number));
+    return '';
+  }
+}
+
 class _PendingPlaybackCacheRepository extends _PlaybackRepository {
   final started = Completer<String>();
   final finish = Completer<bool>();
@@ -224,6 +252,71 @@ void main() {
     repository.finish.complete(true);
     await pumpEventQueue();
     expect(player.opened, hasLength(1));
+  });
+
+  test(
+    'enabling download in the player only starts the current episode',
+    () async {
+      final store = await openStore();
+      final repository = _EpisodePlaybackCacheRepository();
+      final (session, _) = await _open(repository, store);
+      expect(session.downloadWhilePlaying, isFalse);
+      expect(repository.cacheCalls, isEmpty);
+
+      await session.setDownloadWhilePlaying(true);
+      expect(session.downloadWhilePlaying, isTrue);
+      expect(store.playbackPreferences.downloadWhilePlaying, isFalse);
+      expect(repository.cacheCalls, [('start', 1)]);
+
+      await session.play(1);
+      await pumpEventQueue();
+      expect(session.downloadWhilePlaying, isFalse);
+      expect(repository.cacheCalls, [('start', 1), ('discard', 1)]);
+    },
+  );
+
+  test(
+    'disabling download in the player restores the global default on switch',
+    () async {
+      final store = await openStore();
+      await store.setPlaybackPreferences(
+        store.playbackPreferences.copyWith(downloadWhilePlaying: true),
+      );
+      final repository = _EpisodePlaybackCacheRepository();
+      final (session, _) = await _open(repository, store);
+      expect(session.downloadWhilePlaying, isTrue);
+
+      await session.setDownloadWhilePlaying(false);
+      expect(session.downloadWhilePlaying, isFalse);
+      expect(store.playbackPreferences.downloadWhilePlaying, isTrue);
+
+      await session.play(1);
+      expect(session.downloadWhilePlaying, isTrue);
+      expect(repository.cacheCalls, [
+        ('start', 1),
+        ('discard', 1),
+        ('start', 2),
+      ]);
+    },
+  );
+
+  test('reopening the current episode keeps the download owner', () async {
+    final store = await openStore();
+    final repository = _EpisodePlaybackCacheRepository();
+    final (session, _) = await _open(repository, store);
+    await session.setDownloadWhilePlaying(true);
+
+    await session.retry();
+    expect(session.downloadWhilePlaying, isTrue);
+    expect(repository.attachments.map((entry) => entry.$1), [
+      'session-1',
+      'session-2',
+    ]);
+    expect(
+      repository.attachments.map((entry) => entry.$2).toSet(),
+      hasLength(1),
+    );
+    expect(repository.cacheCalls, [('start', 1), ('start', 1)]);
   });
 
   test('a preloaded episode is specific to its playback route', () async {

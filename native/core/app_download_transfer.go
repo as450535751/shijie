@@ -22,19 +22,6 @@ var (
 	errNativeDownloadIncomplete   = fmt.Errorf("媒体文件未接收完整，点击继续下载：%w", io.ErrUnexpectedEOF)
 )
 
-type nativeDownloadAsset struct {
-	address string
-	name    string
-	data    []byte
-	key     bool
-}
-
-type nativeDownloadBundle struct {
-	assets    []nativeDownloadAsset
-	playlists map[string][]byte
-	quality   int
-}
-
 type nativeDownloadFileState struct {
 	URL       string `json:"url"`
 	Validator string `json:"validator"`
@@ -69,7 +56,7 @@ type nativeDownloadProgress struct {
 
 func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDownloadJob, media ProviderMedia) (nativeDownloadResult, error) {
 	ctx = providerMediaContext(ctx, media.Credentials)
-	bundle := nativeDownloadBundle{quality: media.Quality, playlists: map[string][]byte{}}
+	bundle := nativeDownloadBundle{quality: media.Quality, playlists: map[string][]byte{}, originals: map[string][]byte{}}
 	parsed, err := url.Parse(media.URL)
 	if err != nil || !IsProviderHTTPMediaURL(media.URL) {
 		return nativeDownloadResult{}, errors.New("下载地址无效")
@@ -130,7 +117,7 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 		ctx, release := manager.openNativePlaybackDownload(ctx, job, media)
 		defer release()
 		asset := bundle.assets[0]
-		size, err := manager.downloadFileChunked(ctx, asset.address, media.Referer, filepath.Join(directory, asset.name), progress, func(received, total int64) {
+		size, err := manager.downloadFileChunked(ctx, asset.address, media.Referer, filepath.Join(directory, asset.name), progress, job.cacheIdentity != "", func(received, total int64) {
 			fraction := 0.0
 			if total > 0 {
 				fraction = float64(received) / float64(total)
@@ -142,7 +129,11 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 		}
 		manager.progress(job.ID, size, size, 1)
 		_ = manager.saveProgress(directory, progress)
-		return nativeDownloadResult{file: entry, key: hex.EncodeToString(media.CENCKey), quality: bundle.quality}, nil
+		result := nativeDownloadResult{file: entry, key: hex.EncodeToString(media.CENCKey), quality: bundle.quality}
+		if job.cacheIdentity != "" && nativeSharedMP4Exclusion(media) == "" {
+			result.media = nativeInspectCompletedMedia(filepath.Join(directory, entry), nativePlaybackMediaIdentity(media), progress.Assets[entry])
+		}
+		return result, nil
 	}
 	var completedBytes int64
 	for index, asset := range bundle.assets {
@@ -189,6 +180,7 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 		if err := manager.saveProgress(directory, progress); err != nil {
 			return nativeDownloadResult{}, err
 		}
+		manager.publishHLSAsset(job.ID, media, bundle, fingerprintHex, asset, size)
 	}
 	if err := ctx.Err(); err != nil {
 		return nativeDownloadResult{}, err
@@ -198,8 +190,110 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 			return nativeDownloadResult{}, err
 		}
 	}
+	for name, body := range bundle.originals {
+		if err := nativeDownloadWrite(filepath.Join(directory, name+".orig"), body); err != nil {
+			return nativeDownloadResult{}, err
+		}
+	}
 	manager.progress(job.ID, completedBytes, completedBytes, 1)
-	return nativeDownloadResult{file: entry, key: hex.EncodeToString(media.CENCKey), quality: bundle.quality}, nil
+	result := nativeDownloadResult{file: entry, key: hex.EncodeToString(media.CENCKey), quality: bundle.quality}
+	if hls {
+		result.hls = manager.nativeHLSPlaybackRecord(media, bundle, fingerprintHex, directory)
+	}
+	return result, nil
+}
+
+func (manager *nativeDownloads) publishHLSAsset(id string, media ProviderMedia, bundle nativeDownloadBundle, fingerprint string, asset nativeDownloadAsset, size int64) {
+	if size <= 0 || asset.data != nil && len(asset.data) > 0 {
+		return
+	}
+	manager.mu.Lock()
+	record := manager.jobs[id]
+	if record == nil {
+		manager.mu.Unlock()
+		return
+	}
+	if manager.hlsPlayback == nil {
+		manager.hlsPlayback = map[string]*nativeHLSPlaybackRecord{}
+	}
+	playback := manager.hlsPlayback[id]
+	if playback == nil {
+		playback = &nativeHLSPlaybackRecord{
+			Identity: nativeHLSProof(media).identity(), Quality: bundle.quality,
+			URL: media.URL, Fingerprint: fingerprint,
+		}
+		manager.hlsPlayback[id] = playback
+	}
+	found := false
+	for _, current := range playback.Assets {
+		if current.File == asset.name {
+			found = true
+			break
+		}
+	}
+	if !found {
+		playback.Assets = append(playback.Assets, nativeHLSPlaybackAsset{
+			File: asset.name, Address: asset.address, Kind: nativeHLSAssetKind(asset.name, nil),
+			Size: size, Original: bundle.original[asset.name],
+		})
+	}
+	record.HLSPlayback = playback
+	manager.mu.Unlock()
+}
+
+func (manager *nativeDownloads) nativeHLSPlaybackRecord(media ProviderMedia, bundle nativeDownloadBundle, fingerprint, directory string) *nativeHLSPlaybackRecord {
+	record := &nativeHLSPlaybackRecord{Identity: nativeHLSProof(media).identity(), Quality: bundle.quality, URL: media.URL, Fingerprint: fingerprint}
+	record.Assets = make([]nativeHLSPlaybackAsset, 0, len(bundle.assets))
+	for _, asset := range bundle.assets {
+		kind := nativeHLSAssetKind(asset.name, asset.data)
+		size := int64(len(asset.data))
+		if asset.data == nil {
+			if info, err := os.Stat(filepath.Join(directory, asset.name)); err == nil && info.Mode().IsRegular() {
+				size = info.Size()
+			}
+		}
+		if size <= 0 {
+			continue
+		}
+		record.Assets = append(record.Assets, nativeHLSPlaybackAsset{
+			File: asset.name, Address: asset.address, Kind: kind, Size: size,
+			Original: bundle.original[asset.name],
+		})
+	}
+	return record
+}
+
+func (manager *nativeDownloads) hlsPlaybackFromProgress(record nativeDownloadRecord) *nativeHLSPlaybackRecord {
+	if record.cachedMedia == nil || !nativePlaybackMediaHLS(*record.cachedMedia) {
+		return nil
+	}
+	directory := manager.jobDirectory(record.nativeDownloadJob)
+	marker, err := os.ReadFile(filepath.Join(directory, ".bundle"))
+	if err != nil {
+		return nil
+	}
+	progress := manager.loadProgress(directory, "index.m3u8", string(marker), record.Quality)
+	if progress.Fingerprint != string(marker) {
+		return nil
+	}
+	record.HLSPlayback = &nativeHLSPlaybackRecord{Identity: nativeHLSProof(*record.cachedMedia).identity(), Quality: progress.Quality,
+		URL: record.cachedMedia.URL, Fingerprint: string(marker)}
+	for name, asset := range progress.Assets {
+		if asset == nil || !asset.Complete || asset.Received <= 0 || filepath.Base(name) != name || strings.ContainsAny(name, "/\\:") {
+			continue
+		}
+		info, statErr := os.Stat(filepath.Join(directory, name))
+		if statErr != nil || !info.Mode().IsRegular() || info.Size() != asset.Received {
+			continue
+		}
+		record.HLSPlayback.Assets = append(record.HLSPlayback.Assets, nativeHLSPlaybackAsset{
+			File: name, Address: asset.URL, Kind: nativeHLSAssetKind(name, nil), Size: asset.Received,
+		})
+	}
+	if len(record.HLSPlayback.Assets) == 0 {
+		return nil
+	}
+	return record.HLSPlayback
 }
 
 func (manager *nativeDownloads) progressPath(directory string) string {
@@ -251,7 +345,7 @@ func nativeDownloadChunkCount(total, chunkSize int64) int {
 	return max(1, count)
 }
 
-func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, address, referer, target string, progress nativeDownloadProgress, onProgress func(int64, int64)) (int64, error) {
+func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, address, referer, target string, progress nativeDownloadProgress, requireStrongValidator bool, onProgress func(int64, int64)) (int64, error) {
 	name := filepath.Base(target)
 	asset := progress.Assets[name]
 	if asset == nil || asset.URL != address {
@@ -304,7 +398,12 @@ func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, address
 		if !valid || start != 0 || end != 0 || (response.ContentLength >= 0 && response.ContentLength != 1) {
 			return 0, errors.New("服务器返回的分块范围不正确，已停止下载")
 		}
+		if requireStrongValidator && !nativeStrongETag(validator) {
+			return 0, errNativeDownloadMediaChanged
+		}
 		total = full
+	} else if requireStrongValidator {
+		return 0, errNativeDownloadMediaChanged
 	}
 	if total <= 0 {
 		total = 0
@@ -355,7 +454,7 @@ func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, address
 				offset = info.Size()
 			}
 		}
-		size, err := manager.downloadChunk(requestCtx, address, referer, part, start, end, total, offset, hasRange, metadata, func(received int64) {
+		size, err := manager.downloadChunk(requestCtx, address, referer, part, start, end, total, offset, hasRange, requireStrongValidator, metadata, func(received int64) {
 			onProgress(completedBytes+received, total)
 		})
 		if err != nil {
@@ -391,7 +490,7 @@ func (manager *nativeDownloads) chunkDownloadError(ctx context.Context, err erro
 	return err
 }
 
-func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, referer, part string, start, end, total, offset int64, hasRange bool, metadata nativeDownloadFileState, onProgress func(int64)) (int64, error) {
+func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, referer, part string, start, end, total, offset int64, hasRange, requireStrongValidator bool, metadata nativeDownloadFileState, onProgress func(int64)) (int64, error) {
 	expected := total
 	if hasRange {
 		expected = end - start + 1
@@ -444,6 +543,9 @@ func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, refe
 		if !valid || rangeStart != start+offset || rangeEnd != end || full != total ||
 			(response.ContentLength >= 0 && response.ContentLength != expected-offset) {
 			return offset, errors.New("服务器返回的分块范围不正确，已停止下载")
+		}
+		if requireStrongValidator && !nativeStrongETag(validator) {
+			return offset, errNativeDownloadMediaChanged
 		}
 	} else if response.StatusCode != http.StatusOK || (expected > 0 && response.ContentLength >= 0 && expected != response.ContentLength) {
 		return offset, errNativeDownloadMediaChanged

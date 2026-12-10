@@ -25,6 +25,7 @@ type huangguoBrowserTransport struct {
 	base      http.RoundTripper
 	router    *proxyRouter
 	baseURL   func(string) string
+	provider  func(string) (Provider, bool)
 	insecure  bool
 	record    func(diagnosticEvent)
 	mu        sync.Mutex
@@ -35,7 +36,7 @@ type huangguoBrowserTransport struct {
 func newHuangguoBrowserTransport(base http.RoundTripper, downloader *Downloader) *huangguoBrowserTransport {
 	transport := &huangguoBrowserTransport{
 		base: base, router: downloader.proxyRouter, baseURL: downloader.providerBaseURL,
-		insecure: downloader.cfg.InsecureTLS, record: downloader.recordDiagnostic,
+		provider: downloader.provider, insecure: downloader.cfg.InsecureTLS, record: downloader.recordDiagnostic,
 		clients: make(map[string]browserHTTPClient),
 	}
 	transport.newClient = transport.createClient
@@ -43,9 +44,31 @@ func newHuangguoBrowserTransport(base http.RoundTripper, downloader *Downloader)
 }
 
 func (transport *huangguoBrowserTransport) matches(request *http.Request) bool {
-	return (request.Method == http.MethodGet || request.Method == http.MethodHead) &&
-		(request.URL.Scheme == "http" || request.URL.Scheme == "https") &&
-		transport.source(request.URL) != ""
+	source, _ := transport.route(request)
+	return source != ""
+}
+
+func (transport *huangguoBrowserTransport) route(request *http.Request) (source string, manifestHost bool) {
+	address := request.URL
+	if !canRetryWithoutBody(request) || address.Scheme != "http" && address.Scheme != "https" {
+		return "", false
+	}
+	if source := transport.source(address); source != "" {
+		return source, false
+	}
+	if address.Scheme != "https" || address.User != nil || !isPublicDNSName(address.Hostname()) {
+		return "", false
+	}
+	source, _ = request.Context().Value(proxySourceKey{}).(string)
+	if descriptor, ok := registeredDescriptor(source); !ok || !descriptor.BrowserFingerprint {
+		return "", false
+	}
+	provider, _ := transport.provider(source)
+	module, ok := provider.(*jsProvider)
+	if !ok || module.module.manifest.ID != source || !module.module.manifest.BrowserFingerprint || !module.module.allowsHost(address.Hostname()) {
+		return "", false
+	}
+	return source, true
 }
 
 func (transport *huangguoBrowserTransport) source(address *url.URL) string {
@@ -94,7 +117,7 @@ func (transport *huangguoBrowserTransport) createClient(proxy string, ownCookies
 	return tlsclient.NewHttpClient(tlsclient.NewNoopLogger(), options...)
 }
 
-func (transport *huangguoBrowserTransport) client(request *http.Request) (browserHTTPClient, error) {
+func (transport *huangguoBrowserTransport) client(request *http.Request, ownCookies bool) (browserHTTPClient, error) {
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
 	proxy, err := transport.router.proxy(request)
@@ -105,10 +128,9 @@ func (transport *huangguoBrowserTransport) client(request *http.Request) (browse
 	if proxy != nil {
 		proxyURL = proxy.String()
 	}
-	ownCookies := moduleSessionFromContext(request.Context()) != nil
 	key := request.URL.Scheme + "://" + strings.ToLower(request.URL.Host) + "|" + proxyURL
 	if ownCookies {
-		key += "|module-session"
+		key += "|request-cookies"
 	}
 	if client := transport.clients[key]; client != nil {
 		return client, nil
@@ -155,6 +177,10 @@ func huangguoBrowserHeaders(request *http.Request) fhttp.Header {
 		if _, fixed := headers[lower]; fixed || lower == "host" || lower == "connection" {
 			continue
 		}
+		switch lower {
+		case "accept-encoding", "range", "if-range":
+			lower = http.CanonicalHeaderKey(lower)
+		}
 		headers[lower] = append([]string(nil), values...)
 	}
 	if referer := request.Header.Get("Referer"); referer == "" {
@@ -174,10 +200,13 @@ func standardBrowserHeaders(headers fhttp.Header) http.Header {
 }
 
 func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if !transport.matches(request) {
+	source, manifestHost := transport.route(request)
+	if source == "" {
 		return transport.base.RoundTrip(request)
 	}
-	client, err := transport.client(request)
+	credentials, _ := request.Context().Value(MediaCredentialsKey{}).(*MediaCredentials)
+	preserveHeaders := manifestHost || credentials != nil
+	client, err := transport.client(request, preserveHeaders || moduleSessionFromContext(request.Context()) != nil)
 	if err != nil {
 		return nil, fmt.Errorf("浏览器指纹客户端初始化失败：%w", PublicError(err))
 	}
@@ -185,7 +214,13 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 	if err != nil {
 		return nil, err
 	}
-	upstream.Header = huangguoBrowserHeaders(request)
+	if preserveHeaders {
+		upstream.Header = fhttp.Header(request.Header.Clone())
+		upstream.Header.Del("Host")
+		upstream.Header.Del("Connection")
+	} else {
+		upstream.Header = huangguoBrowserHeaders(request)
+	}
 	upstream.Host = request.Host
 	upstream.ContentLength = request.ContentLength
 	upstream.GetBody = request.GetBody
@@ -196,7 +231,7 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 		}
 		if transport.record != nil {
 			failure := classifyTransportFailure(err)
-			transport.record(diagnosticEvent{Event: "network.browser_request", Level: "error", Source: transport.source(request.URL),
+			transport.record(diagnosticEvent{Event: "network.browser_request", Level: "error", Source: source,
 				Host: request.URL.Hostname(), Client: huangguoBrowserProfile, Code: sourceErrorCode(failure), Message: diagnosticRequestFailure(failure)})
 		}
 		return nil, PublicError(err)
@@ -219,7 +254,7 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 		if result.StatusCode >= 400 || strings.EqualFold(result.Header.Get("Cf-Mitigated"), "challenge") {
 			level = "warning"
 		}
-		transport.record(diagnosticEvent{Event: "network.browser_request", Level: level, Source: transport.source(request.URL),
+		transport.record(diagnosticEvent{Event: "network.browser_request", Level: level, Source: source,
 			Host: request.URL.Hostname(), HTTPStatus: result.StatusCode, Client: huangguoBrowserProfile,
 			Protocol: result.Proto, CFRay: Truncate(result.Header.Get("Cf-Ray"), 128),
 			ResponseType: Truncate(result.Header.Get("Content-Type"), 128), Message: "浏览器指纹请求完成"})
@@ -237,4 +272,8 @@ func (transport *huangguoBrowserTransport) CloseIdleConnections() {
 	if closer, ok := transport.base.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
 	}
+}
+
+func (transport *huangguoBrowserTransport) closeIdlePool() {
+	transport.CloseIdleConnections()
 }

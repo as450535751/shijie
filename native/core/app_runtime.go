@@ -41,6 +41,7 @@ type Downloader struct {
 	limiter            *requestLimiter
 	proxyRouter        *proxyRouter
 	directOnce         sync.Once
+	directMu           sync.Mutex
 	direct             *http.Client
 	siteGrantOnce      sync.Once
 	siteGrant          *http.Client
@@ -92,6 +93,10 @@ type nativeInput struct {
 	DownloadOrigin  string                  `json:"downloadOrigin"`
 	CacheOwner      string                  `json:"cacheOwner"`
 	cachedMedia     *ProviderMedia
+	cacheIdentity   string
+	attachCache     func(bool)
+	attachHLS       func()
+	completion      func()
 	AutoWifiOnly    bool     `json:"autoWifiOnly"`
 	AutoWindow      string   `json:"autoWindow"`
 	OnWifi          bool     `json:"onWifi"`
@@ -196,6 +201,7 @@ type nativeEngine struct {
 	playbacks           map[string]nativePlaybackChoice
 	playbackRanges      sync.Map
 	playbackRangeHolds  sync.Map
+	playbackCacheMu     sync.Mutex
 	playbackMu          sync.Mutex
 	playbackSequence    int64
 	playbackCancel      context.CancelFunc
@@ -1182,7 +1188,7 @@ func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput
 	}
 	choice := nativePlaybackChoices(media, input.Quality)
 	choice.source = SourceFromDramaID(task.DramaID)
-	choice.dramaID, choice.episodeIndex = task.DramaID, task.Index
+	choice.dramaID, choice.episodeIndex, choice.chapter = task.DramaID, task.Index, task.Chapter
 	if p, ok := engine.downloader.provider(choice.source); ok {
 		if danmaku, ok := providerAs[DanmakuProvider](p); ok {
 			if series, video, valid := danmaku.DanmakuIDs(task); valid {

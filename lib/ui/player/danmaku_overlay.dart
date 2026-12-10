@@ -230,6 +230,7 @@ class _DanmakuLayerState extends State<_DanmakuLayer>
   int _revision = -1;
   int _anchorMs = 0;
   double _rate = 1;
+  bool _moving = false;
   bool _visible = false;
   int _dataRevision = -1;
   (int, int) _window = (0, 0);
@@ -284,14 +285,18 @@ class _DanmakuLayerState extends State<_DanmakuLayer>
   bool _sync() {
     final controller = widget.controller;
     var changed = false;
-    if (controller.motionRevision != _revision) {
-      _revision = controller.motionRevision;
+    final reset = controller.motionRevision != _revision;
+    if (reset && controller is! DanmakuController) {
       _anchorMs = controller.positionMs;
-      _rate = controller.rate;
       _elapsed
         ..reset()
         ..start();
-      _clock.value = _anchorMs.toDouble();
+    }
+    if (reset || _rate != controller.rate || _moving != controller.moving) {
+      _revision = controller.motionRevision;
+      _rate = controller.rate;
+      _moving = controller.moving;
+      _clock.value = _nowMs;
       changed = _moveWindow();
     }
     _drive();
@@ -304,7 +309,10 @@ class _DanmakuLayerState extends State<_DanmakuLayer>
     return changed;
   }
 
-  double get _nowMs => _anchorMs + _elapsed.elapsedMicroseconds / 1000 * _rate;
+  double get _nowMs => switch (widget.controller) {
+    DanmakuController controller => controller.drawingPositionMs,
+    _ => _anchorMs + _elapsed.elapsedMicroseconds / 1000 * _rate,
+  };
 
   void _tick([Object? _]) {
     _clock.value = _nowMs;

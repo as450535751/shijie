@@ -54,21 +54,25 @@ type nativeDownloadJob struct {
 	DanmakuCount  int          `json:"danmakuCount,omitempty"`
 	CanRestart    bool         `json:"canRestart,omitempty"`
 	cachedMedia   *ProviderMedia
+	cacheIdentity string
 }
 
 type nativeDownloadRecord struct {
 	nativeDownloadJob
-	File           string `json:"file,omitempty"`
-	Key            string `json:"key,omitempty"`
-	Output         string `json:"output,omitempty"`
-	Origin         string `json:"origin,omitempty"`
-	AutoWifiOnly   bool   `json:"autoWifiOnly,omitempty"`
-	AutoWindow     string `json:"autoWindow,omitempty"`
-	RetryCount     int    `json:"retryCount,omitempty"`
-	RetryAt        int64  `json:"retryAt,omitempty"`
-	FailureCount   int    `json:"failureCount,omitempty"`
-	RestartPending bool   `json:"restartPending,omitempty"`
+	File           string                        `json:"file,omitempty"`
+	Key            string                        `json:"key,omitempty"`
+	Output         string                        `json:"output,omitempty"`
+	Origin         string                        `json:"origin,omitempty"`
+	AutoWifiOnly   bool                          `json:"autoWifiOnly,omitempty"`
+	AutoWindow     string                        `json:"autoWindow,omitempty"`
+	RetryCount     int                           `json:"retryCount,omitempty"`
+	RetryAt        int64                         `json:"retryAt,omitempty"`
+	FailureCount   int                           `json:"failureCount,omitempty"`
+	RestartPending bool                          `json:"restartPending,omitempty"`
+	CompletedMedia *nativeCompletedPlaybackMedia `json:"completedMedia,omitempty"`
+	HLSPlayback    *nativeHLSPlaybackRecord      `json:"hlsPlayback,omitempty"`
 	cacheOwners    map[string]bool
+	cacheReady     func()
 }
 
 type nativeDownloadIndexEntry struct {
@@ -154,6 +158,8 @@ type nativeDownloadResult struct {
 	file    string
 	key     string
 	quality int
+	media   *nativeCompletedPlaybackMedia
+	hls     *nativeHLSPlaybackRecord
 }
 
 type nativeDownloads struct {
@@ -174,6 +180,7 @@ type nativeDownloads struct {
 	concurrency  int
 	bySource     bool
 	resolve      func(context.Context, nativeDownloadJob) (ProviderMedia, error)
+	hlsPlayback  map[string]*nativeHLSPlaybackRecord
 }
 
 func nativeDownloadID(drama string, episode int) string {
@@ -404,11 +411,36 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 		id := nativeDownloadID(input.Drama.ID, entry.Index)
 		if existing := manager.jobs[id]; existing != nil {
 			if cache {
+				if existing.Drama.Source != input.Drama.Source || existing.Chapter.ID != entry.Chapter.ID {
+					return 0, nil
+				}
 				if existing.Origin != nativePlaybackCacheOrigin {
+					if input.attachHLS != nil && existing.hasCompletedHLSPlayback(input.cacheIdentity) {
+						if err := manager.registerCacheOwnerLocked(existing, input.CacheOwner); err != nil {
+							rollback()
+							return 0, err
+						}
+						input.attachHLS()
+						return 1, nil
+					}
+					if input.attachCache == nil || !existing.hasCompletedPlaybackMedia(input.cacheIdentity) {
+						return 0, nil
+					}
+					if err := manager.registerCacheOwnerLocked(existing, input.CacheOwner); err != nil {
+						rollback()
+						return 0, err
+					}
+					input.attachCache(true)
+					return 1, nil
+				}
+				if input.cacheIdentity != "" && existing.cacheIdentity != input.cacheIdentity {
 					return 0, nil
 				}
 				previous[id] = *existing
 				attached = existing
+				if input.completion != nil {
+					existing.cacheReady = input.completion
+				}
 				if existing.State == "paused" || existing.State == "removing" || existing.State == "failed" {
 					existing.State, existing.Error = manager.resumeState(*existing), ""
 					existing.RetryCount, existing.RetryAt = 0, 0
@@ -420,7 +452,7 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 				previous[id] = *existing
 				existing.Origin = input.DownloadOrigin
 				existing.AutoWifiOnly, existing.AutoWindow = input.AutoWifiOnly, input.AutoWindow
-				existing.cacheOwners = nil
+				existing.cacheOwners, existing.cacheIdentity = nil, ""
 				if existing.State == "paused" || existing.State == "removing" || existing.State == "failed" {
 					existing.State, existing.Error = manager.resumeState(*existing), ""
 					existing.RetryCount, existing.RetryAt = 0, 0
@@ -463,8 +495,11 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 		}
 		job := &nativeDownloadRecord{nativeDownloadJob: nativeDownloadJob{
 			ID: id, Drama: input.Drama, Chapter: entry.Chapter, Index: entry.Index,
-			Quality: input.Quality, State: "queued", Created: time.Now().UnixMilli(), cachedMedia: input.cachedMedia},
+			Quality: input.Quality, State: "queued", Created: time.Now().UnixMilli(), cachedMedia: input.cachedMedia, cacheIdentity: input.cacheIdentity},
 			Origin: input.DownloadOrigin, AutoWifiOnly: input.AutoWifiOnly, AutoWindow: input.AutoWindow}
+		if input.completion != nil {
+			job.cacheReady = input.completion
+		}
 		if manager.bySource {
 			job.Folder = input.Drama.Source + "/" + id
 		}
@@ -484,12 +519,33 @@ func (manager *nativeDownloads) enqueueContext(ctx context.Context, input native
 			attached.cacheOwners = make(map[string]bool)
 		}
 		attached.cacheOwners[input.CacheOwner] = true
+		if input.completion != nil {
+			attached.cacheReady = input.completion
+		}
+		if input.attachHLS != nil {
+			input.attachHLS()
+		}
+		if input.attachCache != nil {
+			input.attachCache(attached.hasCompletedPlaybackMedia(input.cacheIdentity))
+		}
+		_ = manager.saveLocked()
 	}
 	manager.scheduleLocked()
 	if attached != nil {
 		return 1, nil
 	}
 	return len(added) + repaired, nil
+}
+
+func (manager *nativeDownloads) registerCacheOwnerLocked(job *nativeDownloadRecord, owner string) error {
+	if job.cacheOwners == nil {
+		job.cacheOwners = make(map[string]bool)
+	}
+	if job.cacheOwners[owner] {
+		return nil
+	}
+	job.cacheOwners[owner] = true
+	return manager.saveLocked()
 }
 
 func (manager *nativeDownloads) control(id, action string) error {
@@ -745,7 +801,10 @@ func (manager *nativeDownloads) scheduleLocked() {
 				continue
 			}
 			next.RestartPending, next.FailureCount = false, 0
-			next.File, next.Key, next.cachedMedia = "", "", nil
+			next.File, next.Key, next.CompletedMedia = "", "", nil
+			if next.cacheIdentity == "" {
+				next.cachedMedia = nil
+			}
 			next.Bytes, next.Total, next.Progress = 0, 0, 0
 		}
 		ctx, cancel := context.WithCancel(withProxySource(context.Background(), next.Drama.Source))
@@ -800,22 +859,37 @@ func (manager *nativeDownloads) run(ctx context.Context, job nativeDownloadJob) 
 	case err == nil:
 		record.State, record.Progress = "converting", 1
 		record.File, record.Key, record.ActualQuality = result.file, result.key, result.quality
+		record.CompletedMedia = result.media
+		record.HLSPlayback = result.hls
+		delete(manager.hlsPlayback, job.ID)
 		record.Revision++
 		record.Error = ""
 		record.RetryCount, record.RetryAt = 0, 0
+		if record.cacheReady != nil {
+			ready := record.cacheReady
+			record.cacheReady = nil
+			go ready()
+		}
 	case record.State == "downloading" && !interrupted &&
 		record.RetryCount < 3 && retryableDownloadError(err):
 		delay := 5 * time.Second * time.Duration(1<<record.RetryCount)
 		record.RetryCount++
 		record.RetryAt = time.Now().Add(delay).UnixMilli()
 		record.State, record.Error = "queued", ""
+		if record.HLSPlayback == nil {
+			record.HLSPlayback = manager.hlsPlaybackFromProgress(*record)
+		}
 	case record.State == "downloading":
 		record.State = "failed"
+		delete(manager.hlsPlayback, job.ID)
 		if interrupted {
 			record.Error = "下载已中断，点击重试可继续"
 		} else {
 			record.Error = PublicError(err).Error()
 			record.FailureCount = min(nativeDownloadRestartAfter, record.FailureCount+1)
+		}
+		if record.HLSPlayback == nil {
+			record.HLSPlayback = manager.hlsPlaybackFromProgress(*record)
 		}
 	}
 	if saveErr := manager.saveLocked(); saveErr != nil && manager.jobs[job.ID] != nil {
@@ -828,7 +902,7 @@ func (manager *nativeDownloads) transfer(ctx context.Context, job nativeDownload
 	var failure error
 	if job.cachedMedia != nil {
 		result, err := manager.transferMedia(ctx, job, *job.cachedMedia)
-		if err == nil || ctx.Err() != nil || retryableDownloadError(err) {
+		if err == nil || job.cacheIdentity != "" || ctx.Err() != nil || retryableDownloadError(err) {
 			return result, err
 		}
 		failure = err

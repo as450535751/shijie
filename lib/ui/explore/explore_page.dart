@@ -879,7 +879,9 @@ class ExplorePageState extends State<ExplorePage> {
     final store = widget.store;
     int? rankOf(Drama drama) => explore.rankIn(tab, drama);
     bool watchedOf(Drama drama) => store.watched(drama.id) != null;
-    String subtitleOf(Drama drama) => drama.category;
+    // 副标题优先模块给的 subtitle（remark：UP主/主演/时长），没有才回退分类
+    String subtitleOf(Drama drama) =>
+        drama.subtitle.isNotEmpty ? drama.subtitle : drama.category;
     void onMore(Drama drama) => quickFollow(context, store, drama);
     final showScore = tab.id != recommendTab.id;
     final layout = store.exploreLayout(explore.source?.id ?? '');

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -21,10 +22,17 @@ abstract interface class DanmakuTimeline implements Listenable {
 
 class DanmakuController extends ChangeNotifier implements DanmakuTimeline {
   DanmakuController(this.repository, {DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+    : _now = now ?? DateTime.now,
+      _clockNow = now;
+
+  static const _clockCorrectionMs = 1000;
+  static const _maxRateCorrection = .25;
+  static const _positionJumpMs = 2000;
 
   final AppRepository repository;
   final DateTime Function() _now;
+  final DateTime Function()? _clockNow;
+  final _stopwatch = Stopwatch()..start();
   final _pages = <int, DanmakuPage>{};
   final _failures = <int, DateTime>{};
   PlaybackPlan? _plan;
@@ -52,10 +60,14 @@ class DanmakuController extends ChangeNotifier implements DanmakuTimeline {
   List<String> _words = const [];
   List<String> _normalizedWords = const [];
   int _blocked = 0;
-  DateTime? _anchorTime;
-  int _anchorPosition = 0;
-  double _anchorRate = 1;
-  bool _anchorMoving = false;
+  int _clockAnchorUs = 0;
+  double _clockAnchorMs = 0;
+  double _clockRateCorrection = 0;
+
+  int get _clockUs =>
+      _clockNow?.call().microsecondsSinceEpoch ??
+      _stopwatch.elapsedMicroseconds;
+  double get drawingPositionMs => _drawingPositionAt(_clockUs);
 
   bool get supported =>
       _plan != null && _plan!.session.isNotEmpty && _plan!.danmakuId.isNotEmpty;
@@ -153,23 +165,18 @@ class DanmakuController extends ChangeNotifier implements DanmakuTimeline {
     if (_closed) return;
     final wasVisible = visible, wasMoving = moving;
     final previousRate = rate;
+    final now = _clockUs;
+    final drawingPosition = _drawingPositionAt(now);
     final nextPosition = position.inMilliseconds.clamp(0, danmakuMaxDurationMs);
+    final positionChanged = !_seeking && nextPosition != positionMs;
     final nextDuration = duration.inMilliseconds;
-    final elapsed = _anchorTime == null
-        ? 0
-        : _now()
-              .difference(_anchorTime!)
-              .inMilliseconds
-              .clamp(0, danmakuMaxDurationMs);
-    final expected =
-        _anchorPosition + (_anchorMoving ? elapsed * _anchorRate : 0);
-    final drift = !_seeking && (nextPosition - expected).abs() > 600;
     final durationChanged = nextDuration != durationMs && durationMs > 0;
     final jumped =
         !_seeking &&
         (discontinuity ||
             nextPosition < positionMs ||
-            nextPosition - positionMs > 2000);
+            (nextPosition - positionMs > _positionJumpMs &&
+                nextPosition - drawingPosition > _positionJumpMs));
     if (durationChanged) {
       _cancel();
       _pages.clear();
@@ -188,13 +195,19 @@ class DanmakuController extends ChangeNotifier implements DanmakuTimeline {
     _foreground = foreground;
     _available = available;
     if (wasVisible && !visible) _cancel();
-    if (drift ||
-        jumped ||
-        durationChanged ||
-        wasVisible != visible ||
-        wasMoving != moving ||
-        previousRate != rate) {
-      _resetMotion();
+    final motionChanged = wasMoving != moving || previousRate != rate;
+    if (jumped || durationChanged || wasVisible != visible) {
+      _resetMotion(now);
+    } else if (motionChanged || (positionChanged && moving)) {
+      _clockAnchorUs = now;
+      _clockAnchorMs = drawingPosition;
+      final correctionLimit = rate * _maxRateCorrection;
+      _clockRateCorrection = motionChanged
+          ? 0
+          : ((positionMs - drawingPosition) / _clockCorrectionMs).clamp(
+              -correctionLimit,
+              correctionLimit,
+            );
     }
     notifyListeners();
     _ensureWindow();
@@ -224,12 +237,19 @@ class DanmakuController extends ChangeNotifier implements DanmakuTimeline {
     notifyListeners();
   }
 
-  void _resetMotion() {
+  double _drawingPositionAt(int now) {
+    if (!moving) return _clockAnchorMs;
+    final elapsedMs = math.max(0, now - _clockAnchorUs) / 1000;
+    return _clockAnchorMs +
+        elapsedMs * rate +
+        math.min(elapsedMs, _clockCorrectionMs) * _clockRateCorrection;
+  }
+
+  void _resetMotion([int? now]) {
     motionRevision++;
-    _anchorTime = _now();
-    _anchorPosition = positionMs;
-    _anchorRate = rate;
-    _anchorMoving = moving;
+    _clockAnchorUs = now ?? _clockUs;
+    _clockAnchorMs = positionMs.toDouble();
+    _clockRateCorrection = 0;
   }
 
   void _cancel() {

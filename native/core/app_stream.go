@@ -32,6 +32,7 @@ type nativeStreamAsset struct {
 	etag        string
 	modified    string
 	prefetched  bool
+	localOnly   bool
 }
 
 type nativeStreamSession struct {
@@ -56,6 +57,17 @@ type nativeStreamSession struct {
 	cencMu            sync.Mutex
 	cenc              *cencLayout
 	sharedMP4         *nativeSharedMP4
+	playbackCache     nativePlaybackCacheBinding
+	mediaVersion      nativePlaybackMediaVersion
+	mediaObserved     bool
+	mediaPending      int
+	mediaLocal        nativeCompletedPlaybackMedia
+	hlsPlayback       nativePlaybackCacheBinding
+	hlsPending        int
+	hlsMediaObserved  bool
+	hlsAddress        string
+	hlsIdentity       string
+	hlsTotal          int64
 }
 
 type nativeStreamServer struct {
@@ -399,6 +411,42 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 	return strings.Join(output, "\n"), nil
 }
 
+func (stream *nativeStreamServer) serveLocalHLSAsset(writer http.ResponseWriter, request *http.Request, session *nativeStreamSession, asset nativeStreamAsset, token string) bool {
+	opened, found := session.openHLSPlayback(true, asset.address, asset.kind)
+	if !found {
+		return false
+	}
+	defer opened.file.Close()
+	if opened.kind == "child_playlist" || opened.kind == "entry_playlist" {
+		content, err := readAllLimit(opened.file, 4<<20+1)
+		if err != nil || len(content) > 4<<20 {
+			http.Error(writer, "播放列表过大或读取失败", http.StatusBadGateway)
+			return true
+		}
+		text := strings.TrimSpace(strings.TrimPrefix(string(content), "\ufeff"))
+		if !strings.HasPrefix(text, "#EXTM3U") {
+			http.Error(writer, "播放列表无效", http.StatusBadGateway)
+			return true
+		}
+		rewritten, err := stream.nativeRewrite(token, session, text, asset.address)
+		if err != nil {
+			stream.nativeLog(nativeStreamDiagnostic{session: session.diagnosticID, asset: opened.kind}, "playlist_rewrite", asset.address, "kind="+nativePlaylistKind(text)+" error="+nativeStreamError(err), 0, "")
+			http.Error(writer, err.Error(), http.StatusBadGateway)
+			return true
+		}
+		writer.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		if request.Method == http.MethodGet {
+			_, _ = io.WriteString(writer, session.lanPlaylist(request, rewritten))
+		}
+		return true
+	}
+	writer.Header().Set("Content-Type", asset.contentType)
+	if request.Method == http.MethodGet || request.Method == http.MethodHead {
+		http.ServeContent(writer, request, opened.name, opened.media.ModTime, opened.file)
+	}
+	return true
+}
+
 func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, request *http.Request) {
 	if request.Method != http.MethodGet && request.Method != http.MethodHead {
 		writer.WriteHeader(http.StatusMethodNotAllowed)
@@ -449,8 +497,23 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 		stream.nativeServeDecrypted(ctx, writer, request, session, asset)
 		return
 	}
+	if asset.kind == "media" && asset.localFile == "" {
+		if file, media := session.openCompletedPlayback(true); file != nil {
+			defer file.Close()
+			session.detachSharedMP4()
+			writer.Header().Set("Content-Type", "video/mp4")
+			if media.ETag != "" {
+				writer.Header().Set("ETag", media.ETag)
+			}
+			http.ServeContent(writer, request, parts[1], time.Time{}, file)
+			return
+		}
+	}
+	if asset.kind != "media" && stream.serveLocalHLSAsset(writer, request, session, asset, parts[0]) {
+		return
+	}
 	if shared != nil && asset.kind == "media" {
-		if shared.serve(ctx, writer, request) {
+		if shared.serve(ctx, writer, request, session) {
 			return
 		}
 		if shared.stale() {
@@ -467,6 +530,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 	}
 	if len(asset.data) > 0 {
 		if strings.Contains(asset.contentType, "mpegurl") {
+			session.observeHLSRemote(asset.address, asset.data)
 			body, err := stream.nativeRewrite(parts[0], session, string(asset.data), asset.address)
 			if err != nil {
 				stream.nativeLog(info, "playlist_rewrite", asset.address, "kind="+nativePlaylistKind(string(asset.data))+" error="+nativeStreamError(err), 0, "")
@@ -481,6 +545,9 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 			writer.Header().Set("Content-Type", asset.contentType)
 			if asset.etag != "" {
 				writer.Header().Set("ETag", asset.etag)
+			}
+			if asset.kind == "media" {
+				session.observePlaybackVersion(nativePlaybackMediaVersion{asset.etag, int64(len(asset.data))})
 			}
 			content := bytes.NewReader(asset.data)
 			http.ServeContent(writer, request, parts[1], time.Time{}, content)
@@ -502,7 +569,21 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 			upstream.Header.Set(name, value)
 		}
 	}
+	var observed func(*http.Response)
+	if asset.kind == "media" {
+		observed = session.observeRemotePlayback()
+	}
+	var releaseHLS func()
+	if asset.kind == "child_playlist" || asset.kind == "entry_playlist" {
+		releaseHLS = session.observeHLSRemoteStart()
+	}
 	response, err := stream.nativeRequest(upstream)
+	if observed != nil {
+		observed(response)
+	}
+	if releaseHLS != nil {
+		releaseHLS()
+	}
 	if err != nil {
 		http.Error(writer, "读取媒体失败，请重试", http.StatusBadGateway)
 		return
@@ -550,6 +631,7 @@ func (stream *nativeStreamServer) nativeServe(writer http.ResponseWriter, reques
 			http.Error(writer, "播放列表无效", http.StatusBadGateway)
 			return
 		}
+		session.observeHLSRemote(finalURL.String(), body)
 		rewritten, err := stream.nativeRewrite(parts[0], session, text, finalURL.String())
 		if err != nil {
 			stream.nativeLog(info, "playlist_rewrite", finalURL.String(), "kind="+nativePlaylistKind(text)+" error="+nativeStreamError(err), 0, contentType)

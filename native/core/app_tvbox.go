@@ -60,7 +60,7 @@ func (engine *nativeEngine) tvboxConfigPath() string {
 	return filepath.Join(dir, "tvbox-config.json")
 }
 
-/// 订阅分组键：用订阅序号 + 名称哈希，保证重名也不撞。
+// / 订阅分组键：用订阅序号 + 名称哈希，保证重名也不撞。
 func tvboxGroupKey(sub *tvboxSubscriptionState) string {
 	sum := sha1.Sum([]byte(sub.URL))
 	return "tvbox_" + hex.EncodeToString(sum[:3])
@@ -78,7 +78,7 @@ func tvboxGroupName(sub *tvboxSubscriptionState) string {
 	return name
 }
 
-/// 没起名字时用域名做显示名，比「饭太硬订阅」这种统一叫法好区分。
+// / 没起名字时用域名做显示名，比「饭太硬订阅」这种统一叫法好区分。
 func tvboxDefaultName(rawURL string) string {
 	if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && parsed.Hostname() != "" {
 		host := strings.TrimPrefix(parsed.Hostname(), "www.")
@@ -144,7 +144,7 @@ func makeTVBoxSourceID(sub *tvboxSubscriptionState, site tvbox.Site) string {
 	return prefix + safe + "_" + suffix
 }
 
-/// 注册一条订阅下的全部站点。调用方持 tvboxMu。
+// / 注册一条订阅下的全部站点。调用方持 tvboxMu。
 func registerTVBoxSitesLocked(sub *tvboxSubscriptionState) []string {
 	registered := make([]string, 0, len(sub.Sites))
 	seen := map[string]bool{}
@@ -232,7 +232,7 @@ func (engine *nativeEngine) tvboxStatus() map[string]any {
 	}
 }
 
-/// 新增或更新一条订阅。同名/同地址视为更新。
+// / 新增或更新一条订阅。同名/同地址视为更新。
 func (engine *nativeEngine) tvboxSubscribe(ctx context.Context, rawURL, name string) (map[string]any, error) {
 	u := strings.TrimSpace(rawURL)
 	if u == "" {
@@ -283,7 +283,7 @@ func (engine *nativeEngine) tvboxSubscribe(ctx context.Context, rawURL, name str
 	return engine.tvboxStatus(), nil
 }
 
-/// 删除指定订阅（按地址）；地址为空时清空全部。
+// / 删除指定订阅（按地址）；地址为空时清空全部。
 func (engine *nativeEngine) tvboxClear(rawURL string) (map[string]any, error) {
 	tvboxMu.Lock()
 	engine.tvboxEnsureLoadedLocked()
@@ -317,7 +317,7 @@ func (engine *nativeEngine) tvboxClear(rawURL string) (map[string]any, error) {
 	return engine.tvboxStatus(), nil
 }
 
-/// 加载但不加锁（调用方已持 tvboxMu）。
+// / 加载但不加锁（调用方已持 tvboxMu）。
 func (engine *nativeEngine) tvboxEnsureLoadedLocked() {
 	if tvboxLoaded {
 		return

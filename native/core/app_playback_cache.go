@@ -3,9 +3,17 @@ package core
 import (
 	"context"
 	"errors"
+	"net/url"
+	"path"
+	"strings"
 )
 
 const nativePlaybackCacheOrigin = "playback-cache"
+
+func nativePlaybackMediaHLS(media ProviderMedia) bool {
+	parsed, err := url.Parse(media.URL)
+	return media.Playlist != "" || err == nil && strings.EqualFold(path.Ext(parsed.Path), ".m3u8")
+}
 
 func (engine *nativeEngine) nativePlaybackCache(ctx context.Context, input nativeInput) (any, error) {
 	if input.Command == "status" {
@@ -15,32 +23,96 @@ func (engine *nativeEngine) nativePlaybackCache(ctx context.Context, input nativ
 	if !validNativeRead(nativeInput{Session: input.CacheOwner, Sequence: 1}) || input.Index < 1 || input.Index > 100000 {
 		return nil, errors.New("播放缓存标记无效")
 	}
+	engine.playbackCacheMu.Lock()
+	defer engine.playbackCacheMu.Unlock()
 	id := nativeDownloadID(input.Drama.ID, input.Index)
 	if input.Command == "start" {
-		choice, stream, session, _ := engine.nativeSharedPlaybackSession(input.PlaybackSession)
-		if choice.source == input.Drama.Source && choice.dramaID == input.Drama.ID && choice.episodeIndex == input.Index && choice.index >= 0 && choice.index < len(choice.media) {
-			media := choice.media[choice.index]
-			input.cachedMedia = &media
-			if session != nil && nativeSharedMP4Exclusion(media) == "" {
-				engine.nativeAttachSharedMP4(stream, session, id, media)
+		choice, stream, session, found := engine.nativeSharedPlaybackSession(input.PlaybackSession)
+		if !found || session == nil || session.ctx.Err() != nil || choice.source != input.Drama.Source ||
+			choice.dramaID != input.Drama.ID || choice.episodeIndex != input.Index || choice.chapter.ID != input.Chapter.ID ||
+			choice.index < 0 || choice.index >= len(choice.media) {
+			return result, errNativePlaybackExpired
+		}
+		media := choice.media[choice.index]
+		if input.Quality != media.Quality {
+			return result, errNativePlaybackExpired
+		}
+		input.cachedMedia = &media
+		input.cacheIdentity = nativePlaybackMediaIdentity(media)
+		hlsIdentity := nativeHLSProof(media).identity()
+		if nativePlaybackMediaHLS(media) {
+			input.cacheIdentity = hlsIdentity
+		}
+		binding := nativePlaybackCacheBinding{downloads: engine.downloads, id: id, owner: input.CacheOwner, identity: input.cacheIdentity, identityURL: media.URL}
+		input.attachCache = func(complete bool) {
+			if nativeSharedMP4Exclusion(media) == "" {
+				session.mu.Lock()
+				if session.ctx.Err() == nil {
+					session.playbackCache = binding
+				}
+				session.mu.Unlock()
+				if !complete {
+					engine.nativeAttachSharedMP4(stream, session, id, media)
+				}
 			}
 		}
-		input.Entries = []nativeDownloadEpisode{{Chapter: input.Chapter, Index: input.Index}}
+		input.attachHLS = func() {
+			session.mu.Lock()
+			if session.ctx.Err() == nil && nativePlaybackMediaHLS(media) {
+				session.hlsPlayback = nativePlaybackCacheBinding{downloads: engine.downloads, id: id, owner: input.CacheOwner, identity: hlsIdentity, identityURL: media.URL}
+			}
+			session.mu.Unlock()
+		}
+		input.completion = input.attachHLS
+		input.Entries = []nativeDownloadEpisode{{Chapter: choice.chapter, Index: input.Index}}
 		input.DownloadOrigin, input.AutoWifiOnly, input.AutoWindow = nativePlaybackCacheOrigin, false, ""
 		added, err := engine.downloads.enqueueContext(ctx, input)
-		if (err != nil || added == 0) && session != nil && input.cachedMedia != nil {
-			session.detachSharedMP4()
-		}
 		if added > 0 {
+			engine.detachPlaybackCache(id, input.CacheOwner, session)
 			result["id"] = id
 		}
 		return result, err
 	}
 	state, err := engine.downloads.settlePlaybackCache(id, input.CacheOwner, input.Command)
+	if err == nil || input.Command == "discard" || input.Command == "hold" {
+		engine.detachPlaybackCache(id, input.CacheOwner, nil)
+	}
 	if state != "" {
 		result["state"] = state
 	}
 	return result, err
+}
+
+func (engine *nativeEngine) detachPlaybackCache(id, owner string, except *nativeStreamSession) {
+	engine.mu.Lock()
+	stream := engine.stream
+	engine.mu.Unlock()
+	if stream == nil {
+		return
+	}
+	stream.mu.Lock()
+	defer stream.mu.Unlock()
+	for _, session := range stream.sessions {
+		if session == except {
+			continue
+		}
+		session.mu.Lock()
+		binding := session.playbackCache
+		hlsBinding := session.hlsPlayback
+		if binding.id != id || binding.owner != owner {
+			binding = nativePlaybackCacheBinding{}
+		}
+		if hlsBinding.id != id || hlsBinding.owner != owner {
+			hlsBinding = nativePlaybackCacheBinding{}
+		}
+		if binding.id == "" && hlsBinding.id == "" {
+			session.mu.Unlock()
+			continue
+		}
+		session.playbackCache, session.hlsPlayback = binding, hlsBinding
+		session.mu.Unlock()
+		session.detachSharedMP4()
+	}
 }
 
 func (manager *nativeDownloads) settlePlaybackCache(id, owner, command string) (string, error) {
@@ -63,7 +135,7 @@ func (manager *nativeDownloads) settlePlaybackCache(id, owner, command string) (
 	cancel := false
 	switch command {
 	case "keep":
-		job.Origin = ""
+		job.Origin, job.cacheIdentity = "", ""
 		if job.State == "paused" || job.State == "failed" {
 			job.State, job.Error = manager.resumeState(*job), ""
 			job.RetryCount, job.RetryAt = 0, 0

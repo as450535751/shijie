@@ -38,7 +38,9 @@ func TestOptInImageTransformCacheAndRedirects(t *testing.T) {
 		t.Fatal(err)
 	}
 	good := encrypt(pngData.Bytes())
+	chained := encrypt([]byte(base64.StdEncoding.EncodeToString(pngData.Bytes())))
 	invalid := encrypt([]byte("\x89PNG\r\n\x1a\ntruncated"))
+	var serveChain atomic.Bool
 	var redirected atomic.Int32
 	var receivedReferer atomic.Value
 	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -60,16 +62,21 @@ func TestOptInImageTransformCacheAndRedirects(t *testing.T) {
 		case "/plain":
 			_, _ = w.Write(pngData.Bytes())
 		default:
+			if serveChain.Load() {
+				_, _ = w.Write(chained)
+				return
+			}
 			_, _ = w.Write(good)
 		}
 	}))
 	defer origin.Close()
 	manifest := fmt.Sprintf(`{"id":%q,"name":"Images","runtime":"js","api":1,"adult":false,"baseUrl":%q,"hosts":["127.0.0.1"],"capabilities":["imageTransform"]}`, source, origin.URL)
-	code := fmt.Sprintf(`exports.imageTransform = function(kind, url) {
+	cbc := fmt.Sprintf(`{mode:'aes-cbc', key:%q, iv:%q}`, base64.StdEncoding.EncodeToString(key), base64.RawStdEncoding.EncodeToString(iv))
+	const code = `exports.imageTransform = function(kind, url) {
 		if (url.endsWith('/plain')) return null;
 		if (!['cover', 'live', 'avatar', 'icon'].includes(kind)) throw new Error('bad kind');
-		return {mode:'aes-cbc', key:%q, iv:%q};
-	};`, base64.StdEncoding.EncodeToString(key), base64.RawStdEncoding.EncodeToString(iv))
+		return %s;
+	};`
 	install := func(script string) {
 		module, err := parseModule([]byte(manifest), []byte(script))
 		if err != nil {
@@ -78,7 +85,7 @@ func TestOptInImageTransformCacheAndRedirects(t *testing.T) {
 		Unregister(source)
 		Register(module.descriptor(), module.provider)
 	}
-	install(code)
+	install(fmt.Sprintf(code, cbc))
 	t.Cleanup(func() { Unregister(source) })
 	downloader := &Downloader{client: origin.Client()}
 	cache := newNativeCoverCache(t.TempDir(), downloader)
@@ -114,9 +121,21 @@ func TestOptInImageTransformCacheAndRedirects(t *testing.T) {
 	if served, err := live("live", "/redirect"); err != nil || served == "" || redirected.Load() != 1 || receivedReferer.Load() != "" {
 		t.Fatalf("allowed redirect = %q, CDN requests = %d, referer = %v, err = %v", served, redirected.Load(), receivedReferer.Load(), err)
 	}
-	install(code + "\n")
-	if updated, err := cache.loadAddress(ctx, cover, false); err != nil || updated == "" || updated == path {
-		t.Fatalf("updated module received old cache entry = %q, err = %v", updated, err)
+	serveChain.Store(true)
+	install(fmt.Sprintf(code, `{steps:[`+cbc+`,{mode:'base64'}]}`))
+	before := requests.Load()
+	updated, err := cache.loadAddress(ctx, cover, false)
+	if err != nil || updated == "" || updated == path || requests.Load() != before+1 {
+		t.Fatalf("chained cover = %q, original = %q, requests = %d, err = %v", updated, path, requests.Load()-before, err)
+	}
+	if data, err := os.ReadFile(updated); err != nil || !bytes.Equal(data, pngData.Bytes()) {
+		t.Fatalf("cached chained data length = %d, err = %v", len(data), err)
+	}
+	if cached, err := cache.loadAddress(ctx, cover, false); err != nil || cached != updated || requests.Load() != before+1 {
+		t.Fatalf("cached chained cover = %q, requests = %d, err = %v", cached, requests.Load()-before, err)
+	}
+	if icon, err := live("icon", "/cover"); err != nil || icon == "" || icon == updated || requests.Load() != before+2 {
+		t.Fatalf("chained icon = %q, requests = %d, err = %v", icon, requests.Load()-before, err)
 	}
 	tlsOrigin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, cdn.URL, http.StatusFound)
@@ -175,6 +194,22 @@ func TestImageTransformFormatsAndResponseDiagnostics(t *testing.T) {
 	ctrTransform := nativeImageTransform{Mode: "aes-ctr", Key: encode(key), IV: encode(iv)}
 	gcmTransform := nativeImageTransform{Mode: "aes-gcm", Key: encode(key), Nonce: encode(nonce)}
 	base64Transform := nativeImageTransform{Mode: "base64"}
+	cbcKey := key[:16]
+	cbc, err := aes.NewCipher(cbcKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypt := func(text string) []byte {
+		data := Pkcs7Pad([]byte(text), aes.BlockSize)
+		cipher.NewCBCEncrypter(cbc, iv).CryptBlocks(data, data)
+		return data
+	}
+	badPadding := make([]byte, aes.BlockSize)
+	cipher.NewCBCEncrypter(cbc, iv).CryptBlocks(badPadding, badPadding)
+	chain := nativeImageTransform{Steps: json.RawMessage(fmt.Sprintf(
+		`[{"mode":"aes-cbc","key":%q,"iv":%q},{"mode":"base64"}]`, encode(cbcKey), encode(iv),
+	))}
+	invalidChain := nativeImageTransform{Steps: json.RawMessage(`[{"mode":"base64"}]`)}
 	challenge := []byte(`<!doctype html><title>Just a moment</title><script>window._cf_chl_opt={}</script>`)
 	cases := []struct {
 		name        string
@@ -189,6 +224,14 @@ func TestImageTransformFormatsAndResponseDiagnostics(t *testing.T) {
 		{name: "gcm", transform: &gcmTransform, body: sealed},
 		{name: "base64-padded", transform: &base64Transform, body: []byte(encode(plain)), contentType: "text/plain"},
 		{name: "base64-raw", transform: &base64Transform, body: []byte(base64.RawStdEncoding.EncodeToString(plain))},
+		{name: "chain-padded", transform: &chain, body: encrypt(encode(plain))},
+		{name: "chain-raw", transform: &chain, body: encrypt(base64.RawStdEncoding.EncodeToString(plain))},
+		{name: "chain-invalid-spec", transform: &invalidChain, wantCode: "cover_transform_invalid", wantMessage: "转换参数无效"},
+		{name: "chain-invalid-ciphertext-length", transform: &chain, body: []byte("1234567890abcdef0"), wantCode: "cover_decode", wantMessage: "解码失败"},
+		{name: "chain-invalid-padding", transform: &chain, body: badPadding, wantCode: "cover_decode", wantMessage: "解码失败"},
+		{name: "chain-invalid-base64", transform: &chain, body: encrypt(encode(plain) + "\n"), wantCode: "cover_decode", wantMessage: "解码失败"},
+		{name: "chain-invalid-image", transform: &chain, body: encrypt(encode(plain[:len(plain)-5])), wantCode: "cover_decode", wantMessage: "解码失败"},
+		{name: "chain-response-too-large", transform: &chain, wantMessage: "海报文件过大"},
 		{name: "xor", transform: &nativeImageTransform{Mode: "xor", Key: encode(xorKey), Limit: 13}, body: xor},
 		{name: "legacy-plaintext", body: plain, contentType: "text/html"},
 		{name: "legacy-text", body: legacyText},
@@ -202,7 +245,7 @@ func TestImageTransformFormatsAndResponseDiagnostics(t *testing.T) {
 		{name: "html-sniffed", transform: &base64Transform, contentType: "application/octet-stream", body: []byte("\xef\xbb\xbf \n<html>login</html>"), wantCode: "cover_html", wantMessage: "HTML 页面"},
 		{name: "html-declared", contentType: "text/html; charset=utf-8", body: []byte("<title>login</title>"), wantCode: "cover_html", wantMessage: "HTML 页面"},
 		{name: "challenge-ok", transform: &ctrTransform, body: challenge, wantCode: sourceChallengeCode, wantMessage: "HTTP 200"},
-		{name: "challenge-forbidden", transform: &ctrTransform, status: http.StatusForbidden, body: challenge, wantCode: sourceChallengeCode, wantMessage: "HTTP 403"},
+		{name: "challenge-forbidden", transform: &chain, status: http.StatusForbidden, body: challenge, wantCode: sourceChallengeCode, wantMessage: "HTTP 403"},
 		{name: "challenge-header", transform: &ctrTransform, body: ctr, wantCode: sourceChallengeCode, wantMessage: "人机验证"},
 	}
 	routes := make(map[string]int, len(cases))
@@ -214,8 +257,11 @@ func TestImageTransformFormatsAndResponseDiagnostics(t *testing.T) {
 	var invalidRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tc := cases[routes[strings.TrimPrefix(r.URL.Path, "/")]]
-		if tc.name == "invalid-spec" {
+		if tc.wantCode == "cover_transform_invalid" {
 			invalidRequests.Add(1)
+		}
+		if tc.name == "chain-response-too-large" {
+			w.Header().Set("Content-Length", fmt.Sprint(nativeCoverMaxBytes+1))
 		}
 		if tc.name == "challenge-header" {
 			w.Header().Set("Cf-Mitigated", "challenge")
@@ -250,7 +296,7 @@ func TestImageTransformFormatsAndResponseDiagnostics(t *testing.T) {
 			cache := newNativeCoverCache(directory, &Downloader{client: server.Client(), diagnostics: log})
 			drama := LibraryDrama{ID: source + ":1", Source: source, Cover: server.URL + "/" + tc.name}
 			path, err := cache.loadAddress(context.Background(), drama, false)
-			if tc.wantCode == "" {
+			if tc.wantMessage == "" {
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -296,6 +342,50 @@ func TestImageTransformRejectsInvalidParameters(t *testing.T) {
 		if _, err := transform.decoder(); !errors.Is(err, errInvalidImageTransform) {
 			t.Errorf("case %d (%s) = %v, want invalid parameters", i, transform.Mode, err)
 		}
+	}
+}
+
+func TestImageTransformChainParameters(t *testing.T) {
+	encode := base64.StdEncoding.EncodeToString
+	key16, key24, key32 := encode(make([]byte, 16)), encode(make([]byte, 24)), encode(make([]byte, 32))
+	cbc := func(key, iv string) string {
+		return fmt.Sprintf(`{"mode":"aes-cbc","key":%q,"iv":%q}`, key, iv)
+	}
+	const base64Step = `{"mode":"base64"}`
+	aes128 := cbc(key16, key16)
+	steps := func(values ...string) json.RawMessage {
+		return json.RawMessage("[" + strings.Join(values, ",") + "]")
+	}
+	for _, key := range []string{key16, key24, key32} {
+		if _, err := (nativeImageTransform{Mode: "aes-cbc", Key: key, IV: key16}).decoder(); err != nil {
+			t.Fatalf("legacy CBC key %q: %v", key, err)
+		}
+	}
+	cases := map[string]nativeImageTransform{
+		"null":             {Steps: json.RawMessage(`null`)},
+		"object":           {Steps: json.RawMessage(`{"mode":"aes-cbc"}`)},
+		"empty":            {Steps: steps()},
+		"single":           {Steps: steps(aes128)},
+		"three":            {Steps: steps(aes128, base64Step, base64Step)},
+		"reverse-order":    {Steps: steps(base64Step, aes128)},
+		"wrong-first-mode": {Steps: steps(`{"mode":"aes-ctr"}`, base64Step)},
+		"wrong-last-mode":  {Steps: steps(aes128, `{"mode":"xor"}`)},
+		"null-step":        {Steps: steps(aes128, `null`)},
+		"nested-steps":     {Steps: steps(aes128, `{"mode":"base64","steps":[]}`)},
+		"mixed-formats":    {Mode: "base64", Steps: steps(aes128, base64Step)},
+		"top-level-key":    {Key: key16, Steps: steps(aes128, base64Step)},
+		"base64-key":       {Steps: steps(aes128, fmt.Sprintf(`{"mode":"base64","key":%q}`, key16))},
+		"bad-iv":           {Steps: steps(cbc(key16, "AAAA"), base64Step)},
+		"bad-key":          {Steps: steps(cbc("AAAA", key16), base64Step)},
+		"aes-192":          {Steps: steps(cbc(key24, key16), base64Step)},
+		"aes-256":          {Steps: steps(cbc(key32, key16), base64Step)},
+	}
+	for name, transform := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := transform.decoder(); !errors.Is(err, errInvalidImageTransform) {
+				t.Fatalf("decoder error = %v, want invalid parameters", err)
+			}
+		})
 	}
 }
 

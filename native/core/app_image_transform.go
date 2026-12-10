@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image"
 	_ "image/gif"
@@ -21,11 +22,12 @@ type imageTransformProvider interface {
 }
 
 type nativeImageTransform struct {
-	Mode  string `json:"mode"`
-	Key   string `json:"key"`
-	IV    string `json:"iv"`
-	Nonce string `json:"nonce"`
-	Limit int    `json:"limit"`
+	Mode  string          `json:"mode"`
+	Key   string          `json:"key"`
+	IV    string          `json:"iv"`
+	Nonce string          `json:"nonce"`
+	Limit int             `json:"limit"`
+	Steps json.RawMessage `json:"steps,omitempty"`
 }
 
 var errInvalidImageTransform = errors.New("模块返回的图片转换参数无效")
@@ -60,6 +62,9 @@ func decodeImageTransformBytes(encoded string, maxBytes int) ([]byte, error) {
 }
 
 func (transform nativeImageTransform) decoder() (imageTransformDecoder, error) {
+	if len(transform.Steps) != 0 {
+		return transform.chainDecoder()
+	}
 	switch transform.Mode {
 	case "base64":
 		if transform.Key != "" || transform.IV != "" || transform.Nonce != "" || transform.Limit != 0 {
@@ -82,14 +87,44 @@ func (transform nativeImageTransform) decoder() (imageTransformDecoder, error) {
 			return data, nil
 		}, nil
 	case "aes-cbc", "aes-ctr", "aes-gcm":
-		return transform.aesDecoder()
+		return transform.aesDecoder(32)
 	default:
 		return nil, errInvalidImageTransform
 	}
 }
 
-func (transform nativeImageTransform) aesDecoder() (imageTransformDecoder, error) {
-	key, err := decodeImageTransformBytes(transform.Key, 32)
+func (transform nativeImageTransform) chainDecoder() (imageTransformDecoder, error) {
+	if transform.Mode != "" || transform.Key != "" || transform.IV != "" || transform.Nonce != "" || transform.Limit != 0 {
+		return nil, errInvalidImageTransform
+	}
+	type step struct {
+		Mode string `json:"mode"`
+		Key  string `json:"key"`
+		IV   string `json:"iv"`
+	}
+	var steps []step
+	params := json.NewDecoder(bytes.NewReader(transform.Steps))
+	params.DisallowUnknownFields()
+	if err := params.Decode(&steps); err != nil || len(steps) != 2 ||
+		steps[0].Mode != "aes-cbc" || steps[1] != (step{Mode: "base64"}) {
+		return nil, errInvalidImageTransform
+	}
+	cbc := nativeImageTransform{Mode: steps[0].Mode, Key: steps[0].Key, IV: steps[0].IV}
+	decrypt, err := cbc.aesDecoder(16)
+	if err != nil {
+		return nil, err
+	}
+	return func(data []byte) ([]byte, error) {
+		text, err := decrypt(data)
+		if err != nil {
+			return nil, err
+		}
+		return decodeStrictImageBase64(text)
+	}, nil
+}
+
+func (transform nativeImageTransform) aesDecoder(maxKeyBytes int) (imageTransformDecoder, error) {
+	key, err := decodeImageTransformBytes(transform.Key, maxKeyBytes)
 	if err != nil {
 		return nil, err
 	}

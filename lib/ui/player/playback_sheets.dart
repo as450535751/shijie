@@ -396,7 +396,7 @@ class PlaybackSettingsList extends StatelessWidget {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(tr('边下边播')),
-              value: session.preferences.downloadWhilePlaying,
+              value: session.downloadWhilePlaying,
               onChanged: (value) =>
                   _change(() => session.setDownloadWhilePlaying(value)),
             ),
