@@ -46,7 +46,7 @@ class PlayerSurface extends StatefulWidget {
     required this.fullscreen,
     required this.wide,
     required this.onFullscreen,
-    required this.onWide,
+    this.onWide,
     this.onWheel,
     this.onPointerDown,
     this.onMiniWindow,
@@ -59,7 +59,7 @@ class PlayerSurface extends StatefulWidget {
   final bool fullscreen;
   final bool wide;
   final VoidCallback onFullscreen;
-  final VoidCallback onWide;
+  final VoidCallback? onWide;
   final bool Function(PointerSignalEvent)? onWheel;
   final bool Function(PointerDownEvent)? onPointerDown;
   final VoidCallback? onMiniWindow;
@@ -345,7 +345,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
           (event.position - down).distance > kTouchSlop) {
         return;
       }
-      widget.onWide();
+      widget.onWide?.call();
     }
   }
 
@@ -886,7 +886,11 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     final showSpeed = fits(_textSlot(speed, bold: true));
     final showQuality =
         _session.qualities.isNotEmpty && fits(_textSlot(_session.qualityLabel));
-    final showWide = !widget.touch && !widget.fullscreen && fits(_iconSlot);
+    final showWide =
+        !widget.touch &&
+        !widget.fullscreen &&
+        widget.onWide != null &&
+        fits(_iconSlot);
     final showDanmaku = _session.danmakuSupported && fits(_iconSlot + 4);
     final showVolume = !widget.touch && fits(_iconSlot);
     final showDanmakuSettings = showDanmaku && fits(_iconSlot);
@@ -1020,7 +1024,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
           _icon(
             Icons.width_wide_rounded,
             widget.wide ? tr('退出宽屏') : tr('宽屏'),
-            widget.onWide,
+            widget.onWide!,
             color: widget.wide ? colors.primary : null,
           ),
         _icon(

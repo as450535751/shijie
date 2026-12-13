@@ -9,6 +9,7 @@ import '../../desktop_player_bindings.dart';
 import '../../models.dart';
 import '../../picture_in_picture.dart';
 import '../../playback_session.dart';
+import '../../wide_window.dart';
 import '../app_scope.dart';
 import '../downloads/download_actions.dart';
 import '../theme/app_theme.dart';
@@ -49,7 +50,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   final _hint = ValueNotifier('');
   final _selected = <int>{};
   Timer? _hintTimer;
-  late bool _wide = !_touch && widget.store.playerWide;
+  late bool _wide = widget.store.playerWide;
+  final _pip = PictureInPicture.instance;
+  late ({double? aspect, bool mini}) _lastWideInputs;
+  bool _wideSyncScheduled = false;
   bool _windowFullscreen = false;
   LogicalKeyboardKey? _seekKey;
   int? _seekEpisode;
@@ -67,25 +71,98 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   List<Episode> get _episodes => _playback.detail.episodes;
   bool get _touch => widget.padFullscreen != null;
   bool get _fullscreen => widget.padFullscreen?.value ?? _windowFullscreen;
+  bool get _desktopWindow => desktopPlatform && !_touch;
+  bool get _wideAllowed =>
+      !_touch &&
+      !_playback.audio &&
+      _playback.aspectKnown &&
+      _playback.aspectRatio >= 1;
+  bool get _wideEffective => _wide && _wideAllowed;
+  bool get _widePaused => !_desktopWindow || _fullscreen || _pip.window;
+  ({double? aspect, bool mini}) get _wideWindowInputs => (
+    aspect: _wideAllowed
+        ? wideTargetAspect(_playback.aspectRatio, _playback.videoFit)
+        : null,
+    mini: _pip.window,
+  );
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_key);
+    _lastWideInputs = _wideWindowInputs;
+    _playback.addListener(_wideChanged);
+    _pip.addListener(_wideChanged);
+    if (_wideEffective) unawaited(_syncWideWindow());
+  }
+
+  @override
+  void didUpdateWidget(PlayerPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.handle.session != _playback) {
+      oldWidget.handle.session.removeListener(_wideChanged);
+      _playback.addListener(_wideChanged);
+    }
+    if (desktopPlatform &&
+        oldWidget.padFullscreen == null &&
+        _touch &&
+        !_fullscreen &&
+        !_pip.window) {
+      unawaited(WideWindow.instance.restore());
+    }
+    _wideChanged();
+  }
+
+  void _wideChanged() {
+    final next = _wideWindowInputs;
+    if (next == _lastWideInputs) return;
+    final allowedChanged =
+        (next.aspect == null) != (_lastWideInputs.aspect == null);
+    _lastWideInputs = next;
+    if (allowedChanged && mounted) setState(() {});
+    unawaited(_syncWideWindow());
+  }
+
+  Future<void> _syncWideWindow() async {
+    if (_widePaused || !mounted) return;
+    final window = WideWindow.instance;
+    if (!_wideEffective || _selecting) return window.restore();
+    if (_wideSyncScheduled) return;
+    _wideSyncScheduled = true;
+    Future<void> pending;
+    do {
+      pending = window.settled;
+      await pending;
+      await WidgetsBinding.instance.endOfFrame;
+    } while (mounted && !_widePaused && pending != window.settled);
+    _wideSyncScheduled = false;
+    if (!mounted || _widePaused || !_wideEffective || _selecting) return;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    return window.sync(
+      aspectRatio: _lastWideInputs.aspect!,
+      clientSize: MediaQuery.sizeOf(context),
+      devicePixelRatio: dpr,
+      displaySize: View.of(context).display.size / dpr,
+    );
   }
 
   @override
   void dispose() {
+    _playback.removeListener(_wideChanged);
+    _pip.removeListener(_wideChanged);
     HardwareKeyboard.instance.removeHandler(_key);
     _cancelSeekBoost();
     WidgetsBinding.instance.removeObserver(this);
     _hintTimer?.cancel();
     _hint.dispose();
     _focus.dispose();
-    if (_windowFullscreen) {
-      widget.onWindowFullscreen?.call(false);
-      unawaited(_setFullScreen(false));
+    if (!_pip.window) {
+      if (_windowFullscreen) {
+        widget.onWindowFullscreen?.call(false);
+        unawaited(_setFullScreen(false));
+      }
+      if (_desktopWindow) unawaited(WideWindow.instance.restore());
     }
     super.dispose();
   }
@@ -109,7 +186,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   bool get _roomy => MediaQuery.sizeOf(context).width - 32 >= 840;
 
-  Future<void> _setFullScreen(bool value) => setWindowFullScreen(value);
+  Future<void> _setFullScreen(bool value) => WideWindow.instance.transition(
+    () => setWindowFullScreen(value, waitForTransition: true),
+  );
 
   Future<void> _toggleFullscreen() async {
     if (_playback.locked) return _say(tr('已锁定，点屏幕显示锁图标'));
@@ -123,15 +202,18 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     setState(() => _windowFullscreen = next);
     _focus.requestFocus();
     await _setFullScreen(next);
+    if (mounted && !next) unawaited(_syncWideWindow());
   }
 
   void _toggleWide() {
+    if (!_wideAllowed) return;
     setState(() => _wide = !_wide);
     _focus.requestFocus();
+    unawaited(_syncWideWindow());
     unawaited(widget.store.setPlayerWide(_wide).catchError((Object _) {}));
   }
 
-  bool get _filled => _fullscreen || _wide && !_selecting;
+  bool get _filled => _fullscreen || _wideEffective && !_selecting;
 
   void _back() {
     if (_playback.locked) {
@@ -292,7 +374,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             fullscreen: _fullscreen,
             wide: _wide,
             onFullscreen: () => unawaited(_toggleFullscreen()),
-            onWide: _toggleWide,
+            onWide: _wideAllowed ? _toggleWide : null,
             onWheel: (event) => _inputs.wheel(event, context),
             onPointerDown: (event) => _inputs.pointerDown(event, context),
             onMiniWindow: widget.onMiniWindow,

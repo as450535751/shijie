@@ -5,6 +5,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app_device.dart';
 import 'picture_in_picture.dart';
+import 'wide_window.dart';
 
 const _key = 'mainWindow';
 
@@ -46,6 +47,7 @@ class _WindowFrameKeeper with WindowListener {
   }
 
   Future<void> _save() async {
+    if (WideWindow.instance.active) return;
     if (!rememberMaximized && PictureInPicture.instance.window) return;
     try {
       final frame = await AppDevice.channel.invokeMapMethod<String, num>(
