@@ -67,6 +67,13 @@ type coverFetchRequest struct {
 	transform imageTransformProvider
 }
 
+var (
+	coverAESBlock, _    = aes.NewCipher([]byte("f5d965df75336270"))
+	coverAESIV          = []byte("97b60394abc2fbe1")
+	coverAESECBBlock, _ = aes.NewCipher([]byte("525202f9149e061d"))
+	coverXORKey         = []byte("2019ysapp7527")
+)
+
 type nativeCoverCache struct {
 	directory   string
 	downloader  *Downloader
@@ -497,28 +504,66 @@ func nativeDecodeCover(data []byte) []byte {
 			}
 		}
 	}
-	// 部分站源（黄豆及其同源站点）用 AES-128-ECB 直接加密整张海报：
-	// 无 IV、无填充，密钥固定，长度天然是块大小的整数倍。
-	if len(data)%aes.BlockSize == 0 && len(data) > 0 {
-		if block, err := aes.NewCipher([]byte("525202f9149e061d")); err == nil {
-			plain := make([]byte, len(data))
-			for offset := 0; offset < len(data); offset += aes.BlockSize {
-				block.Decrypt(plain[offset:offset+aes.BlockSize], data[offset:offset+aes.BlockSize])
-			}
-			if nativeIsCoverImage(plain) {
-				return plain
-			}
-		}
+	if image, ok := nativeDecodeAESECBCover(data); ok {
+		return image
 	}
 	plain := append([]byte(nil), data...)
-	key := []byte("2019ysapp7527")
+	key := coverXORKey
 	for index := 0; index < min(100, len(plain)); index++ {
 		plain[index] ^= key[index%len(key)]
 	}
 	if nativeIsCoverImage(plain) {
 		return plain
 	}
+	if image, ok := nativeDecodeSingleByteXORCover(data); ok {
+		return image
+	}
 	return data
+}
+
+func nativeDecodeAESECBCover(data []byte) ([]byte, bool) {
+	if coverAESECBBlock == nil || len(data) == 0 || len(data)%aes.BlockSize != 0 {
+		return nil, false
+	}
+	var probeBuf [256]byte
+	probeLen := min(len(probeBuf), len(data))
+	for offset := 0; offset < probeLen; offset += aes.BlockSize {
+		coverAESECBBlock.Decrypt(probeBuf[offset:offset+aes.BlockSize], data[offset:offset+aes.BlockSize])
+	}
+	if !nativeIsCoverImage(probeBuf[:probeLen]) {
+		return nil, false
+	}
+	if len(data) == probeLen {
+		return append([]byte(nil), probeBuf[:probeLen]...), true
+	}
+	plain := make([]byte, len(data))
+	copy(plain[:probeLen], probeBuf[:probeLen])
+	for offset := probeLen; offset < len(data); offset += aes.BlockSize {
+		coverAESECBBlock.Decrypt(plain[offset:offset+aes.BlockSize], data[offset:offset+aes.BlockSize])
+	}
+	return plain, true
+}
+
+func nativeDecodeSingleByteXORCover(data []byte) ([]byte, bool) {
+	if len(data) <= 16 {
+		return nil, false
+	}
+	key := data[0]
+	payload := data[1:]
+	var header [256]byte
+	probeLen := min(len(header), len(payload))
+	for index := 0; index < probeLen; index++ {
+		header[index] = payload[index] ^ key
+	}
+	if !nativeIsCoverImage(header[:probeLen]) {
+		return nil, false
+	}
+	plain := make([]byte, len(payload))
+	copy(plain, header[:probeLen])
+	for index := probeLen; index < len(payload); index++ {
+		plain[index] = payload[index] ^ key
+	}
+	return plain, true
 }
 
 func nativeDecodeTextCover(data []byte) ([]byte, bool) {
