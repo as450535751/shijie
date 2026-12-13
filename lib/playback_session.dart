@@ -1083,6 +1083,16 @@ class PlaybackSession extends ChangeNotifier {
         _engaged &&
         !store.locked &&
         store.allowsSource(detail.drama.source);
+    if (!store.playbackPreferences.preload) {
+      _preloader.clear();
+      if (_queuedPlan != null) _dropQueuedNext();
+      if (_standbyPlan != null ||
+          (_createStandby != null && _standby != null)) {
+        _dropStandby();
+      }
+      _cancelNextWarm();
+      return;
+    }
     if (allowed && _preloader.handingOff) return;
     final nextIndex = adjacentEpisodeIndex(1);
     if (!allowed ||
