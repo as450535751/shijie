@@ -496,7 +496,6 @@ class ExplorePageState extends State<ExplorePage> {
             pages: _pages,
             builder: (context, page) {
               final feed = explore.feedOf(tab);
-              final warm = page.warm ??= feed.items.isNotEmpty;
               return _content(
                 explore,
                 tab,
@@ -505,7 +504,6 @@ class ExplorePageState extends State<ExplorePage> {
                 false,
                 page.scroll,
                 page.refresh,
-                fade: !warm,
               );
             },
           );
@@ -571,31 +569,27 @@ class ExplorePageState extends State<ExplorePage> {
     double inset,
     bool television,
     ScrollController scroll,
-    GlobalKey<PullRefreshState> refreshKey, {
-    bool fade = true,
-  }) {
+    GlobalKey<PullRefreshState> refreshKey,
+  ) {
     final hero = _hero(explore, tab);
     final items = explore.itemsIn(tab);
     if (feed.items.isEmpty) {
-      return FadeSwitcher(child: _status(feed, inset));
+      return _status(feed, inset);
     }
     final phone = AppScope.formFactorOf(context) == FormFactor.phone;
     final desktop = AppScope.formFactorOf(context) == FormFactor.window;
-    return FadeIn(
-      enabled: fade,
-      child: _grid(
-        explore,
-        tab,
-        feed,
-        hero,
-        items,
-        inset,
-        television,
-        phone,
-        desktop,
-        scroll,
-        refreshKey,
-      ),
+    return _grid(
+      explore,
+      tab,
+      feed,
+      hero,
+      items,
+      inset,
+      television,
+      phone,
+      desktop,
+      scroll,
+      refreshKey,
     );
   }
 
@@ -1316,7 +1310,6 @@ class _CategoryPage extends StatefulWidget {
 class _CategoryPageState extends State<_CategoryPage> {
   final scroll = ScrollController();
   final refresh = GlobalKey<PullRefreshState>();
-  bool? warm;
 
   @override
   void initState() {
