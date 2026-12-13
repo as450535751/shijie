@@ -676,3 +676,30 @@ func TestCDNTransportResolvedAttemptsBudgetIgnoresPreTriedIPs(t *testing.T) {
 		t.Fatalf("body = %q, want %q", string(body), "budget-ok")
 	}
 }
+
+func TestCDNTransportResolvedIncludesDoHFailureReason(t *testing.T) {
+	const targetHost = "log.snssdk.com"
+	base := newCoreTransport(nil, false)
+	base.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		return nil, errors.New("connect: permission denied")
+	}
+
+	resolver := newDNSResolver(base)
+	resolver.endpoints = []string{"https://223.5.5.5/resolve"}
+	cdn := newCDNTransport(base, resolver)
+
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://"+targetHost+"/service/2/device_register/", bytes.NewReader([]byte("{}")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialErr := &net.DNSError{Err: "no such host", Name: targetHost, IsNotFound: true}
+	_, err = cdn.roundTripResolved(request, request.URL.Host, []string{"", dnsAlternateSubnet}, map[string]bool{}, initialErr)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "备用 DNS 查询失败") || !strings.Contains(msg, "permission denied") || !strings.Contains(msg, "no such host") {
+		t.Fatalf("error = %q, want DoH failure cause and initial error", msg)
+	}
+}
+
