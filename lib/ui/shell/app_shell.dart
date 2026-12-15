@@ -117,20 +117,35 @@ abstract final class ScrollChromeLock {
 }
 
 class HideOnScroll extends StatelessWidget {
-  const HideOnScroll({super.key, required this.alignment, required this.child});
+  const HideOnScroll({
+    super.key,
+    required this.alignment,
+    required this.child,
+    this.bottomInset = 0,
+  });
   final Alignment alignment;
   final Widget child;
+  final double bottomInset;
 
   @override
-  Widget build(BuildContext context) => ClipRect(
-    child: AnimatedAlign(
-      alignment: alignment,
-      heightFactor: ShellBars.shown(context) ? 1 : 0,
-      duration: Motion.of(context, Motion.medium),
-      curve: Motion.standard,
-      child: child,
-    ),
-  );
+  Widget build(BuildContext context) {
+    final shown = ShellBars.shown(context);
+    final duration = Motion.of(context, Motion.medium);
+    return ClipRect(
+      child: AnimatedAlign(
+        alignment: alignment,
+        heightFactor: shown ? 1 : 0,
+        duration: duration,
+        curve: Motion.standard,
+        child: AnimatedPadding(
+          padding: EdgeInsets.only(bottom: shown ? bottomInset : 0),
+          duration: duration,
+          curve: Motion.standard,
+          child: child,
+        ),
+      ),
+    );
+  }
 }
 
 class AppShell extends StatefulWidget {
@@ -502,6 +517,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         _tab == AppTab.exploration &&
         widget.store.eligibleExplorationGroup != null;
     final frosted = OperationSkin.isFrosted(Theme.of(context));
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     return PopScope(
       canPop:
           _exitWindow != null &&
@@ -522,7 +538,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             ),
             bottomNavigationBar: ValueListenableBuilder<bool>(
               valueListenable: _barsShown,
-              builder: (context, shown, _) => Column(
+              builder: (context, shown, _) => ClipRect(
+                child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   DockedPlaybackBar(
@@ -532,6 +549,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   if (!covered && !exploring)
                     HideOnScroll(
                       alignment: Alignment.topCenter,
+                      bottomInset: keyboardOpen
+                          ? MediaQuery.paddingOf(context).bottom
+                          : MediaQuery.viewPaddingOf(context).bottom,
                       child: NavigationDock(
                         translation: null,
                         selectedIndex: tabs.indexOf(_tab),
@@ -550,7 +570,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                         ],
                       ),
                     ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
