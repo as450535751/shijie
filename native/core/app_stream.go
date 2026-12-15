@@ -73,6 +73,8 @@ type nativeStreamSession struct {
 	cencAuto          bool
 	cencMu            sync.Mutex
 	cenc              *cencLayout
+	cencPrefix        []byte
+	cencPrefixTotal   int64
 	sharedMP4         *nativeSharedMP4
 	playbackCache     nativePlaybackCacheBinding
 	mediaVersion      nativePlaybackMediaVersion
