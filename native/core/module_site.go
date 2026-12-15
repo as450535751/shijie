@@ -21,6 +21,13 @@ func (p *jsProvider) preferredSite() string {
 	return p.host.PreferredSite(p.module.manifest.ID)
 }
 
+func (p *jsProvider) BaseURL() string {
+	if site := p.preferredSite(); site != "" {
+		return site
+	}
+	return p.module.manifest.BaseURL
+}
+
 func (p *jsProvider) rememberSite(raw string) error {
 	if !p.module.manifest.HostRotation {
 		return errors.New("模块清单未开启 hostRotation")

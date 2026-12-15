@@ -28,7 +28,7 @@ func (d *Downloader) providerBaseURL(source string) string {
 	source = canonicalProviderSource(source)
 	if descriptor, ok := registeredDescriptor(source); ok {
 		if p, ok := d.provider(source); ok {
-			if sited, ok := providerAs[Sited](p); ok {
+			if sited, ok := p.(Sited); ok {
 				return strings.TrimRight(sited.BaseURL(), "/")
 			}
 		}
