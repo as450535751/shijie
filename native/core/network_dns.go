@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,8 +57,9 @@ type dnsResolver struct {
 	mu         sync.Mutex
 	cache      map[string]dnsCacheEntry
 	inFlight   map[string]chan struct{}
-	endpoints  []string
-	generation uint64
+	endpoints    []string
+	generation   uint64
+	preferredIdx atomic.Int32
 }
 
 func newDNSResolver(transport *http.Transport) *dnsResolver {
@@ -152,8 +154,6 @@ func dnsGroup(ctx context.Context, host string) string {
 }
 
 func (resolver *dnsResolver) query(ctx context.Context, host, subnet, group string) (dnsCacheEntry, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	endpoints := resolver.endpoints
 	if len(endpoints) == 0 {
 		const ali = "https://dns.alidns.com/resolve"
@@ -167,27 +167,81 @@ func (resolver *dnsResolver) query(ctx context.Context, host, subnet, group stri
 			endpoints = []string{ali, google}
 		}
 	}
-	type result struct {
+	count := len(endpoints)
+	if count == 0 {
+		return dnsCacheEntry{}, errors.New("DoH 未返回公网 IPv4 地址")
+	}
+	if count == 1 {
+		return resolver.queryEndpoint(ctx, endpoints[0], host, subnet)
+	}
+	startIdx := int(resolver.preferredIdx.Load())
+	if startIdx < 0 || startIdx >= count {
+		startIdx = 0
+	}
+	type dohOutcome struct {
+		idx   int
 		entry dnsCacheEntry
 		err   error
 	}
-	results := make(chan result, len(endpoints))
-	for _, endpoint := range endpoints {
-		go func(endpoint string) {
-			entry, err := resolver.queryEndpoint(ctx, endpoint, host, subnet)
-			results <- result{entry, err}
-		}(endpoint)
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan dohOutcome, count)
+	launch := func(idx int) {
+		endpoint := endpoints[idx]
+		go func() {
+			entry, err := resolver.queryEndpoint(raceCtx, endpoint, host, subnet)
+			results <- dohOutcome{idx: idx, entry: entry, err: err}
+		}()
 	}
-	var lastErr error
-	for range endpoints {
-		select {
-		case <-ctx.Done():
-			return dnsCacheEntry{}, ctx.Err()
-		case result := <-results:
-			if result.err == nil {
-				return result.entry, nil
+	launched := 0
+	completed := 0
+	lastErr := errors.New("DoH 未返回公网 IPv4 地址")
+	launch(startIdx)
+	launched = 1
+	timer := time.NewTimer(350 * time.Millisecond)
+	defer timer.Stop()
+	for completed < count {
+		if launched < count {
+			select {
+			case out := <-results:
+				completed++
+				if out.err == nil {
+					resolver.preferredIdx.Store(int32(out.idx))
+					return out.entry, nil
+				}
+				lastErr = out.err
+				if completed == launched {
+					launch((startIdx + launched) % count)
+					launched++
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(350 * time.Millisecond)
+				}
+			case <-timer.C:
+				launch((startIdx + launched) % count)
+				launched++
+				if launched < count {
+					timer.Reset(350 * time.Millisecond)
+				}
+			case <-ctx.Done():
+				return dnsCacheEntry{}, ctx.Err()
 			}
-			lastErr = result.err
+		} else {
+			select {
+			case out := <-results:
+				completed++
+				if out.err == nil {
+					resolver.preferredIdx.Store(int32(out.idx))
+					return out.entry, nil
+				}
+				lastErr = out.err
+			case <-ctx.Done():
+				return dnsCacheEntry{}, ctx.Err()
+			}
 		}
 	}
 	return dnsCacheEntry{}, lastErr
