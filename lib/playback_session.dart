@@ -260,7 +260,8 @@ class PlaybackSession extends ChangeNotifier {
     danmaku = DanmakuController(repository)
       ..setEnabled(_danmakuEnabled)
       ..setMergeWindow(preferences.danmakuMerge)
-      ..setBlockedWords(preferences.danmakuWords);
+      ..setBlockedWords(preferences.danmakuWords)
+      ..setBlockEnabled(preferences.danmakuBlockEnabled);
     store.addListener(_accessChanged);
     store.addListener(_syncDanmakuOptions);
     store.addListener(_syncMedia);
@@ -963,6 +964,7 @@ class PlaybackSession extends ChangeNotifier {
     final preferences = store.playbackPreferences;
     danmaku.setMergeWindow(preferences.danmakuMerge);
     danmaku.setBlockedWords(preferences.danmakuWords);
+    danmaku.setBlockEnabled(preferences.danmakuBlockEnabled);
   }
 
   void _sync() {
@@ -3301,6 +3303,11 @@ class PlaybackSession extends ChangeNotifier {
   Future<void> setDanmakuWords(List<String> words) async {
     final normalized = normalizeDanmakuWords(words);
     await _savePreferences(_preferences.copyWith(danmakuWords: normalized));
+    _notify();
+  }
+
+  Future<void> setDanmakuBlockEnabled(bool enabled) async {
+    await _savePreferences(_preferences.copyWith(danmakuBlockEnabled: enabled));
     _notify();
   }
 
