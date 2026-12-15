@@ -395,6 +395,15 @@ func (cache *nativeCoverCache) download(ctx context.Context, imageRequest coverF
 		return nil
 	}
 	response, err := client.Do(request)
+	if err != nil && isCoverCertificateFailure(err) {
+		if lenient := cache.downloader.coverLenientClient(); lenient != nil {
+			retry, retryErr := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+			if retryErr == nil {
+				retry.Header = request.Header.Clone()
+				response, err = lenient.Do(retry)
+			}
+		}
+	}
 	if err != nil {
 		if shouldResetOnTransportError(ctx, err) {
 			cache.downloader.resetClientConnections(cache.downloader.client)

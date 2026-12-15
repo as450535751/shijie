@@ -46,6 +46,7 @@ type Downloader struct {
 	siteGrant          *http.Client
 	diagnostics        *diagnosticLog
 	disableHLSAdFilter atomic.Bool
+	coverLenient       coverLenientState
 }
 
 func (d *Downloader) filterHLSAdsEnabled() bool {
