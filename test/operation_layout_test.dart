@@ -2,6 +2,8 @@ import 'package:duanju_app/source_modules.dart';
 import 'package:duanju_app/ui/app_scope.dart';
 import 'package:duanju_app/ui/modules/modules_page.dart';
 import 'package:duanju_app/ui/shell/app_shell.dart';
+import 'package:duanju_app/ui/shell/dock_glass.dart';
+import 'package:duanju_app/ui/shell/navigation_dock.dart';
 import 'package:duanju_app/ui/theme/operation_skin.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -74,15 +76,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final nav = find.byType(NavigationBar);
-    expect(
-      find.ancestor(of: nav, matching: find.byType(FrostedSurface)),
-      findsOneWidget,
-    );
-    expect(
-      tester.widget<NavigationBar>(nav).backgroundColor,
-      Colors.transparent,
-    );
+    expect(find.byType(NavigationDock), findsOneWidget);
+    expect(find.byType(DockGlass), findsWidgets);
     await tester.tap(find.byKey(const ValueKey('nav-mine')));
     await tester.pumpAndSettle();
     expect(find.text('最近观看'), findsNothing);

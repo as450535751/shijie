@@ -23,6 +23,7 @@ import '../player/docked_playback_bar.dart';
 import '../update_prompt.dart';
 import '../modules/module_install.dart';
 import '../widgets/bar_button.dart';
+import 'navigation_dock.dart';
 import '../theme/motion.dart';
 import '../theme/operation_skin.dart';
 import '../widgets/focus_ring.dart';
@@ -531,7 +532,23 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   if (!covered && !exploring)
                     HideOnScroll(
                       alignment: Alignment.topCenter,
-                      child: _bottomBar(tabs, frosted: frosted),
+                      child: NavigationDock(
+                        translation: null,
+                        selectedIndex: tabs.indexOf(_tab),
+                        onSelected: (index) => _tap(tabs[index]),
+                        destinations: [
+                          for (final tab in tabs)
+                            NavigationDestination(
+                              key: ValueKey('nav-${tab.name}'),
+                              icon: _badged(tab, Icon(tab.icon)),
+                              selectedIcon: _badged(
+                                tab,
+                                Icon(tab.selectedIcon),
+                              ),
+                              label: tab.label,
+                            ),
+                        ],
+                      ),
                     ),
                 ],
               ),
@@ -584,32 +601,6 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         ),
       },
     );
-  }
-
-  Widget _bottomBar(List<AppTab> tabs, {required bool frosted}) {
-    final bar = NavigationBar(
-      height: ShellBars.navigationBarHeight,
-      backgroundColor: frosted ? Colors.transparent : null,
-      surfaceTintColor: frosted ? Colors.transparent : null,
-      elevation: frosted ? 0 : null,
-      selectedIndex: tabs.indexOf(_tab),
-      onDestinationSelected: (index) => _tap(tabs[index]),
-      destinations: [
-        for (final tab in tabs)
-          NavigationDestination(
-            key: ValueKey('nav-${tab.name}'),
-            icon: _badged(tab, Icon(tab.icon)),
-            selectedIcon: _badged(tab, Icon(tab.selectedIcon)),
-            label: tab.label,
-          ),
-      ],
-    );
-    return frosted
-        ? FrostedSurface(
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            child: bar,
-          )
-        : bar;
   }
 
   Widget _badged(AppTab tab, Widget icon) => tab == AppTab.mine

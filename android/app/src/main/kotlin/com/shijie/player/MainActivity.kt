@@ -86,6 +86,7 @@ class MainActivity : FlutterActivity() {
     private var thermalHeadroom: Double? = null
     private var deviceChannel: MethodChannel? = null
     private var networkMonitor: AndroidNetworkMonitor? = null
+    private var dockTilt: DockTilt? = null
     private var televisionMode = false
     private var orientationListener: OrientationEventListener? = null
     private var orientationMode = "auto"
@@ -346,6 +347,8 @@ class MainActivity : FlutterActivity() {
         AndroidExitDiagnostics.phase(if (isFinishing) "活动已结束" else "活动销毁")
         networkMonitor?.dispose()
         networkMonitor = null
+        dockTilt?.dispose()
+        dockTilt = null
         exoPlayer?.dispose()
         exoPlayer = null
         pictureInPictureReceiver?.let { unregisterReceiver(it) }
@@ -387,11 +390,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        dockTilt?.setResumed(true)
         AndroidExitDiagnostics.phase("前台运行")
         if (televisionMode) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
     }
 
     override fun onPause() {
+        dockTilt?.setResumed(false)
         AndroidExitDiagnostics.phase("Activity 暂停")
         super.onPause()
     }
@@ -417,6 +422,8 @@ class MainActivity : FlutterActivity() {
         exoPlayer = ExoPlayerBridge(this, flutterEngine.dartExecutor.binaryMessenger, flutterEngine.renderer)
         networkMonitor?.dispose()
         networkMonitor = AndroidNetworkMonitor(this, flutterEngine.dartExecutor.binaryMessenger)
+        dockTilt?.dispose()
+        dockTilt = DockTilt(this, flutterEngine.dartExecutor.binaryMessenger)
         deviceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duanju/device")
             .also { channel ->
                 channel.setMethodCallHandler { call, result ->
