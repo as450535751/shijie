@@ -163,6 +163,7 @@ func (cache *nativeCoverCache) imageTransformFor(source string) imageTransformPr
 }
 
 func (cache *nativeCoverCache) loadImage(ctx context.Context, request coverFetchRequest, force bool) (string, error) {
+	request.address = NormalizeNativeCoverAddress(request.address)
 	address, err := url.Parse(request.address)
 	if err != nil || !ValidNativeCoverURL(address) {
 		return "", errors.New("海报地址无效")
