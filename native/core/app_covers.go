@@ -139,7 +139,7 @@ func ValidNativeCoverURL(address *url.URL) bool {
 }
 
 func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDrama, force bool) (string, error) {
-	drama.Cover = cache.downloader.repairCover(drama)
+	drama.Cover = NormalizeNativeCoverAddress(cache.downloader.repairCover(drama))
 	source := canonicalProviderSource(drama.Source)
 	if source == "" {
 		source = SourceFromDramaID(drama.ID)

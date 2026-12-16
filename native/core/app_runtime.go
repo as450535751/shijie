@@ -243,11 +243,7 @@ func NativeText(value any) string {
 func NativeNormalize(drama Drama) LibraryDrama {
 	cover := ""
 	for _, value := range []any{drama.Cover, drama.CoverURL, drama.CoverURLSnake, drama.Image, drama.ImageURL, drama.ImageURLSnake, drama.Img, drama.Pic, drama.Picture, drama.Poster, drama.Thumb, drama.Thumbnail} {
-		candidate := NativeText(value)
-		if strings.HasPrefix(candidate, "//") {
-			candidate = "https:" + candidate
-		}
-		if IsProviderHTTPMediaURL(candidate) {
+		if candidate := NormalizeNativeCoverAddress(NativeText(value)); candidate != "" {
 			cover = candidate
 			break
 		}
