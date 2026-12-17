@@ -39,13 +39,17 @@ android {
         versionName = flutter.versionName
         ndk {
             abiFilters.clear()
-            // 默认只出 arm64；-PemuAbi=x86_64 时出模拟器用的包
-            val emuAbi = (project.findProperty("emuAbi") as String?)?.trim().orEmpty()
-            if (emuAbi.isEmpty()) {
-                abiFilters.add("arm64-v8a")
-            } else {
-                for (abi in emuAbi.split(",")) {
-                    if (abi.isNotBlank()) abiFilters.add(abi.trim())
+            // Flutter --split-per-abi 会通过 splits 自行设置 ABI 过滤，二者同时设置会冲突
+            val splittingAbi = project.findProperty("split-per-abi")?.toString() == "true"
+            if (!splittingAbi) {
+                // 默认只出 arm64；-PemuAbi=x86_64 时出模拟器用的包
+                val emuAbi = (project.findProperty("emuAbi") as String?)?.trim().orEmpty()
+                if (emuAbi.isEmpty()) {
+                    abiFilters.add("arm64-v8a")
+                } else {
+                    for (abi in emuAbi.split(",")) {
+                        if (abi.isNotBlank()) abiFilters.add(abi.trim())
+                    }
                 }
             }
         }

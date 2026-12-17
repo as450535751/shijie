@@ -46,11 +46,6 @@ func TestDynamicHostsManifestValidationAndAPIGating(t *testing.T) {
 		want     string
 	}{
 		{
-			name:     "api1_rejects_dynamic_hosts",
-			manifest: `{"id":"dyn1","name":"测试","runtime":"js","api":1,"adult":false,"hosts":["nav.example.com"],"dynamicHosts":{"mode":"script"}}`,
-			want:     "接口版本 2",
-		},
-		{
 			name:     "api3_rejected",
 			manifest: `{"id":"dyn3","name":"测试","runtime":"js","api":3,"adult":false}`,
 			want:     "1~2",
@@ -712,5 +707,60 @@ func TestDynamicHostsDirectoryIgnoredByModuleScanner(t *testing.T) {
 	items, err := engine.modules()
 	if err != nil || len(items) != 0 {
 		t.Fatalf("modules() exposed hidden dynamic hosts directory: %+v, %v", items, err)
+	}
+}
+
+func TestFollowModeAutoDiscoversAssetHostsForAPI1(t *testing.T) {
+	module, err := parseModule([]byte(`{
+  "id": "followdyn",
+  "name": "跟随测试",
+  "version": "1.0.0",
+  "runtime": "js",
+  "api": 1,
+  "adult": false,
+  "hosts": ["nav.demo-site.org"],
+  "hostRotation": true,
+  "dynamicHosts": {"mode": "follow", "max": 4}
+}`), []byte(`module.exports = {};`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &moduleTestHost{state: map[string][]byte{}}
+	p := module.provider(host).(*jsProvider)
+	html := `<div><img src="https://pic.cdn-a.xyz//upload_01/1/2.jpeg"></div>` +
+		`<a href="https://ad.example-ads.com/click">ad</a>` +
+		`<script>loadBannerDirect('https://pic.cdn-a.xyz//upload_01/3/4.jpeg')</script>` +
+		`<video><source src="https://hls.cdn-b.xyz/a/b.m3u8?auth_key=1"></video>`
+	p.followDiscoveredAssetHosts([]byte(html), "text/html")
+	for _, raw := range []string{"https://pic.cdn-a.xyz/upload_01/1/2.jpeg", "https://hls.cdn-b.xyz/a/b.m3u8"} {
+		address, _ := url.Parse(raw)
+		if !p.allowsImageAddress(address) {
+			t.Fatalf("follow host not allowed for %s; entries=%v", raw, module.dynamicHostsSnapshot())
+		}
+	}
+	if address, _ := url.Parse("https://ad.example-ads.com/click"); p.allowsImageAddress(address) {
+		t.Fatal("ad link host must not be followed")
+	}
+	hosts := module.dynamicHostsSnapshot()
+	if !slices.Contains(hosts, "pic.cdn-a.xyz") || !slices.Contains(hosts, "hls.cdn-b.xyz") {
+		t.Fatalf("dynamic hosts = %v", hosts)
+	}
+}
+
+func TestFollowModeRejectsSources(t *testing.T) {
+	manifest := `{"id":"followsrc","name":"测试","runtime":"js","api":1,"adult":false,"hosts":["nav.example.com"],"dynamicHosts":{"mode":"follow","sources":["nav.example.com"]}}`
+	if _, err := parseModule([]byte(manifest), []byte(`module.exports = {};`)); err == nil || !strings.Contains(err.Error(), "follow 模式不能声明 sources") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestExtractDiscoveredAssetHostsSkipsNonAssetLinks(t *testing.T) {
+	body := []byte(`<a href="https://ad.example-ads.com/click">x</a><img data-src="https:\/\/pic.tukqxb.cn\/upload_01\/9\/a.webp"><source src="https://hls.wobiuy.cn/x/y.m3u8?auth_key=2">`)
+	hosts := extractDiscoveredAssetHosts(body, true)
+	if !slices.Contains(hosts, "pic.tukqxb.cn") || !slices.Contains(hosts, "hls.wobiuy.cn") {
+		t.Fatalf("hosts = %v", hosts)
+	}
+	if slices.Contains(hosts, "ad.example-ads.com") {
+		t.Fatalf("ad host leaked: %v", hosts)
 	}
 }

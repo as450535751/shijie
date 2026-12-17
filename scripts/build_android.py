@@ -11,6 +11,7 @@ from app_build import app
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument('--abi', action='append', choices=['arm64-v8a', 'armeabi-v7a', 'x86_64'])
+parser.add_argument('--no-bundle', action='store_true', help='不内置任何模块（由用户自行安装）')
 options = parser.parse_args()
 env = os.environ.copy()
 if platform.system() == 'Darwin':
@@ -22,7 +23,10 @@ flutter = shutil.which('flutter')
 if not flutter:
     raise SystemExit('请先将 Flutter SDK 的 bin 目录加入 PATH。')
 abi_args = [item for abi in options.abi or [] for item in ['--abi', abi]]
-subprocess.run([sys.executable, str(root / 'scripts' / 'build_native.py'), '--platform', 'android', *abi_args],
+native_args = ['--platform', 'android', *abi_args]
+if options.no_bundle:
+    native_args.append('--no-bundle')
+subprocess.run([sys.executable, str(root / 'scripts' / 'build_native.py'), *native_args],
                cwd=root, env=env, check=True)
 subprocess.run([flutter, 'pub', 'get'], cwd=root, env=env, check=True)
 build_args = [flutter, 'build', 'apk', '--release', '--split-per-abi', '--no-pub', *app.flutter_arguments]

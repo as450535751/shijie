@@ -88,21 +88,25 @@ def _stage_module(source, staging, expected_id=None):
     return manifest
 
 
-def prepare_bundled_modules(extra=()):
+def prepare_bundled_modules(extra=(), bundled=True):
+    BUNDLED_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    for child in BUNDLED_DIRECTORY.iterdir():
+        if child.name == '.gitkeep':
+            continue
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    if not bundled:
+        (BUNDLED_DIRECTORY / '.gitkeep').write_text('', encoding='utf-8')
+        print('不内置模块：跳过模块打包', flush=True)
+        return
     configured = [x.strip() for x in os.environ.get('BUNDLED_MODULES', '').split(',') if x.strip()]
     items = [*configured, *[x.strip() for x in extra if x.strip()]]
     packages = [(ROOT / item, None) for item in items] if items else _default_module_packages()
     with tempfile.TemporaryDirectory(prefix='shijie-bundled-') as directory:
         staging = Path(directory)
         manifests = [_stage_module(source, staging, expected_id) for source, expected_id in packages]
-        BUNDLED_DIRECTORY.mkdir(parents=True, exist_ok=True)
-        for child in BUNDLED_DIRECTORY.iterdir():
-            if child.name == '.gitkeep':
-                continue
-            if child.is_dir():
-                shutil.rmtree(child)
-            else:
-                child.unlink()
         for manifest in manifests:
             module_id = manifest['id']
             shutil.copytree(staging / module_id, BUNDLED_DIRECTORY / module_id)

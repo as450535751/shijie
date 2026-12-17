@@ -199,7 +199,16 @@ func (p *jsProvider) imageTransformRevision() [32]byte {
 }
 
 func (p *jsProvider) allowsImageAddress(address *url.URL) bool {
-	return ValidNativeCoverURL(address) && p.module.allowsHost(address.Hostname())
+	if !ValidNativeCoverURL(address) {
+		return false
+	}
+	if p.module.allowsHost(address.Hostname()) {
+		return true
+	}
+	if _, ok := p.grantedOrigin(address); ok {
+		return true
+	}
+	return false
 }
 
 func (p *jsProvider) NeedsExtraMetadata(drama LibraryDrama) bool {

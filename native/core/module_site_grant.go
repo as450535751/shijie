@@ -380,6 +380,7 @@ func (p *jsProvider) siteProbe(ctx context.Context, candidate string) (any, erro
 	if !verified {
 		return map[string]any{"site": origin, "ok": false, "error": "不是该站点"}, nil
 	}
+	p.followDiscoveredAssetHosts([]byte(body), "text/html")
 	return map[string]any{"site": origin, "ok": true, "latencyMs": elapsed}, nil
 }
 

@@ -26,6 +26,7 @@ import (
 const (
 	dynamicHostModeDiscovered = "discovered"
 	dynamicHostModeScript     = "script"
+	dynamicHostModeFollow     = "follow"
 	dynamicHostsDefaultMax    = 4
 	dynamicHostsMaxLimit      = 8
 	dynamicDiscoveryMaxHosts  = 128
@@ -82,6 +83,7 @@ func (guard *publicNetworkGuard) isAllowedProxy(address string) bool {
 
 var (
 	dynamicURLPattern      = regexp.MustCompile(`(?i)\b(https?)://([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?(?:[/?#"'\\\s<>]|$)`)
+	dynamicAssetURLPattern = regexp.MustCompile(`(?i)(https?)://([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?/[^\s"'<>\\]*?\.(?:jpe?g|png|webp|gif|avif|bmp|mp4|m3u8|ts|webm|mov|m4v)(?:[?#][^\s"'<>\\]*)?`)
 	reservedDynamicDomains = map[string]bool{
 		"localhost":   true,
 		"local":       true,
@@ -143,11 +145,8 @@ func validateDynamicHosts(manifest *ModuleManifest) error {
 	if cfg == nil {
 		return nil
 	}
-	if manifest.API < 2 {
-		return errors.New("dynamicHosts 需要模块接口版本 2")
-	}
 	cfg.Mode = strings.ToLower(strings.TrimSpace(cfg.Mode))
-	if cfg.Mode != dynamicHostModeDiscovered && cfg.Mode != dynamicHostModeScript {
+	if cfg.Mode != dynamicHostModeDiscovered && cfg.Mode != dynamicHostModeScript && cfg.Mode != dynamicHostModeFollow {
 		return fmt.Errorf("不支持的 dynamicHosts.mode %q", cfg.Mode)
 	}
 	if cfg.Max < 0 || cfg.Max > dynamicHostsMaxLimit {
@@ -156,6 +155,12 @@ func validateDynamicHosts(manifest *ModuleManifest) error {
 	if cfg.Mode == dynamicHostModeScript {
 		if len(cfg.Sources) > 0 {
 			return errors.New("dynamicHosts 的 script 模式不能声明 sources")
+		}
+		return nil
+	}
+	if cfg.Mode == dynamicHostModeFollow {
+		if len(cfg.Sources) > 0 {
+			return errors.New("dynamicHosts 的 follow 模式不能声明 sources")
 		}
 		return nil
 	}
@@ -428,6 +433,48 @@ func extractDiscoveredHosts(body []byte, contentType string, httpsOnly bool) []s
 	return found
 }
 
+// extractDiscoveredAssetHosts 只提取图片/视频资源 URL 的域名，并按时出现次数排序。
+// 用于 follow 模式：只跟随封面/取流 CDN，不跟随页面里的普通链接（广告、统计等）。
+func extractDiscoveredAssetHosts(body []byte, httpsOnly bool) []string {
+	if len(body) == 0 {
+		return nil
+	}
+	if len(body) > dynamicDiscoveryScanBytes {
+		body = body[:dynamicDiscoveryScanBytes]
+	}
+	normalized := strings.ReplaceAll(string(body), `\/`, `/`)
+	matches := dynamicAssetURLPattern.FindAllStringSubmatch(normalized, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	counts := make(map[string]int, len(matches))
+	order := make([]string, 0, len(matches))
+	for _, match := range matches {
+		if len(match) < 4 {
+			continue
+		}
+		scheme := strings.ToLower(match[1])
+		if httpsOnly && scheme != "https" {
+			continue
+		}
+		if !isStandardPort(scheme, match[3]) {
+			continue
+		}
+		host, err := normalizeDynamicHost(match[2])
+		if err != nil {
+			continue
+		}
+		if counts[host] == 0 {
+			order = append(order, host)
+		}
+		counts[host]++
+	}
+	slices.SortStableFunc(order, func(left, right string) int {
+		return counts[right] - counts[left]
+	})
+	return order
+}
+
 func isDiscoverableContentType(contentType string) bool {
 	trimmed := strings.ToLower(strings.TrimSpace(contentType))
 	if trimmed == "" {
@@ -627,6 +674,52 @@ func (module *jsModule) restoreDynamicHosts(hosts []string) {
 	module.dynamicMu.Unlock()
 }
 
+// followAssetHosts 把页面里出现的图片/视频资源域名自动并入动态域名（follow 模式），
+// 用于换源后站点迁移到新域名、封面/取流 CDN 也跟着变化时自动跟随，无需手工改清单。
+func (module *jsModule) followAssetHosts(candidates []string, persist func([]string) error) []string {
+	cfg := module.manifest.DynamicHosts
+	if cfg == nil || cfg.Mode != dynamicHostModeFollow {
+		return nil
+	}
+	limit := cfg.effectiveMax()
+	module.dynamicMu.Lock()
+	merged := make([]string, 0, limit)
+	seen := make(map[string]bool, len(module.dynamicEntries))
+	for _, entry := range module.dynamicEntries {
+		if !seen[entry.host] && len(merged) < limit {
+			seen[entry.host] = true
+			merged = append(merged, entry.host)
+		}
+	}
+	changed := false
+	for _, raw := range candidates {
+		if len(merged) >= limit {
+			break
+		}
+		host, err := normalizeDynamicHost(raw)
+		if err != nil || seen[host] {
+			continue
+		}
+		if staticHostsAllow(module.manifest.Hosts, host) {
+			continue
+		}
+		if _, taken := staticOwnerForHost(host, module.manifest.ID); taken {
+			continue
+		}
+		seen[host] = true
+		merged = append(merged, host)
+		changed = true
+	}
+	if changed {
+		module.dynamicEntries = buildDynamicHostEntries(merged, cfg.IncludeSubdomains)
+	}
+	module.dynamicMu.Unlock()
+	if changed && persist != nil {
+		_ = persist(merged)
+	}
+	return merged
+}
+
 func (module *jsModule) allowsStaticHost(host string) bool {
 	return staticHostsAllow(module.manifest.Hosts, host)
 }
@@ -673,6 +766,26 @@ func (module *jsModule) allowsURL(address *url.URL) (allowed bool, dynamic bool)
 		return true, true
 	}
 	return false, false
+}
+
+// followDiscoveredAssetHosts 在 follow 模式下，把页面响应的图片/视频资源域名自动并入动态域名。
+func (p *jsProvider) followDiscoveredAssetHosts(body []byte, contentType string) {
+	cfg := p.module.manifest.DynamicHosts
+	if cfg == nil || cfg.Mode != dynamicHostModeFollow || len(body) == 0 {
+		return
+	}
+	if !isDiscoverableContentType(contentType) {
+		return
+	}
+	hosts := extractDiscoveredAssetHosts(body, cfg.httpsOnly())
+	if len(hosts) == 0 {
+		return
+	}
+	var persist func([]string) error
+	if downloader, ok := p.host.(*Downloader); ok {
+		persist = func(list []string) error { return downloader.saveModuleDynamicHosts(p.module, list) }
+	}
+	p.module.followAssetHosts(hosts, persist)
 }
 
 func (d *Downloader) dynamicHostsPath(id string) string {

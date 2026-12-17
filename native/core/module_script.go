@@ -541,7 +541,7 @@ func (p *jsProvider) hostObject(instance *jsInstance) *goja.Object {
 		},
 	}
 	maps.Copy(members, p.hostUtilities(instance))
-	if p.module.manifest.API >= 2 {
+	if p.module.manifest.API >= 2 || p.module.manifest.DynamicHosts != nil {
 		members["setDynamicHosts"] = func(value goja.Value) goja.Value {
 			var hosts []string
 			if err := instance.decode(value, &hosts); err != nil {
@@ -754,7 +754,11 @@ func (p *jsProvider) fetchText(ctx context.Context, request jsTextRequest) (jsTe
 	}
 	if address, _ := url.Parse(request.URL); address != nil {
 		if _, ok := p.grantedOrigin(address); ok {
-			return p.siteGrantText(ctx, request)
+			granted, grantErr := p.siteGrantText(ctx, request)
+			if grantErr == nil {
+				p.followDiscoveredAssetHosts([]byte(granted.Body), "")
+			}
+			return granted, grantErr
 		}
 	}
 	discoverySource := p.isDiscoverySource(request.URL)
@@ -785,6 +789,9 @@ func (p *jsProvider) fetchText(ctx context.Context, request jsTextRequest) (jsTe
 			p.module.recordDiscoveredHosts(extractDiscoveredHosts([]byte(response.Body), "", p.module.manifest.DynamicHosts.httpsOnly())...)
 		}
 	}
+	if err == nil {
+		p.followDiscoveredAssetHosts([]byte(response.Body), "")
+	}
 	return jsTextResponse{Body: response.Body, URL: response.URL}, err
 }
 
@@ -800,12 +807,15 @@ func (p *jsProvider) fetch(ctx context.Context, request jsFetchRequest, body []b
 	}
 	if address, _ := url.Parse(request.URL); address != nil {
 		if _, ok := p.grantedOrigin(address); ok {
-			response, _, err := siteGrantRequest(ctx, p.siteGrantClient(), HTTPRequest{
+			granted, _, grantErr := siteGrantRequest(ctx, p.siteGrantClient(), HTTPRequest{
 				Label: p.module.manifest.Name, Method: request.Method, URL: request.URL, Header: request.Headers,
 				Body: body, Timeout: time.Duration(request.TimeoutMS) * time.Millisecond, Limit: request.Limit,
 				FollowRedirects: request.FollowRedirects, AnyStatus: request.AnyStatus, AcceptJSONStatus: request.AcceptStatus,
 			})
-			return response, err
+			if grantErr == nil {
+				p.followDiscoveredAssetHosts(granted.Body, http.Header(granted.Header).Get("Content-Type"))
+			}
+			return granted, grantErr
 		}
 	}
 	if request.Background {
@@ -822,6 +832,9 @@ func (p *jsProvider) fetch(ctx context.Context, request jsFetchRequest, body []b
 	})
 	if discoverySource {
 		p.recordDiscoveredResponse(request.URL, response, request.Binary)
+	}
+	if err == nil {
+		p.followDiscoveredAssetHosts(response.Body, http.Header(response.Header).Get("Content-Type"))
 	}
 	return response, err
 }
