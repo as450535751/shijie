@@ -108,7 +108,14 @@ class _FakeWebDavServer {
           await request.response.close();
           return;
         }
-        final content = await utf8.decoder.bind(request).join();
+        final body = await request.fold<List<int>>(
+          <int>[],
+          (all, chunk) => all..addAll(chunk),
+        );
+        final gzipped =
+            request.headers.contentType?.mimeType == 'application/gzip' ||
+            (body.length >= 2 && body[0] == 0x1f && body[1] == 0x8b);
+        final content = utf8.decode(gzipped ? gzip.decode(body) : body);
         if (concurrentWrite case final other?) {
           concurrentWrite = null;
           files[reqPath] = (content: other, etag: '"v${++_rev}"');

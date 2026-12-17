@@ -16,6 +16,35 @@ class WebDavException implements Exception {
   String toString() => message;
 }
 
+class _SyncBuffer implements Sink<List<int>> {
+  final _bytes = BytesBuilder(copy: false);
+
+  @override
+  void add(List<int> chunk) {
+    if (_bytes.length + chunk.length > webDavMaxSyncBytes) {
+      throw WebDavException(tr('云端同步文件过大'));
+    }
+    _bytes.add(chunk);
+  }
+
+  @override
+  void close() {}
+
+  static List<int> decompress(List<int> bytes) {
+    final output = _SyncBuffer();
+    gzip.decoder.startChunkedConversion(output)
+      ..add(bytes)
+      ..close();
+    if (bytes.length < 18) throw const FormatException();
+    final size = Uint8List.fromList(bytes.sublist(bytes.length - 4));
+    if (ByteData.sublistView(size).getUint32(0, Endian.little) !=
+        output._bytes.length) {
+      throw const FormatException();
+    }
+    return output._bytes.takeBytes();
+  }
+}
+
 class WebDavDownload {
   const WebDavDownload({
     this.content,
@@ -103,7 +132,10 @@ class WebDavClient {
         throw WebDavException(tr('云端同步文件过大'));
       }
       try {
-        return WebDavDownload(content: utf8.decode(bytes), etag: response.etag);
+        final compressed =
+            bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
+        final data = compressed ? _SyncBuffer.decompress(bytes) : bytes;
+        return WebDavDownload(content: utf8.decode(data), etag: response.etag);
       } on FormatException {
         throw WebDavException(tr('云端同步文件编码无效'));
       }
@@ -114,21 +146,26 @@ class WebDavClient {
     String fileName,
     String content, {
     String? ifMatch,
+    bool createOnly = false,
     bool onlyIfMissing = false,
   }) async {
     config.validate();
-    final bytes = utf8.encode(content);
-    if (bytes.length > webDavMaxSyncBytes) {
+    final raw = utf8.encode(content);
+    if (raw.length > webDavMaxSyncBytes) {
       throw WebDavException(tr('同步数据超过 8 MiB 上限，请先整理记录'));
     }
+    final compressed = gzip.encode(raw);
+    final useGzip = compressed.length < raw.length;
+    final bytes = useGzip ? compressed : raw;
+    final headers = {
+      HttpHeaders.contentTypeHeader: useGzip
+          ? 'application/gzip'
+          : 'application/json; charset=utf-8',
+      HttpHeaders.ifMatchHeader: ?ifMatch,
+      if (createOnly || onlyIfMissing) HttpHeaders.ifNoneMatchHeader: '*',
+    };
     return _withClient((client) async {
       final uri = config.fileUri(fileName);
-      final headers = {
-        'Content-Type': 'application/json; charset=utf-8',
-        if (ifMatch != null && ifMatch.startsWith('"'))
-          HttpHeaders.ifMatchHeader: ifMatch,
-        if (onlyIfMissing) HttpHeaders.ifNoneMatchHeader: '*',
-      };
       var response = await _send(
         client,
         'PUT',
