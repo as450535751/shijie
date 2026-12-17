@@ -6,6 +6,17 @@ import 'catalog_sort.dart';
 import 'desktop_player_bindings.dart';
 
 const playbackSpeeds = [.5, .75, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0];
+const minPlaybackSpeed = 0.5;
+const maxPlaybackSpeed = 3.0;
+const playbackStepsPerUnit = 20;
+
+double snapPlaybackSpeed(double speed) =>
+    (speed * playbackStepsPerUnit).round() / playbackStepsPerUnit;
+
+List<double> playbackSpeedOptions(double current) =>
+    playbackSpeeds.contains(current)
+    ? playbackSpeeds
+    : ([...playbackSpeeds, current]..sort());
 const boostSpeeds = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0];
 const defaultAutoFollowEpisodes = 3;
 const defaultAutoFollowSeconds = 60;
@@ -487,7 +498,12 @@ class PlaybackPreferences {
     final preload = value['preload'] as bool? ?? true;
     final danmakuScale = (value['danmakuScale'] as num? ?? 1).toDouble();
     final danmakuColor = value['danmakuColor'] as int? ?? defaultDanmakuColor;
-    if (!playbackSpeeds.contains(speed) || quality < 0 || quality > 4320) {
+    if (!speed.isFinite ||
+        speed < minPlaybackSpeed ||
+        speed > maxPlaybackSpeed ||
+        speed != snapPlaybackSpeed(speed) ||
+        quality < 0 ||
+        quality > 4320) {
       throw FormatException(tr('播放偏好无效'));
     }
     return PlaybackPreferences(

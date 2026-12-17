@@ -16,6 +16,7 @@ import '../theme/motion.dart';
 import '../theme/operation_skin.dart';
 import 'cast_page.dart';
 import 'danmaku_settings.dart';
+import 'playback_speed_slider.dart';
 import 'player_surface.dart';
 
 (Color, bool, ThemeData)? _darkPlayerTheme;
@@ -549,20 +550,11 @@ class PlaybackSettingsList extends StatelessWidget {
               onChanged: (_) => _change(session.toggleDanmaku),
             ),
           ],
-          const SizedBox(height: 18),
-          Text('倍速', style: label),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final speed in playbackSpeeds)
-                _Choice(
-                  label: '${speed}x',
-                  selected: speed == session.speed,
-                  onSelected: () => _change(() => session.setSpeed(speed)),
-                ),
-            ],
+          const SizedBox(height: 12),
+          PlaybackSpeedSlider(
+            title: tr('倍速'),
+            speed: session.speed,
+            onCommit: (speed) => _change(() => session.setSpeed(speed)),
           ),
           const SizedBox(height: 18),
           Text('长按倍速', style: label),

@@ -21,6 +21,8 @@ import '../detail/detail_page.dart';
 import '../settings/settings_page.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
+import '../widgets/category_tabs.dart';
+import '../widgets/choice_panel.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/follow_button.dart';
 import '../widgets/focus_ring.dart';
@@ -80,6 +82,7 @@ class _SearchPageState extends State<SearchPage> {
   late SourceSite _source = widget.source;
   DramaFeed? _results;
   String _submitted = '';
+  String _category = CatalogCategory.all.id;
   late bool _aggregate =
       widget.startAggregate || (widget.chooseSource && !_source.onlineSearch);
   bool _exact = false;
@@ -208,11 +211,7 @@ class _SearchPageState extends State<SearchPage> {
       }
       return;
     }
-    final catalog = SourceCatalog(_repository, _source);
-    final results = _results = DramaFeed(
-      load: (page, _) => catalog.search(query, page: page),
-    )..addListener(() => setState(() {}));
-    unawaited(results.reload());
+    _loadResults(query, _category);
     setState(() {
       _submitted = query;
       _suggestions = const [];
@@ -223,6 +222,32 @@ class _SearchPageState extends State<SearchPage> {
       _aggDone = 0;
       _aggTotal = 0;
     });
+  }
+
+  void _loadResults(String query, String category) {
+    _results?.dispose();
+    final catalog = SourceCatalog(_repository, _source);
+    final results = _results = DramaFeed(
+      load: (page, _) => catalog.search(query, page: page, category: category),
+    )..addListener(() => setState(() {}));
+    unawaited(results.reload());
+  }
+
+  List<CatalogCategory> get _searchCategories => [
+    CatalogCategory.all,
+    ..._source.searchCategories,
+  ];
+
+  String _categoryLabel(CatalogCategory tab) =>
+      tab.id == CatalogCategory.all.id ? tr(tab.name) : tab.name;
+
+  void _selectCategory(String id) {
+    if (id == _category) return;
+    _category = id;
+    if (_submitted.isNotEmpty && !_local && !_aggregate && !_groupMode) {
+      _loadResults(_submitted, id);
+    }
+    setState(() {});
   }
 
   void _cancelAggregate() {
@@ -378,6 +403,7 @@ class _SearchPageState extends State<SearchPage> {
     }
     setState(() {
       _source = source;
+      _category = CatalogCategory.all.id;
       _local = _aggregate = _groupMode = false;
       _groupFilter = '';
     });
@@ -641,6 +667,21 @@ class _SearchPageState extends State<SearchPage> {
             pill('本地', _local, _setLocalMode),
           ],
         ),
+        if (!_local && !_aggregate && !_groupMode && _source.searchCategories.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: SizedBox(
+              height: 34,
+              child: CategoryTabs<String>(
+                options: [
+                  for (final tab in _searchCategories)
+                    ChoiceOption(tab.id, _categoryLabel(tab)),
+                ],
+                selected: _category,
+                onSelected: _selectCategory,
+              ),
+            ),
+          ),
         if (!_local && _groupMode && groups.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 10),

@@ -137,10 +137,16 @@ void main() {
     expect(normalizeDanmakuWords([long]), isEmpty);
   });
 
-  test('invalid speed still rejects the payload', () {
+  test('invalid or off-step speeds still reject the payload', () {
+    for (final speed in [0.45, 1.31, 3.05, double.nan, double.infinity]) {
+      expect(
+        () => PlaybackPreferences.fromJson({'speed': speed}),
+        throwsFormatException,
+      );
+    }
     expect(
-      () => PlaybackPreferences.fromJson(const {'speed': 1.3}),
-      throwsFormatException,
+      PlaybackPreferences.fromJson(const {'speed': 1.3}).speed,
+      1.3,
     );
   });
 

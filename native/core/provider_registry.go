@@ -38,6 +38,7 @@ type SourceDescriptor struct {
 	BrowserFingerprint bool
 	ValidCategory      func(category string) bool
 	Rankings           []RankingBoard
+	SearchCategories   []Category
 }
 
 type Provider interface {
@@ -89,6 +90,10 @@ type Searcher interface {
 
 type WarningSearcher interface {
 	SearchWithWarning(ctx context.Context, page int, query string) ([]Drama, bool, string, error)
+}
+
+type CategorySearcher interface {
+	SearchInCategory(ctx context.Context, page int, query, category string) ([]Drama, bool, string, error)
 }
 
 type CatalogStateful interface {

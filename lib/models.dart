@@ -18,6 +18,7 @@ class SourceSite {
     this.entryLabel = '',
     this.available = true,
     this.pagedSearch = false,
+    this.searchCategories = const [],
     this.searchSuggestions = false,
     this.recommends = false,
     this.danmaku = false,
@@ -45,6 +46,11 @@ class SourceSite {
     entryLabel: json['entryName'] as String? ?? '',
     available: json['available'] == true,
     pagedSearch: json['search'] == true,
+    searchCategories: List.unmodifiable([
+      for (final raw in json['searchCategories'] as List? ?? const [])
+        if (raw is Map)
+          CatalogCategory.fromJson(Map<String, dynamic>.from(raw)),
+    ].where((item) => item.id.isNotEmpty && item.name.isNotEmpty)),
     searchSuggestions: json['suggestions'] == true,
     recommends: json['recommendations'] == true,
     danmaku: json['danmaku'] == true,
@@ -72,6 +78,7 @@ class SourceSite {
   final String entryLabel;
   final bool available;
   final bool pagedSearch;
+  final List<CatalogCategory> searchCategories;
   final bool searchSuggestions;
   final bool recommends;
   final bool danmaku;

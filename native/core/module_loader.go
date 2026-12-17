@@ -32,7 +32,7 @@ const (
 var moduleIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 var moduleCapabilityTypes = map[string][]reflect.Type{
-	"search":               {reflect.TypeFor[Searcher](), reflect.TypeFor[WarningSearcher]()},
+	"search":               {reflect.TypeFor[Searcher](), reflect.TypeFor[WarningSearcher](), reflect.TypeFor[CategorySearcher]()},
 	"account":              {reflect.TypeFor[AccountProvider]()},
 	"suggestions":          {reflect.TypeFor[Suggester]()},
 	"recommendations":      {reflect.TypeFor[Recommender]()},
@@ -57,17 +57,17 @@ type ModuleRanking struct {
 }
 
 type ModuleManifest struct {
-	ID                string   `json:"id"`
-	Name              string   `json:"name"`
-	Version           string   `json:"version"`
-	Description       string   `json:"description"`
-	Runtime           string   `json:"runtime"`
-	API               int      `json:"api"`
+	ID                string              `json:"id"`
+	Name              string              `json:"name"`
+	Version           string              `json:"version"`
+	Description       string              `json:"description"`
+	Runtime           string              `json:"runtime"`
+	API               int                 `json:"api"`
 	Hosts             []string            `json:"hosts"`
 	DynamicHosts      *ModuleDynamicHosts `json:"dynamicHosts,omitempty"`
 	Capabilities      []string            `json:"capabilities"`
-	Adult             *bool    `json:"adult"`
-	AllowEmptyCatalog bool     `json:"allowEmptyCatalog"`
+	Adult             *bool               `json:"adult"`
+	AllowEmptyCatalog bool                `json:"allowEmptyCatalog"`
 
 	Group              string   `json:"group"`
 	GroupName          string   `json:"groupName"`
@@ -86,8 +86,9 @@ type ModuleManifest struct {
 	SessionCookies     bool     `json:"sessionCookies,omitempty"`
 	HostRotation       bool     `json:"hostRotation,omitempty"`
 
-	Rankings       []ModuleRanking `json:"rankings"`
-	MediaAuthPaths []string        `json:"mediaAuthPaths"`
+	Rankings         []ModuleRanking `json:"rankings"`
+	SearchCategories []Category      `json:"searchCategories"`
+	MediaAuthPaths   []string        `json:"mediaAuthPaths"`
 
 	// CustomAction 声明模块提供的「定制功能」：非空时，长按站源会多一个入口，
 	// 点开由模块的 customAction(state, form) 渲染面板（换源、设置等）。
@@ -190,6 +191,19 @@ func parseModule(raw, code []byte) (*jsModule, error) {
 		}
 		rankings[ranking.ID] = true
 	}
+	if len(manifest.SearchCategories) > 0 && !capabilities[reflect.TypeFor[Searcher]()] {
+		return nil, errors.New("声明 searchCategories 时须同时声明 search 能力")
+	}
+	searchCategories := map[string]bool{}
+	for index := range manifest.SearchCategories {
+		id := strings.TrimSpace(manifest.SearchCategories[index].ID)
+		name := strings.TrimSpace(manifest.SearchCategories[index].Name)
+		if id == "" || name == "" || len(id) > 128 || strings.ContainsAny(id, "|/\\\x00\r\n") || searchCategories[id] {
+			return nil, errors.New("搜索分类缺少标识、名称或标识无效重复")
+		}
+		searchCategories[id] = true
+		manifest.SearchCategories[index] = Category{ID: id, Name: name}
+	}
 	if len(code) > moduleEntryBytes {
 		return nil, fmt.Errorf("%s 超过 %d MB", moduleEntry, moduleEntryBytes>>20)
 	}
@@ -224,6 +238,7 @@ func (module *jsModule) descriptor() SourceDescriptor {
 	}
 	return SourceDescriptor{
 		Rankings:          rankings,
+		SearchCategories:  append([]Category(nil), module.manifest.SearchCategories...),
 		ID:                module.manifest.ID,
 		Name:              module.manifest.Name,
 		Description:       module.manifest.Description,
