@@ -666,32 +666,6 @@ void main() {
       },
     );
 
-    test('source picker order preserves positions beyond 100', () async {
-      final sites = [
-        for (var index = 0; index < 104; index++)
-          SourceSite('source$index', 'Source $index', ''),
-      ];
-      SourceSite.install(sites);
-      addTearDown(installSourceFixture);
-      final store = await _open();
-      final expected = [for (final site in sites) site.id];
-      expected[101] = 'source103';
-      expected[103] = 'source101';
-
-      await store.setSourceOrder([
-        'source103',
-        'source101',
-      ], preserveOtherPositions: true);
-      expect(SourceSite.allValues.map((site) => site.id), expected);
-
-      final backup = await store.exportBackup();
-      await store.setSourceOrder(['source0']);
-      await store.importBackup(backup);
-      final restarted = await restartStore(store);
-      expect(restarted.sourceOrder, expected);
-      expect(SourceSite.allValues.map((site) => site.id), expected);
-    });
-
     test('the backed up module list is offered once after a restore', () async {
       final store = await _open();
       final backup =

@@ -553,6 +553,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       child: NavigationDock(
                         translation: null,
                         preferences: widget.store.dockPreferences,
+                        frostedSkin: OperationSkin.isFrosted(
+                          Theme.of(context),
+                        ),
                         bottomInset: MediaQuery.viewPaddingOf(context).bottom,
                         selectedIndex: tabs.indexOf(_tab),
                         onSelected: (index) => _tap(tabs[index]),

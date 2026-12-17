@@ -772,34 +772,15 @@ class LocalStore extends ChangeNotifier {
   List<String> get sourceOrder =>
       _list(_settings['sourceOrder']).whereType<String>().toList();
 
-  Future<void> setSourceOrder(
-    List<String> order, {
-    bool preserveOtherPositions = false,
-  }) {
+  Future<void> setSourceOrder(List<String> order) {
     if (order.any((id) => !validSourceId(id))) {
       return Future.error(StateError(tr('站源无效')));
     }
-    final requested = order.toSet();
     final epoch = _epoch;
     return _queue(() async {
       _requireAdmin();
       if (epoch != _epoch) throw StateError(tr('当前用户已变更，请重试'));
-      Iterable<String> next = requested;
-      if (preserveOtherPositions) {
-        final installed = {
-          for (final site in SourceSite.allValues)
-            if (validSourceId(site.id)) site.id,
-        };
-        final reordered = requested.where(installed.contains).iterator;
-        next = [
-          for (final id in installed)
-            if (requested.contains(id) && reordered.moveNext())
-              reordered.current
-            else
-              id,
-        ];
-      }
-      final merged = {...next, ...sourceOrder}.toList();
+      final merged = {...order, ...sourceOrder}.toList();
       await _saveSettings({..._settings, 'sourceOrder': merged});
     });
   }

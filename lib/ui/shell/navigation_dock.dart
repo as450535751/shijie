@@ -13,6 +13,7 @@ class NavigationDock extends StatefulWidget {
     super.key,
     this.translation,
     this.preferences = const DockPreferences(),
+    this.frostedSkin = false,
     this.bottomInset = 0,
     this.preview = false,
     required this.destinations,
@@ -36,6 +37,7 @@ class NavigationDock extends StatefulWidget {
 
   final Animation<double>? translation;
   final DockPreferences preferences;
+  final bool frostedSkin;
   final double bottomInset;
   final bool preview;
   final List<NavigationDestination> destinations;
@@ -228,8 +230,10 @@ class _NavigationDockState extends State<NavigationDock>
         lift: lift,
         touch: _touch - Offset(pull, 0),
         leftEdge: leftEdge,
-        material: widget.preferences.material,
-        opacity: widget.preferences.opacity,
+        material: widget.frostedSkin
+            ? widget.preferences.material
+            : DockMaterial.solid,
+        opacity: widget.frostedSkin ? widget.preferences.opacity : 1.0,
         child: buttons,
       ),
     );
@@ -242,9 +246,13 @@ class _NavigationDockState extends State<NavigationDock>
     final padding = widget.preview
         ? EdgeInsets.zero
         : media.padding.copyWith(top: 0, bottom: widget.bottomInset);
-    final frosted = widget.preferences.material == DockMaterial.frosted;
+    final frosted =
+        widget.frostedSkin &&
+        widget.preferences.material == DockMaterial.frosted;
     final opacity =
-        media.highContrast || (frosted && !TickerMode.valuesOf(context).enabled)
+        media.highContrast ||
+            !widget.frostedSkin ||
+            (frosted && !TickerMode.valuesOf(context).enabled)
         ? 1.0
         : widget.preferences.opacity;
     final bar = Theme(

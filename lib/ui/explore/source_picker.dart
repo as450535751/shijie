@@ -169,22 +169,6 @@ class _SourcePickerState extends State<SourcePicker> {
 
   void _choose(String id) => Navigator.of(context).pop(id);
 
-  Future<void> _sortSources() async {
-    final labels = {for (final site in _manageableSources) site.id: site.name};
-    final order = await showDialog<List<String>>(
-      context: context,
-      builder: (_) => _OrderDialog(title: tr('站源排序'), labels: labels),
-    );
-    if (!mounted || order == null || listEquals(order, labels.keys.toList())) {
-      return;
-    }
-    await saveSetting(
-      context,
-      () => _store.setSourceOrder(order, preserveOtherPositions: true),
-    );
-    if (mounted) setState(() {});
-  }
-
   Future<void> _manageGroups() async {
     await showSourceGroupManager(context, _store);
     if (mounted) setState(() => _bucket = _initialBucket());
@@ -222,24 +206,20 @@ class _SourcePickerState extends State<SourcePicker> {
             padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
             child: Row(
               children: [
-                if (_store.profile.admin)
-                  IconButton(
-                    tooltip: '分组管理',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: _manageGroups,
-                    icon: const Icon(Icons.tune_rounded, size: 20),
-                  )
-                else
-                  const SizedBox(width: 12),
-                if (_store.profile.admin && !_store.locked)
-                  IconButton(
-                    tooltip: tr('站源排序'),
-                    visualDensity: VisualDensity.compact,
-                    onPressed: _manageableSources.length > 1
-                        ? _sortSources
-                        : null,
-                    icon: const Icon(Icons.swap_vert_rounded, size: 22),
+                IconButton(
+                  tooltip: _searching ? '收起搜索' : '搜索站点',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    setState(() {
+                      _searching = !_searching;
+                      if (!_searching) _query.clear();
+                    });
+                  },
+                  icon: Icon(
+                    _searching ? Icons.close_rounded : Icons.search_rounded,
+                    size: 22,
                   ),
+                ),
                 Expanded(
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -262,20 +242,15 @@ class _SourcePickerState extends State<SourcePicker> {
                     ],
                   ),
                 ),
-                IconButton(
-                  tooltip: _searching ? '收起搜索' : '搜索站点',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () {
-                    setState(() {
-                      _searching = !_searching;
-                      if (!_searching) _query.clear();
-                    });
-                  },
-                  icon: Icon(
-                    _searching ? Icons.close_rounded : Icons.search_rounded,
-                    size: 22,
-                  ),
-                ),
+                if (_store.profile.admin)
+                  IconButton(
+                    tooltip: '分组管理',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _manageGroups,
+                    icon: const Icon(Icons.tune_rounded, size: 20),
+                  )
+                else
+                  const SizedBox(width: 12),
               ],
             ),
           ),
