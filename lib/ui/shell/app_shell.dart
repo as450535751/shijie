@@ -84,9 +84,10 @@ class ShellForeground extends InheritedWidget {
 class ShellBars extends InheritedNotifier<ValueNotifier<bool>> {
   static const navigationBarHeight = 60.0;
 
+  // 手机端底栏悬浮在内容之上，Scaffold(extendBody) 会把底栏高度注入 body 的
+  // MediaQuery.padding.bottom，页面据此预留底部留白。
   static double bottomInsetOf(BuildContext context) =>
-      OperationSkin.isFrosted(Theme.of(context)) &&
-          context.dependOnInheritedWidgetOfExactType<ShellBars>() != null
+      context.dependOnInheritedWidgetOfExactType<ShellBars>() != null
       ? MediaQuery.paddingOf(context).bottom
       : 0;
 
@@ -516,8 +517,6 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     final exploring =
         _tab == AppTab.exploration &&
         widget.store.eligibleExplorationGroup != null;
-    final frosted = OperationSkin.isFrosted(Theme.of(context));
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     return PopScope(
       canPop:
           _exitWindow != null &&
@@ -531,7 +530,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         FormFactor.phone => ShellBars(
           notifier: _barsShown,
           child: Scaffold(
-            extendBody: frosted && !covered,
+            extendBody: !covered,
             body: NotificationListener<ScrollNotification>(
               onNotification: _scrolled,
               child: pages,
@@ -547,13 +546,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                     bottomInset: covered || exploring || !shown,
                   ),
                   if (!covered && !exploring)
-                    HideOnScroll(
-                      alignment: Alignment.topCenter,
-                      bottomInset: keyboardOpen
-                          ? MediaQuery.paddingOf(context).bottom
-                          : MediaQuery.viewPaddingOf(context).bottom,
+                    AnimatedSlide(
+                      offset: Offset(0, shown ? 0 : 1),
+                      duration: Motion.of(context, Motion.medium),
+                      curve: Motion.standard,
                       child: NavigationDock(
                         translation: null,
+                        preferences: widget.store.dockPreferences,
+                        bottomInset: MediaQuery.viewPaddingOf(context).bottom,
                         selectedIndex: tabs.indexOf(_tab),
                         onSelected: (index) => _tap(tabs[index]),
                         destinations: [

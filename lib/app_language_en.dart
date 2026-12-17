@@ -1581,4 +1581,13 @@ const englishTexts = <String, String>{
       'Episode {0} has a different video format from the others and can\'t be merged losslessly. Select episodes with the same format, or delete and re-download them.',
   '第 {0} 集的音轨有无状态和其余集不同，无法无损合并。请分开选择格式相同的集，或删除后重新下载这些集。':
       'Episode {0} differs from the others in whether it has an audio track and can\'t be merged losslessly. Select episodes with the same format, or delete and re-download them.',
+  '底栏样式': 'Bottom bar style',
+  '底栏材质': 'Bottom bar material',
+  '底栏不透明度': 'Bottom bar opacity',
+  '悬浮': 'Floating',
+  '传统': 'Classic',
+  '纯色': 'Solid',
+  '磨砂': 'Frosted',
+  '液态玻璃': 'Liquid glass',
+  '0% 为完全透明，各材质分别记忆': '0% is fully transparent; each material remembers its own opacity',
 };

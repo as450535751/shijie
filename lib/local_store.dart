@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_language.dart';
 import 'diary_service.dart';
+import 'dock_preferences.dart';
 import 'download_preferences.dart';
 import 'exploration_preferences.dart';
 import 'explore_layout.dart';
@@ -900,6 +901,9 @@ class LocalStore extends ChangeNotifier {
 
   bool get pureBlack => _flag('pureBlack', false);
   bool get frostedSkin => _flag('frostedSkin', false);
+  DockPreferences get dockPreferences => DockPreferences.fromJson(
+    Map<String, dynamic>.from(_map(_settings['dock'])),
+  );
   bool get blurCoversButton => _flag('blurCoversButton', false);
   String get blurCoversLaunch => switch (_settings['blurCoversLaunch']) {
     final String mode when coverBlurLaunchModes.containsKey(mode) => mode,
@@ -1219,6 +1223,8 @@ class LocalStore extends ChangeNotifier {
 
   Future<void> setPureBlack(bool value) => _setting('pureBlack', value);
   Future<void> setFrostedSkin(bool value) => _setting('frostedSkin', value);
+  Future<void> setDockPreferences(DockPreferences value) =>
+      _setting('dock', value.toJson());
   Future<void> setBlurCoversButton(bool value) =>
       _setting('blurCoversButton', value);
   Future<void> setBlurCoversLaunch(String value) =>

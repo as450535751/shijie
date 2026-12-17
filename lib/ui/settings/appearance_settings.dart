@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
+import '../../dock_preferences.dart';
 import '../../local_store.dart';
 import '../../theme_color.dart';
 import '../app_scope.dart';
@@ -8,6 +9,7 @@ import '../theme/motion.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/group_card.dart';
 import '../widgets/motion/motion_widgets.dart';
+import '../widgets/slider_tile.dart';
 import 'settings_rows.dart';
 
 Map<String, String> get themeModes => {
@@ -178,6 +180,84 @@ class AppearanceSettings extends StatelessWidget {
                       },
                     ),
                   ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        GroupCard(
+          children: [
+            SettingsTile(
+              title: tr('底栏样式'),
+              subtitle: store.dockPreferences.style == DockStyle.classic
+                  ? tr('传统')
+                  : tr('悬浮'),
+              onTap: () async {
+                final selection = await showOptionDialog(
+                  context,
+                  title: tr('底栏样式'),
+                  options: {'floating': tr('悬浮'), 'classic': tr('传统')},
+                  selected: store.dockPreferences.style.name,
+                );
+                if (selection != null && context.mounted) {
+                  await saveSetting(
+                    context,
+                    () => store.setDockPreferences(
+                      store.dockPreferences.copyWith(
+                        style: selection == 'classic'
+                            ? DockStyle.classic
+                            : DockStyle.floating,
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
+            const Divider(indent: 16, endIndent: 16),
+            SettingsTile(
+              title: tr('底栏材质'),
+              subtitle: switch (store.dockPreferences.material) {
+                DockMaterial.solid => tr('纯色'),
+                DockMaterial.frosted => tr('磨砂'),
+                DockMaterial.liquidGlass => tr('液态玻璃'),
+              },
+              onTap: () async {
+                final selection = await showOptionDialog(
+                  context,
+                  title: tr('底栏材质'),
+                  options: {
+                    'solid': tr('纯色'),
+                    'frosted': tr('磨砂'),
+                    'liquidGlass': tr('液态玻璃'),
+                  },
+                  selected: store.dockPreferences.material.name,
+                );
+                if (selection != null && context.mounted) {
+                  final material = DockMaterial.values.asNameMap()[selection] ??
+                      DockMaterial.liquidGlass;
+                  await saveSetting(
+                    context,
+                    () => store.setDockPreferences(
+                      store.dockPreferences.copyWith(material: material),
+                    ),
+                  );
+                }
+              },
+            ),
+            const Divider(indent: 16, endIndent: 16),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: SliderTile(
+                title: tr('底栏不透明度'),
+                subtitle: tr('0% 为完全透明，各材质分别记忆'),
+                value: store.dockPreferences.opacity,
+                min: dockOpacityMin,
+                max: dockOpacityMax,
+                onChanged: (value) => saveSetting(
+                  context,
+                  () => store.setDockPreferences(
+                    store.dockPreferences.withOpacity(value),
+                  ),
                 ),
               ),
             ),
