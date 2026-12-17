@@ -1158,8 +1158,8 @@ class _SearchPageState extends State<SearchPage> {
           curve: Motion.enter,
           alignment: Alignment.topLeft,
           child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: 6,
+            runSpacing: 2,
             children: [
               for (final query in recent)
                 FocusRing(
@@ -1170,6 +1170,13 @@ class _SearchPageState extends State<SearchPage> {
                     child: ActionChip(
                       avatar: const Icon(Icons.history_rounded, size: 16),
                       label: Text(query),
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 0,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       onPressed: () => _submit(query),
                     ),
                   ),

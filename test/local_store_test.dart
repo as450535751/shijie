@@ -99,16 +99,16 @@ void main() {
 
   test('Discover grid subtitle hiding is per-source and persists', () async {
     final store = await _open();
-    expect(store.hideExploreGridSubtitle('hongguo'), isFalse);
+    expect(store.hideExploreGridSubtitle('hongguo'), isTrue);
 
-    await store.setHideExploreGridSubtitle('hongguo', true);
+    await store.setHideExploreGridSubtitle('hongguo', false);
     final reopened = await openStore(const {}, null, store.files);
-    expect(reopened.hideExploreGridSubtitle('hongguo'), isTrue);
-    expect(reopened.hideExploreGridSubtitle('other'), isFalse);
+    expect(reopened.hideExploreGridSubtitle('hongguo'), isFalse);
+    expect(reopened.hideExploreGridSubtitle('other'), isTrue);
 
-    await reopened.setHideExploreGridSubtitle('hongguo', false);
+    await reopened.setHideExploreGridSubtitle('hongguo', true);
     final reset = await openStore(const {}, null, store.files);
-    expect(reset.hideExploreGridSubtitle('hongguo'), isFalse);
+    expect(reset.hideExploreGridSubtitle('hongguo'), isTrue);
   });
 
   test(

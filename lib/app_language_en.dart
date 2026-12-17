@@ -1402,4 +1402,11 @@ const englishTexts = <String, String>{
   '顶栏样式': 'Top bar style',
   '顶栏不透明度': 'Top bar opacity',
   '仅追剧和历史页的渐变磨砂顶栏生效': 'Applies to the frosted gradient top bar on Follow and History',
+  '看完后清除观看记录': 'Clear history after finishing',
+  '播完最后一集后从观看记录中移除，追剧不受影响':
+      'Remove from watch history after the last episode; following is unaffected',
+  '下载限速': 'Download speed limit',
+  '0 为不限速，所有下载任务共用':
+      '0 means unlimited; shared by all download tasks',
+  '不限': 'Unlimited',
 };

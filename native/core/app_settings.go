@@ -19,6 +19,7 @@ type nativeResourceSettings struct {
 	ProxyURL            string `json:"proxyUrl"`
 	CatalogConcurrency  int    `json:"catalogConcurrency"`
 	DownloadConcurrency int    `json:"downloadConcurrency"`
+	DownloadSpeedLimit  int    `json:"downloadSpeedLimit"`
 	DownloadBySource    bool   `json:"downloadBySource"`
 	FilterHLSAds        bool   `json:"filterHlsAds"`
 	Warning             string `json:"warning,omitempty"`
@@ -45,6 +46,9 @@ func (settings nativeResourceSettings) validate() error {
 	if settings.CatalogConcurrency < 1 || settings.CatalogConcurrency > 6 ||
 		settings.DownloadConcurrency < 1 || settings.DownloadConcurrency > 6 {
 		return errors.New("并发应为 1 至 6")
+	}
+	if settings.DownloadSpeedLimit < 0 || settings.DownloadSpeedLimit > 100 {
+		return errors.New("下载限速无效")
 	}
 	if err := validateProxy(settings.ProxyMode, settings.ProxyURL); err != nil {
 		return err
@@ -202,6 +206,8 @@ func (engine *nativeEngine) applyResourceSettings(settings nativeResourceSetting
 	if engine.downloads != nil {
 		engine.downloads.mu.Lock()
 		engine.downloads.concurrency = settings.DownloadConcurrency
+		engine.downloads.speedLimit = settings.DownloadSpeedLimit
+		engine.downloads.rate.set(settings.DownloadSpeedLimit)
 		engine.downloads.bySource = settings.DownloadBySource
 		engine.downloads.scheduleLocked()
 		engine.downloads.mu.Unlock()

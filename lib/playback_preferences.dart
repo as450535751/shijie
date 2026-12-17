@@ -186,6 +186,7 @@ class PlaybackPreferences {
     this.autoFollowSeconds = defaultAutoFollowSeconds,
     this.limitWatchHistory = true,
     this.minimumWatchHistorySeconds = defaultMinimumWatchHistorySeconds,
+    this.clearHistoryOnFinished = false,
     this.autoSwitchRoute = true,
     this.danmaku = true,
     this.danmakuScale = 1,
@@ -243,6 +244,7 @@ class PlaybackPreferences {
   final int autoFollowSeconds;
   final bool limitWatchHistory;
   final int minimumWatchHistorySeconds;
+  final bool clearHistoryOnFinished;
 
   /// 播放失败时自动换到下一路线重试。
   /// 与「自动换清晰度」互补：那是同一线路内换源，这是换线路。
@@ -319,6 +321,7 @@ class PlaybackPreferences {
     int? autoFollowSeconds,
     bool? limitWatchHistory,
     int? minimumWatchHistorySeconds,
+    bool? clearHistoryOnFinished,
     bool? autoSwitchRoute,
     bool? danmaku,
     double? danmakuScale,
@@ -377,6 +380,8 @@ class PlaybackPreferences {
     autoFollowEpisodes: autoFollowEpisodes ?? this.autoFollowEpisodes,
     autoFollowSeconds: autoFollowSeconds ?? this.autoFollowSeconds,
     limitWatchHistory: limitWatchHistory ?? this.limitWatchHistory,
+    clearHistoryOnFinished:
+        clearHistoryOnFinished ?? this.clearHistoryOnFinished,
     minimumWatchHistorySeconds:
         minimumWatchHistorySeconds ?? this.minimumWatchHistorySeconds,
     autoSwitchRoute: autoSwitchRoute ?? this.autoSwitchRoute,
@@ -440,6 +445,7 @@ class PlaybackPreferences {
     'autoFollowSeconds': autoFollowSeconds,
     'limitWatchHistory': limitWatchHistory,
     'minimumWatchHistorySeconds': minimumWatchHistorySeconds,
+    'clearHistoryOnFinished': clearHistoryOnFinished,
     'autoSwitchRoute': autoSwitchRoute,
     'danmaku': danmaku,
     'danmakuScale': danmakuScale,
@@ -529,6 +535,7 @@ class PlaybackPreferences {
         maximum: maxWatchThresholdSeconds,
       ),
       limitWatchHistory: value['limitWatchHistory'] != false,
+      clearHistoryOnFinished: value['clearHistoryOnFinished'] == true,
       minimumWatchHistorySeconds: _watchThreshold(
         value['minimumWatchHistorySeconds'],
         fallback: defaultMinimumWatchHistorySeconds,

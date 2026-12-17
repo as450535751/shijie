@@ -12,6 +12,7 @@ class ResourceSettings {
     this.proxyUrl = '',
     this.catalogConcurrency = 3,
     this.downloadConcurrency = 2,
+    this.downloadSpeedLimit = 0,
     this.downloadBySource = false,
     this.filterHlsAds = true,
     this.warning = '',
@@ -19,7 +20,7 @@ class ResourceSettings {
     this.sourceProxies = const {},
   });
   final String proxyMode, proxyUrl, warning, systemProxyStatus;
-  final int catalogConcurrency, downloadConcurrency;
+  final int catalogConcurrency, downloadConcurrency, downloadSpeedLimit;
   final bool downloadBySource, filterHlsAds;
   final Map<String, SourceProxy> sourceProxies;
 
@@ -29,6 +30,7 @@ class ResourceSettings {
         proxyUrl: data['proxyUrl'] as String? ?? '',
         catalogConcurrency: intValue(data['catalogConcurrency']),
         downloadConcurrency: intValue(data['downloadConcurrency']),
+        downloadSpeedLimit: intValue(data['downloadSpeedLimit']).clamp(0, 100),
         downloadBySource: data['downloadBySource'] == true,
         filterHlsAds: data['filterHlsAds'] != false,
         warning: data['warning'] as String? ?? '',
@@ -49,6 +51,7 @@ class ResourceSettings {
     String? proxyUrl,
     int? catalogConcurrency,
     int? downloadConcurrency,
+    int? downloadSpeedLimit,
     bool? downloadBySource,
     bool? filterHlsAds,
     Map<String, SourceProxy>? sourceProxies,
@@ -57,6 +60,7 @@ class ResourceSettings {
     proxyUrl: proxyUrl ?? this.proxyUrl,
     catalogConcurrency: catalogConcurrency ?? this.catalogConcurrency,
     downloadConcurrency: downloadConcurrency ?? this.downloadConcurrency,
+    downloadSpeedLimit: downloadSpeedLimit ?? this.downloadSpeedLimit,
     downloadBySource: downloadBySource ?? this.downloadBySource,
     filterHlsAds: filterHlsAds ?? this.filterHlsAds,
     warning: warning,
@@ -94,6 +98,7 @@ class ResourceSettings {
     'proxyUrl': proxyUrl,
     'catalogConcurrency': catalogConcurrency,
     'downloadConcurrency': downloadConcurrency,
+    'downloadSpeedLimit': downloadSpeedLimit,
     'downloadBySource': downloadBySource,
     'filterHlsAds': filterHlsAds,
     'sourceProxies': {

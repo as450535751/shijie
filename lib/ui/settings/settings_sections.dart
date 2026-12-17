@@ -67,6 +67,13 @@ typedef OpenSubpage = void Function(String title, WidgetBuilder body);
 String get adminOnly => tr('需要管理员');
 String get _noDownload => tr('当前用户没有下载权限');
 const _counts = {1: '1', 2: '2', 3: '3', 4: '4', 5: '5', 6: '6'};
+Map<int, String> get _downloadSpeedLimits => {
+  0: tr('不限'),
+  1: '1 MB/s',
+  2: '2 MB/s',
+  5: '5 MB/s',
+  10: '10 MB/s',
+};
 Map<AndroidPlayerEngine, String> get _androidEngines => {
   AndroidPlayerEngine.exoplayer: tr('ExoPlayer（默认）'),
   AndroidPlayerEngine.mpv: tr('mpv（兼容）'),
@@ -432,6 +439,14 @@ class SettingsSection extends StatelessWidget {
               ),
             ),
           SwitchTile(
+            title: tr('看完后清除观看记录'),
+            subtitle: tr('播完最后一集后从观看记录中移除，追剧不受影响'),
+            value: preferences.clearHistoryOnFinished,
+            onChanged: (value) => savePreferences(
+              store.playbackPreferences.copyWith(clearHistoryOnFinished: value),
+            ),
+          ),
+          SwitchTile(
             title: '播放失败自动换线路',
             subtitle: '这条线路播不出来时，自动换到下一条线路的同集重试',
             value: preferences.autoSwitchRoute,
@@ -775,6 +790,18 @@ class SettingsSection extends StatelessWidget {
                 ? (value) => _saveResource(
                     context,
                     settings.copyWith(downloadConcurrency: value),
+                  )
+                : null,
+          ),
+          ValueTile<int>(
+            title: tr('下载限速'),
+            subtitle: admin ? tr('0 为不限速，所有下载任务共用') : adminOnly,
+            options: _downloadSpeedLimits,
+            value: settings?.downloadSpeedLimit,
+            onChanged: editable
+                ? (value) => _saveResource(
+                    context,
+                    settings.copyWith(downloadSpeedLimit: value),
                   )
                 : null,
           ),

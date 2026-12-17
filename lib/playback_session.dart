@@ -1308,6 +1308,7 @@ class PlaybackSession extends ChangeNotifier {
     }
     if (!_playIntent) return;
     _recordCompletedEpisode(position);
+    _clearFinishedHistory();
     if (_foreground && !_sleepAtEpisodeEnd && _exploration) {
       _stop();
       onEpisodeCompleted?.call();
@@ -3468,6 +3469,30 @@ class PlaybackSession extends ChangeNotifier {
     );
   }
 
+  bool _finishedLastEpisode() {
+    if (!_engaged || _openedIndex < 0 || _openedIndex != _index) return false;
+    if (hasNext || detail.nextSeason != null) return false;
+    final state = player.state;
+    final duration = state.duration;
+    return duration > Duration.zero &&
+        state.position >= duration - const Duration(seconds: 2);
+  }
+
+  void _clearFinishedHistory() {
+    if (!store.playbackPreferences.clearHistoryOnFinished) return;
+    if (!_finishedLastEpisode()) return;
+    final dramaId = detail.drama.id;
+    unawaited(
+      store.removeHistory({dramaId}).then((_) {
+        if (_closed) return;
+        _progressWrite = null;
+        _notify();
+      }).catchError((Object error) {
+        DiaryService.add('[Play] 清除看完记录失败：$error');
+      }),
+    );
+  }
+
   void _recordCompletedEpisode(Duration position) {
     if (!_engaged || _openedIndex < 0 || _openedIndex != _index) return;
     _sampleWatchPosition(position, count: true);
@@ -3513,6 +3538,12 @@ class PlaybackSession extends ChangeNotifier {
             _watchedDuration.inSeconds <
                 preferences.minimumWatchHistorySeconds)) {
       await previous?.done;
+      return;
+    }
+    if (preferences.clearHistoryOnFinished && _finishedLastEpisode()) {
+      await previous?.done;
+      final dramaId = detail.drama.id;
+      await store.removeHistory({dramaId});
       return;
     }
     final state = player.state;

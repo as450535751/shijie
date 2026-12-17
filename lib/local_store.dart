@@ -873,12 +873,11 @@ class LocalStore extends ChangeNotifier {
   bool get mineHistory => _flag('mineHistory', false);
   bool get exploreBanner => _flag('exploreBanner', true);
 
-  /// 该站源是否隐藏网格卡片副标题；老版本的全局开关作为默认回退。
   bool hideExploreGridSubtitle(String source) {
     final hidden = _map(_settings['sourceGridSubtitleHidden']);
     final value = hidden[source];
     if (value is bool) return value;
-    return _flag('hideExploreGridSubtitle', false);
+    return _flag('hideExploreGridSubtitle', true);
   }
 
   bool get pureBlack => _flag('pureBlack', false);

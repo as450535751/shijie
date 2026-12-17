@@ -582,6 +582,10 @@ func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, refe
 			}
 			inactivity.Reset(30 * time.Second)
 			onProgress(received)
+			if waitErr := manager.rate.wait(ctx, written); waitErr != nil {
+				err = waitErr
+				break
+			}
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
@@ -811,6 +815,10 @@ func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address
 			}
 			inactivity.Reset(30 * time.Second)
 			progress(received, total)
+			if waitErr := manager.rate.wait(ctx, written); waitErr != nil {
+				err = waitErr
+				break
+			}
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
