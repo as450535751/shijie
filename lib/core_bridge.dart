@@ -1799,23 +1799,24 @@ class NativeRepository extends AppRepository {
     String category = '',
     String lane = '',
     bool force = false,
-  }) async => CatalogPage.fromJson(
-    await _read(
-      switch ((query.isEmpty, lane.isEmpty)) {
-        (false, _) => 'catalog-$source-search',
-        (true, true) => 'catalog-$source',
-        (true, false) => 'catalog-$source-$lane',
-      },
-      {
+  }) async {
+    final categoryTag = category.isEmpty
+        ? ''
+        : '-c${(category.hashCode & 0x7fffffff).toRadixString(36)}';
+    final scope = query.isNotEmpty
+        ? 'catalog-$source-search'
+        : 'catalog-$source$categoryTag${lane.isEmpty ? '' : '-$lane'}';
+    return CatalogPage.fromJson(
+      await _read(scope, {
         'action': 'catalog',
         'source': source,
         'page': page,
         'query': query,
         'category': category,
         'force': force,
-      },
-    ),
-  );
+      }),
+    );
+  }
   @override
   Future<CatalogPage> catalogNumberedPage(
     String source, {

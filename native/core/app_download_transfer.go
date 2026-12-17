@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -136,54 +138,129 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 		return result, nil
 	}
 	var completedBytes int64
+	var completedChunks int64
+	var stateMu sync.Mutex
+	var firstErr error
+	var failed atomic.Bool
+	downloadCtx, cancelDownloads := context.WithCancel(ctx)
+	defer cancelDownloads()
+	const parallel = 8
+	slots := make(chan struct{}, parallel)
+	var pending sync.WaitGroup
 	for index, asset := range bundle.assets {
-		if err := ctx.Err(); err != nil {
-			return nativeDownloadResult{}, err
+		if ctx.Err() != nil || failed.Load() {
+			break
 		}
 		target := filepath.Join(directory, asset.name)
-		state := progress.Assets[asset.name]
-		if state == nil {
-			state = &nativeDownloadAssetProgress{URL: asset.address}
-			progress.Assets[asset.name] = state
-		}
-		var size int64
 		if asset.data != nil {
-			err = nativeDownloadWrite(target, asset.data)
-			size = int64(len(asset.data))
-			state.Received, state.Total, state.Complete = size, size, true
-		} else if state.Complete && state.Received > 0 {
-			if info, statErr := os.Stat(target); statErr == nil && info.Size() == state.Received && info.Size() > 0 {
-				size = state.Received
-				err = nil
-			} else {
-				state.Received, state.Complete = 0, false
+			stateMu.Lock()
+			state := progress.Assets[asset.name]
+			if state == nil {
+				state = &nativeDownloadAssetProgress{URL: asset.address}
+				progress.Assets[asset.name] = state
 			}
-		}
-		if err == nil && size == 0 && asset.data == nil {
-			size, err = manager.downloadFile(ctx, asset.address, media.Referer, target, asset.key, func(received, total int64) {
-				segmentProgress := 0.0
-				if total > 0 {
-					segmentProgress = min(1, float64(received)/float64(total))
-				}
-				overall := (float64(index) + segmentProgress) / float64(len(bundle.assets))
-				manager.progress(job.ID, completedBytes+received, 0, overall)
-			})
+			err := nativeDownloadWrite(target, asset.data)
+			size := int64(len(asset.data))
 			if err == nil {
 				state.Received, state.Total, state.Complete = size, size, true
+				completedBytes += size
+				completedChunks++
 			}
+			done, chunks := completedBytes, completedChunks
+			stateMu.Unlock()
+			if err != nil {
+				stateMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				stateMu.Unlock()
+				failed.Store(true)
+				break
+			}
+			manager.progress(job.ID, done, estimateChunkedTotal(done, chunks, len(bundle.assets)), float64(chunks)/float64(len(bundle.assets)))
+			continue
 		}
-		if err != nil {
-			return nativeDownloadResult{}, err
-		}
-		completedBytes += size
-		manager.progress(job.ID, completedBytes, 0, float64(index+1)/float64(len(bundle.assets)))
-		if err := manager.saveProgress(directory, progress); err != nil {
-			return nativeDownloadResult{}, err
-		}
-		manager.publishHLSAsset(job.ID, media, bundle, fingerprintHex, asset, size)
+		pending.Add(1)
+		go func(index int, asset nativeDownloadAsset, target string) {
+			defer pending.Done()
+			select {
+			case slots <- struct{}{}:
+			case <-downloadCtx.Done():
+				return
+			}
+			defer func() { <-slots }()
+			stateMu.Lock()
+			state := progress.Assets[asset.name]
+			if state == nil {
+				state = &nativeDownloadAssetProgress{URL: asset.address}
+				progress.Assets[asset.name] = state
+			}
+			cached := state.Complete && state.Received > 0
+			if cached {
+				if info, statErr := os.Stat(target); statErr != nil || info.Size() != state.Received || info.Size() <= 0 {
+					state.Received, state.Complete = 0, false
+					cached = false
+				}
+			}
+			stateMu.Unlock()
+			if cached {
+				stateMu.Lock()
+				completedBytes += state.Received
+				completedChunks++
+				done, chunks := completedBytes, completedChunks
+				stateMu.Unlock()
+				manager.progress(job.ID, done, estimateChunkedTotal(done, chunks, len(bundle.assets)), float64(chunks)/float64(len(bundle.assets)))
+				return
+			}
+			size, err := manager.downloadFile(downloadCtx, asset.address, media.Referer, target, asset.key, func(received, total int64) {
+				stateMu.Lock()
+				base, chunks := completedBytes, completedChunks
+				stateMu.Unlock()
+				n := len(bundle.assets)
+				overall := 0.0
+				if n > 0 {
+					overall = float64(chunks) / float64(n)
+				}
+				overallTotal := estimateChunkedTotal(base, chunks, n)
+				if overallTotal > 0 && base+received > overallTotal {
+					overallTotal = base + received
+				}
+				manager.progress(job.ID, base+received, overallTotal, overall)
+			})
+			stateMu.Lock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				stateMu.Unlock()
+				failed.Store(true)
+				return
+			}
+			state.Received, state.Total, state.Complete = size, size, true
+			completedBytes += size
+			completedChunks++
+			done, chunks := completedBytes, completedChunks
+			saveErr := manager.saveProgress(directory, progress)
+			stateMu.Unlock()
+			if saveErr != nil {
+				stateMu.Lock()
+				if firstErr == nil {
+					firstErr = saveErr
+				}
+				stateMu.Unlock()
+				failed.Store(true)
+				return
+			}
+			manager.publishHLSAsset(job.ID, media, bundle, fingerprintHex, asset, size)
+			manager.progress(job.ID, done, estimateChunkedTotal(done, chunks, len(bundle.assets)), float64(chunks)/float64(len(bundle.assets)))
+		}(index, asset, target)
 	}
+	pending.Wait()
 	if err := ctx.Err(); err != nil {
 		return nativeDownloadResult{}, err
+	}
+	if firstErr != nil {
+		return nativeDownloadResult{}, firstErr
 	}
 	for name, body := range bundle.playlists {
 		if err := nativeDownloadWrite(filepath.Join(directory, name), body); err != nil {
@@ -201,6 +278,13 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 		result.hls = manager.nativeHLSPlaybackRecord(media, bundle, fingerprintHex, directory)
 	}
 	return result, nil
+}
+
+func estimateChunkedTotal(completedBytes, completedChunks int64, totalChunks int) int64 {
+	if completedChunks <= 0 || totalChunks <= 0 || completedBytes <= 0 {
+		return 0
+	}
+	return completedBytes / completedChunks * int64(totalChunks)
 }
 
 func (manager *nativeDownloads) publishHLSAsset(id string, media ProviderMedia, bundle nativeDownloadBundle, fingerprint string, asset nativeDownloadAsset, size int64) {
@@ -510,7 +594,7 @@ func (manager *nativeDownloads) downloadChunk(ctx context.Context, address, refe
 			request.Header.Set("If-Range", metadata.Validator)
 		}
 	}
-	inactivity := time.AfterFunc(30*time.Second, cancel)
+	inactivity := time.AfterFunc(60*time.Second, cancel)
 	defer inactivity.Stop()
 	client := *manager.engine.downloader.client
 	client.Timeout = 0
@@ -699,11 +783,37 @@ func (manager *nativeDownloads) downloadFile(ctx context.Context, address, refer
 			offset = info.Size()
 		}
 	}
-	size, changed, err := manager.downloadFileAttempt(ctx, address, referer, target, key, offset, metadata, progress)
-	if changed {
-		return size, errNativeDownloadMediaChanged
+	const maxAttempts = 4
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			wait := time.Duration(1<<(attempt-1)) * time.Second
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return 0, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		size, changed, err := manager.downloadFileAttempt(ctx, address, referer, target, key, offset, metadata, progress)
+		if changed {
+			offset, metadata = 0, nativeDownloadFileState{}
+			lastErr = nil
+			continue
+		}
+		if err == nil {
+			return size, nil
+		}
+		if !retryableDownloadError(err) || errors.Is(err, errNativeDownloadIncomplete) {
+			return 0, err
+		}
+		lastErr = err
 	}
-	return size, err
+	if lastErr != nil {
+		return 0, lastErr
+	}
+	return 0, errors.New("服务器无法恢复下载，请重试")
 }
 
 func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address, referer, target string, key bool, offset int64, old nativeDownloadFileState, progress func(int64, int64)) (int64, bool, error) {
@@ -734,7 +844,7 @@ func (manager *nativeDownloads) downloadFileAttempt(ctx context.Context, address
 		}
 		if requestCtx.Err() != nil {
 			manager.engine.downloader.resetClientConnections(&client)
-			return 0, false, errors.New("下载连接 30 秒没有响应，请检查网络后继续")
+			return 0, false, errors.New("下载连接 60 秒没有响应，请检查网络后继续")
 		}
 		var transport *url.Error
 		if errors.As(err, &transport) {

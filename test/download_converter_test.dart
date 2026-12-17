@@ -162,7 +162,7 @@ void main() {
       '/work/hongguo:a:1/.convert.mp4',
     ]);
     executor.progress.single!(.5);
-    expect(converter.progressOf('hongguo:a:1'), .5);
+    expect(converter.progressOf('hongguo:a:1'), closeTo(.35, 1e-9));
     expect(converter.progressOf('hongguo:a:2'), isNull);
 
     executor.finish();
@@ -203,12 +203,32 @@ void main() {
     expect(repository.finished, ['hongguo:a:1|failed']);
   });
 
+  test('a failed conversion falls back to transcoding', () async {
+    final repository = _ConvertingRepository()
+      ..jobs = [downloadJob(show, 1, state: 'converting')];
+    final executor = _Executor();
+    await start(repository, executor);
+
+    executor.finish(AppFailure('本地媒体处理失败（1），原分集已保留。'));
+    await pumpEventQueue();
+    expect(executor.runs, hasLength(2));
+    expect(executor.runs.last, contains('libx264'));
+    expect(repository.finished, isEmpty);
+    expect(DiaryService.entries.last, contains('直接复制失败，改用转码'));
+
+    executor.finish();
+    await pumpEventQueue();
+    expect(repository.finished, ['hongguo:a:1|done']);
+  });
+
   test('a failed conversion is reported and logged', () async {
     final repository = _ConvertingRepository()
       ..jobs = [downloadJob(show, 1, state: 'converting')];
     final executor = _Executor();
     await start(repository, executor);
 
+    executor.finish(AppFailure('本地媒体处理失败（1），原分集已保留。'));
+    await pumpEventQueue();
     executor.finish(AppFailure('本地媒体处理失败（1），原分集已保留。'));
     await pumpEventQueue();
     expect(repository.finished, ['hongguo:a:1|failed']);

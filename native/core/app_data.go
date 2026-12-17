@@ -59,6 +59,9 @@ func (engine *nativeEngine) clearCache() error {
 		return errors.New("缓存目录包含应用数据，无法清理")
 	}
 	engine.covers.clear()
+	if engine.downloader != nil && engine.downloader.limiter != nil {
+		engine.downloader.limiter.clearBackoffs()
+	}
 	if leftover := nativeClearDirectory(engine.cacheDirectory); len(leftover) > 0 {
 		return errors.New("部分缓存正在使用，未能全部清理")
 	}

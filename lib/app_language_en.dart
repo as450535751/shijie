@@ -1409,4 +1409,5 @@ const englishTexts = <String, String>{
   '0 为不限速，所有下载任务共用':
       '0 means unlimited; shared by all download tasks',
   '不限': 'Unlimited',
+  '播放器内仍可随时切换': 'Can still be changed in the player',
 };

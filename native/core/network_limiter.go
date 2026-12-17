@@ -119,6 +119,15 @@ func (limiter *requestLimiter) notifyLocked() {
 	limiter.changed = make(chan struct{})
 }
 
+func (limiter *requestLimiter) clearBackoffs() {
+	limiter.mu.Lock()
+	limiter.backoffs = map[string]*RequestBackoff{}
+	limiter.backgroundBackoffs = map[string]*RequestBackoff{}
+	limiter.forbiddenStreaks = map[string]int{}
+	limiter.notifyLocked()
+	limiter.mu.Unlock()
+}
+
 func (limiter *requestLimiter) acquire(ctx context.Context, request *http.Request) (func(), error) {
 	background := backgroundRequest(ctx)
 	parallelBackground, _ := ctx.Value(lowPriorityRequestKey{}).(bool)

@@ -218,6 +218,14 @@ class SettingsSection extends StatelessWidget {
             onChanged: (speed) =>
                 savePreferences(preferences.copyWith(boostSpeed: speed)),
           ),
+          ValueTile<VideoFit>(
+            title: tr('默认画面比例'),
+            subtitle: tr('播放器内仍可随时切换'),
+            options: {for (final fit in VideoFit.values) fit: fit.label},
+            value: preferences.videoFit,
+            onChanged: (fit) =>
+                savePreferences(preferences.copyWith(videoFit: fit)),
+          ),
           ValueTile<int>(
             title: tr('默认清晰度'),
             subtitle: tr('指定清晰度不可用时，使用源站可用画质'),
