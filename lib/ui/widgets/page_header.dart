@@ -4,6 +4,8 @@ import '../app_scope.dart';
 
 class PageHeader extends StatelessWidget {
   const PageHeader({super.key, required this.title, this.actions = const []});
+
+  static const phoneHeight = 56.0;
   final String title;
   final List<Widget> actions;
 
@@ -11,7 +13,9 @@ class PageHeader extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(20, 0, 8, 0),
     child: SizedBox(
-      height: AppScope.formFactorOf(context) == FormFactor.phone ? 56 : 64,
+      height: AppScope.formFactorOf(context) == FormFactor.phone
+          ? phoneHeight
+          : 64,
       child: Row(
         children: [
           Expanded(

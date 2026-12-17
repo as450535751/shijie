@@ -109,13 +109,9 @@ func (engine *nativeEngine) nativeRecommendations(ctx context.Context, input nat
 		seen[drama.ID] = true
 	}
 	fresh := make([]LibraryDrama, 0, len(page.Dramas))
-	known := make(map[string]LibraryDrama, len(engine.catalogs[source]))
-	for _, drama := range engine.catalogs[source] {
-		known[drama.ID] = drama
-	}
 	for _, drama := range page.Dramas {
 		item := NativeNormalize(drama)
-		if old, exists := known[item.ID]; exists {
+		if old, exists := engine.lookupDramaLocked(source, item.ID); exists {
 			item = MergeNativeDrama(old, item)
 		}
 		if !seen[item.ID] {
@@ -136,7 +132,9 @@ func (engine *nativeEngine) nativeRecommendations(ctx context.Context, input nat
 	state.HasMore = page.HasMore
 	engine.recommendations[key] = state
 	engine.catalogs[key] = items
+	engine.invalidateCatalogIndexLocked(key)
 	engine.catalogs[source] = mergeNativeCatalog(engine.catalogs[source], fresh)
+	engine.invalidateCatalogIndexLocked(source)
 	engine.commitProviderStateLocked(source)
 	engine.catalogStates[key] = nativeCatalogState{UpdatedAt: time.Now(), Page: state.Page, HasMore: state.HasMore}
 	result := nativeCatalogResult{Items: append([]LibraryDrama{}, items...), Page: state.Page, HasMore: state.HasMore, Fresh: true}

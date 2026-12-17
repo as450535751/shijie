@@ -327,16 +327,26 @@ class _CoverImageState extends State<CoverImage> {
   void initState() {
     super.initState();
     _revision = widget.repository.catalogUpdates.coverRevision(widget.drama.id);
-    widget.repository.catalogUpdates.addListener(_metadataChanged);
+    widget.repository.catalogUpdates.addDramaListener(
+      widget.drama.id,
+      _metadataChanged,
+    );
     _load();
   }
 
   @override
   void didUpdateWidget(covariant CoverImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.repository != widget.repository) {
-      oldWidget.repository.catalogUpdates.removeListener(_metadataChanged);
-      widget.repository.catalogUpdates.addListener(_metadataChanged);
+    if (oldWidget.repository != widget.repository ||
+        oldWidget.drama.id != widget.drama.id) {
+      oldWidget.repository.catalogUpdates.removeDramaListener(
+        oldWidget.drama.id,
+        _metadataChanged,
+      );
+      widget.repository.catalogUpdates.addDramaListener(
+        widget.drama.id,
+        _metadataChanged,
+      );
     }
     if (oldWidget.repository != widget.repository ||
         oldWidget.thumbnail != widget.thumbnail ||
@@ -357,7 +367,10 @@ class _CoverImageState extends State<CoverImage> {
   @override
   void dispose() {
     _request?.cancel();
-    widget.repository.catalogUpdates.removeListener(_metadataChanged);
+    widget.repository.catalogUpdates.removeDramaListener(
+      widget.drama.id,
+      _metadataChanged,
+    );
     super.dispose();
   }
 

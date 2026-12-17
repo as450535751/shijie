@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_language.dart';
 import 'diary_service.dart';
 import 'dock_preferences.dart';
+import 'header_preferences.dart';
 import 'download_preferences.dart';
 import 'exploration_preferences.dart';
 import 'explore_layout.dart';
@@ -904,6 +905,9 @@ class LocalStore extends ChangeNotifier {
   DockPreferences get dockPreferences => DockPreferences.fromJson(
     Map<String, dynamic>.from(_map(_settings['dock'])),
   );
+  HeaderPreferences get headerPreferences => HeaderPreferences.fromJson(
+    Map<String, dynamic>.from(_map(_settings['header'])),
+  );
   bool get blurCoversButton => _flag('blurCoversButton', false);
   String get blurCoversLaunch => switch (_settings['blurCoversLaunch']) {
     final String mode when coverBlurLaunchModes.containsKey(mode) => mode,
@@ -1225,6 +1229,8 @@ class LocalStore extends ChangeNotifier {
   Future<void> setFrostedSkin(bool value) => _setting('frostedSkin', value);
   Future<void> setDockPreferences(DockPreferences value) =>
       _setting('dock', value.toJson());
+  Future<void> setHeaderPreferences(HeaderPreferences value) =>
+      _setting('header', value.toJson());
   Future<void> setBlurCoversButton(bool value) =>
       _setting('blurCoversButton', value);
   Future<void> setBlurCoversLaunch(String value) =>
@@ -2092,6 +2098,8 @@ class LocalStore extends ChangeNotifier {
       'themeColor': themeColor.name,
       'pureBlack': pureBlack,
       'frostedSkin': frostedSkin,
+      'dock': dockPreferences.toJson(),
+      'header': headerPreferences.toJson(),
       'exploreBanner': exploreBanner,
       'blurCoversButton': blurCoversButton,
       'blurCoversLaunch': blurCoversLaunch,
@@ -2147,6 +2155,14 @@ class LocalStore extends ChangeNotifier {
     if (data.containsKey('blurCoversLaunch') &&
         !coverBlurLaunchModes.containsKey(data['blurCoversLaunch'])) {
       throw FormatException(tr('备份封面模糊设置无效'));
+    }
+    if (data.containsKey('dock') &&
+        !DockPreferences.isValidBackupJson(data['dock'])) {
+      throw FormatException(tr('备份底栏设置无效'));
+    }
+    if (data.containsKey('header') &&
+        !HeaderPreferences.isValidBackupJson(data['header'])) {
+      throw FormatException(tr('备份顶栏设置无效'));
     }
     if (data.containsKey('forceLogin') && data['forceLogin'] is! bool) {
       throw FormatException(tr('备份登录设置无效'));
@@ -2296,6 +2312,14 @@ class LocalStore extends ChangeNotifier {
           'blurCoversLaunch': mode
         else if (data['blurCoversOnLaunch'] case final bool launch)
           'blurCoversLaunch': launch ? 'all' : 'off',
+        if (data['dock'] case final Map dock)
+          'dock': DockPreferences.fromJson(
+            Map<String, dynamic>.from(dock),
+          ).toJson(),
+        if (data['header'] case final Map header)
+          'header': HeaderPreferences.fromJson(
+            Map<String, dynamic>.from(header),
+          ).toJson(),
       },
       _usersFile: {
         'profiles': [for (final profile in profiles) profile.toJson()],

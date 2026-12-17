@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const streamCopyBufferSize = 64 << 10
+const streamCopyBufferSize = 128 << 10
 
 var streamCopyBufferPool = sync.Pool{
 	New: func() any { return new([streamCopyBufferSize]byte) },
@@ -352,23 +352,24 @@ func (stream *nativeStreamServer) nativeRewrite(token string, session *nativeStr
 	if stream.downloader.filterHLSAdsEnabled() {
 		body = FilterHLSAds(body, base)
 	}
-	var output []string
+	parsedBase, baseErr := url.Parse(base)
+	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	output := make([]string, 0, len(lines))
 	nextPlaylist := false
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+	for _, line := range lines {
 		text := strings.TrimSpace(line)
 		rewrite := func(reference string, key bool, contentType string) string {
 			if strings.HasPrefix(reference, "data:") {
 				return reference
 			}
-			parsed, err := url.Parse(base)
-			if err != nil {
+			if baseErr != nil {
 				return ""
 			}
 			relative, err := url.Parse(reference)
 			if err != nil {
 				return ""
 			}
-			address := parsed.ResolveReference(relative).String()
+			address := parsedBase.ResolveReference(relative).String()
 			if !IsProviderHTTPMediaURL(address) {
 				return ""
 			}

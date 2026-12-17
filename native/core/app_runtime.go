@@ -168,6 +168,13 @@ type nativePlan struct {
 	RouteCount        int               `json:"routeCount"`
 }
 
+type nativeSearchEntry struct {
+	title string
+	desc  string
+	tags  []string
+	text  string
+}
+
 type nativeEngine struct {
 	// mirrorURL 是自定义模块仓库的索引地址，空表示用内置索引。
 	mirrorMu            sync.Mutex
@@ -187,6 +194,9 @@ type nativeEngine struct {
 	mu                  sync.Mutex
 	installIDMu         sync.Mutex
 	catalogs            map[string][]LibraryDrama
+	catalogIndex        map[string]map[string]int
+	searchCacheMu       sync.RWMutex
+	searchCache         map[string]nativeSearchEntry
 	catalogStates       map[string]nativeCatalogState
 	numberedCatalogs    map[nativeNumberedCatalogKey]nativeNumberedCatalogEntry
 	categoryOptions     map[string][]Category
@@ -194,7 +204,11 @@ type nativeEngine struct {
 	providerStates      map[string]json.RawMessage
 	providerStatesSaved []byte
 	recommendations     map[string]nativeRecommendationState
-	catalogSaveError    error
+	catalogSaveError      error
+	catalogSaveErrVersion uint64
+	catalogDiskVersion    uint64
+	catalogWrittenVersion uint64
+	catalogWriteMu        sync.Mutex
 	covers              *nativeCoverCache
 	stream              *nativeStreamServer
 	cast                nativeCast
@@ -831,10 +845,11 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 		engine.mu.Lock()
 		items := append([]LibraryDrama{}, engine.catalogs[source]...)
 		engine.mu.Unlock()
+		words := strings.Fields(query)
 		for _, item := range items {
-			text := NativeSearchText(item.Title + " " + item.Description + " " + strings.Join(item.Tags, " "))
+			text := engine.dramaSearchText(item)
 			matches := true
-			for _, word := range strings.Fields(query) {
+			for _, word := range words {
 				matches = matches && strings.Contains(text, NativeSearchText(word))
 			}
 			if matches {

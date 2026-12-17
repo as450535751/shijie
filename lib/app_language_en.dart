@@ -1399,4 +1399,7 @@ const englishTexts = <String, String>{
   '底栏材质': 'Bottom bar material',
   '底栏不透明度': 'Bottom bar opacity',
   '0% 为完全透明，各材质分别记忆': '0% is fully transparent; each material remembers its own opacity',
+  '顶栏样式': 'Top bar style',
+  '顶栏不透明度': 'Top bar opacity',
+  '仅追剧和历史页的渐变磨砂顶栏生效': 'Applies to the frosted gradient top bar on Follow and History',
 };

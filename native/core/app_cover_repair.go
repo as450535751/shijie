@@ -87,14 +87,13 @@ func (cache *nativeCoverCache) repair(ctx context.Context, drama LibraryDrama, f
 }
 
 func (engine *nativeEngine) loadCover(ctx context.Context, drama LibraryDrama, force, thumbnail bool) (map[string]any, error) {
-	engine.mu.Lock()
-	for _, cached := range engine.catalogs[drama.Source] {
-		if cached.ID == drama.ID && drama.Cover == "" && cached.Cover != "" {
+	if drama.Cover == "" {
+		engine.mu.Lock()
+		if cached, found := engine.lookupDramaLocked(drama.Source, drama.ID); found && cached.Cover != "" {
 			drama.Cover = cached.Cover
-			break
 		}
+		engine.mu.Unlock()
 	}
-	engine.mu.Unlock()
 	path, err := engine.covers.load(ctx, drama, force)
 	if err != nil {
 		return nil, err

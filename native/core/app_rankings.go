@@ -77,13 +77,9 @@ func (engine *nativeEngine) nativeRanking(ctx context.Context, input nativeInput
 	items := make([]item, 0, len(page.Items))
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
-	library := map[string]LibraryDrama{}
-	for _, drama := range engine.catalogs[board.Source] {
-		library[drama.ID] = drama
-	}
 	for _, row := range page.Items {
 		drama := NativeNormalize(row.Drama)
-		if old, found := library[drama.ID]; found {
+		if old, found := engine.lookupDramaLocked(board.Source, drama.ID); found {
 			drama = MergeNativeDrama(old, drama)
 		}
 		items = append(items, item{Rank: row.Rank, Drama: drama, Metric: row.Metric})

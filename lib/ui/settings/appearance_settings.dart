@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
 import '../../dock_preferences.dart';
+import '../../header_preferences.dart';
 import '../../local_store.dart';
 import '../../theme_color.dart';
 import '../app_scope.dart';
@@ -257,6 +258,57 @@ class AppearanceSettings extends StatelessWidget {
                   context,
                   () => store.setDockPreferences(
                     store.dockPreferences.withOpacity(value),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        GroupCard(
+          children: [
+            SettingsTile(
+              title: tr('顶栏样式'),
+              subtitle: store.headerPreferences.style ==
+                      HeaderStyle.frostedGradient
+                  ? tr('渐变磨砂')
+                  : tr('纯色'),
+              onTap: () async {
+                final selection = await showOptionDialog(
+                  context,
+                  title: tr('顶栏样式'),
+                  options: {
+                    'frostedGradient': tr('渐变磨砂'),
+                    'solid': tr('纯色'),
+                  },
+                  selected: store.headerPreferences.style.name,
+                );
+                if (selection != null && context.mounted) {
+                  await saveSetting(
+                    context,
+                    () => store.setHeaderPreferences(
+                      store.headerPreferences.copyWith(
+                        style: selection == 'solid'
+                            ? HeaderStyle.solid
+                            : HeaderStyle.frostedGradient,
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
+            const Divider(indent: 16, endIndent: 16),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: SliderTile(
+                title: tr('顶栏不透明度'),
+                subtitle: tr('仅追剧和历史页的渐变磨砂顶栏生效'),
+                value: store.headerPreferences.opacity,
+                min: headerOpacityMin,
+                max: headerOpacityMax,
+                onChanged: (value) => saveSetting(
+                  context,
+                  () => store.setHeaderPreferences(
+                    store.headerPreferences.copyWith(opacity: value),
                   ),
                 ),
               ),
