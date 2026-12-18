@@ -12,11 +12,13 @@ import '../widgets/group_card.dart';
 import 'lan_webdav_dialog.dart';
 import 'settings_rows.dart';
 import 'settings_sections.dart';
+import 'webdav_view.dart';
 
 class WebDavCard extends StatelessWidget {
-  const WebDavCard({super.key, required this.store});
+  const WebDavCard({super.key, required this.store, required this.open});
 
   final LocalStore store;
+  final void Function(String title, WidgetBuilder body) open;
 
   Future<void> _openEditor(
     BuildContext context,
@@ -251,6 +253,17 @@ class WebDavCard extends StatelessWidget {
                     push: choice == 'push',
                   );
                 },
+              ),
+              SettingsTile(
+                title: tr('完整备份与恢复'),
+                subtitle: admin
+                    ? tr('手动上传或恢复所有用户、设置与记录')
+                    : adminOnly,
+                enabled: admin && !busy,
+                onTap: () => open(
+                  tr('WebDAV 完整备份与恢复'),
+                  (context) => WebDavView(store: store),
+                ),
               ),
             ],
           ],

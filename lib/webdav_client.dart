@@ -98,6 +98,57 @@ class WebDavClient {
     });
   }
 
+  Future<List<String>> listFiles() async {
+    config.validate();
+    return _withClient((client) async {
+      final response = await _send(
+        client,
+        'PROPFIND',
+        config.targetDirectoryUri(),
+        headers: const {
+          'Depth': '1',
+          'Content-Type': 'application/xml; charset=utf-8',
+        },
+        body: utf8.encode(
+          '<?xml version="1.0" encoding="utf-8"?>'
+          '<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>',
+        ),
+        readLimit: webDavMaxSyncBytes,
+      );
+      if (response.status == HttpStatus.notFound) return const <String>[];
+      _expectStatus(response.status, const {200, 207});
+      final bytes = response.body;
+      if (bytes == null) throw WebDavException(tr('WebDAV 目录列表过大'));
+      return _fileNames(utf8.decode(bytes));
+    });
+  }
+
+  List<String> _fileNames(String xml) {
+    final pattern = RegExp(
+      r'<(?:[A-Za-z][A-Za-z0-9_-]*:)?href\b[^>]*>([^<]+)</(?:[A-Za-z][A-Za-z0-9_-]*:)?href>',
+      caseSensitive: false,
+    );
+    final names = <String>{};
+    for (final match in pattern.allMatches(xml)) {
+      final raw = match.group(1)?.trim();
+      if (raw == null || raw.isEmpty || raw.endsWith('/')) continue;
+      final href = raw
+          .replaceAll('&amp;', '&')
+          .replaceAll('&lt;', '<')
+          .replaceAll('&gt;', '>')
+          .replaceAll('&quot;', '"')
+          .replaceAll('&apos;', "'");
+      final uri = Uri.tryParse(href);
+      if (uri == null) continue;
+      final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+      if (segments.isEmpty) continue;
+      final name = segments.last;
+      if (name.isEmpty || name == '.' || name == '..') continue;
+      names.add(name);
+    }
+    return names.toList();
+  }
+
   Future<WebDavDownload> download(
     String fileName, {
     String? ifNoneMatch,

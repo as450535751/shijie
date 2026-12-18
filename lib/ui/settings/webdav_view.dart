@@ -1,15 +1,13 @@
-import 'dart:convert';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../../app_build.dart';
+import '../../app_language.dart';
 import '../../core_bridge.dart';
 import '../../local_store.dart';
-import '../../webdav_backup.dart';
-import '../../webdav_settings.dart';
+import '../../webdav_sync.dart';
 import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
-import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
 
 class WebDavView extends StatefulWidget {
@@ -22,51 +20,48 @@ class WebDavView extends StatefulWidget {
 }
 
 class _WebDavViewState extends State<WebDavView> {
-  final _server = TextEditingController();
-  final _user = TextEditingController();
-  final _password = TextEditingController();
-  final _path = TextEditingController();
-  final _client = const WebDavClient();
   var _busy = false;
   var _filesLoaded = false;
+  var _started = false;
   List<String> _files = const [];
 
   @override
-  void initState() {
-    super.initState();
-    WebDavSettings.load().then((config) {
-      if (!mounted) return;
-      setState(() {
-        _server.text = config.server;
-        _user.text = config.user;
-        _password.text = config.password;
-        _path.text = config.path;
-      });
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    final controller = AppScope.of(context).webDavSync;
+    if (controller == null ||
+        !controller.configured ||
+        !widget.store.profile.admin) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_preload(controller));
     });
   }
 
-  @override
-  void dispose() {
-    _server.dispose();
-    _user.dispose();
-    _password.dispose();
-    _path.dispose();
-    super.dispose();
+  Future<void> _preload(WebDavSyncController controller) async {
+    try {
+      final files = await controller.listFullBackups();
+      if (!mounted) return;
+      setState(() {
+        _files = files;
+        _filesLoaded = true;
+      });
+    } catch (_) {}
   }
 
-  WebDavConfig get _config => WebDavConfig(
-    server: _server.text.trim(),
-    user: _user.text.trim(),
-    password: _password.text,
-    path: _path.text.trim(),
-  );
-
-  WebDavConfig _requireConfig() {
-    final config = _config;
-    if (config.server.isEmpty) throw AppFailure('请填写服务器地址');
-    if (config.user.isEmpty) throw AppFailure('请填写用户名');
-    if (config.password.isEmpty) throw AppFailure('请填写应用密码');
-    return config;
+  WebDavSyncController _requireController() {
+    final controller = AppScope.of(context).webDavSync;
+    if (controller == null) throw AppFailure(tr('WebDAV 服务不可用'));
+    if (!widget.store.profile.admin) {
+      throw AppFailure(tr('仅管理员可以备份或恢复完整数据'));
+    }
+    if (!controller.configured) {
+      throw AppFailure(tr('请先配置 WebDAV 云同步'));
+    }
+    return controller;
   }
 
   Future<void> _run(Future<String?> Function() task) async {
@@ -87,106 +82,72 @@ class _WebDavViewState extends State<WebDavView> {
     }
   }
 
-  String _join(String dir, String name) {
-    final prefix = dir.replaceAll(RegExp(r'/+$'), '');
-    return prefix.isEmpty ? name : '$prefix/$name';
-  }
-
-  Future<String?> _test() async {
-    final config = _requireConfig();
-    await WebDavSettings.save(config);
-    await _client.mkcol(
-      config.server,
-      config.path,
-      config.user,
-      config.password,
-    );
-    return '连接成功，认证通过';
-  }
-
   Future<String?> _backup() async {
-    final config = _requireConfig();
+    final controller = _requireController();
     final repository = AppScope.of(context).repository;
-    await WebDavSettings.save(config);
     final modules = [
       for (final module in await repository.modules()) module.id,
     ];
     final content = await widget.store.exportBackup(modules: modules);
     final now = DateTime.now();
     final stamp = now.toIso8601String();
-    final fileName = '$appSlug-backup-${stamp.substring(0, 10)}.json';
-    if (config.path.isNotEmpty) {
-      await _client.mkcol(
-        config.server,
-        config.path,
-        config.user,
-        config.password,
-      );
+    final fileName = WebDavSyncController.fullBackupFileName(now);
+    await controller.uploadFullBackup(fileName, content);
+    if (!mounted) return null;
+    if (_filesLoaded) {
+      final files = {..._files, fileName}.toList()
+        ..sort((a, b) => b.compareTo(a));
+      setState(() => _files = files);
     }
-    await _client.put(
-      config.server,
-      _join(config.path, fileName),
-      config.user,
-      config.password,
-      utf8.encode(content),
-    );
-    return '已备份到 WebDAV：$fileName（${stamp.substring(11, 19)}）';
+    return tr('已备份到 WebDAV：{0}（{1}）', [fileName, stamp.substring(11, 19)]);
   }
 
-  Future<List<String>> _listBackups(WebDavConfig config) async {
-    final names = await _client.propfind(
-      config.server,
-      config.path,
-      config.user,
-      config.password,
-    );
-    return names.where((name) {
-      final lower = name.toLowerCase();
-      return lower.endsWith('.json') && !lower.startsWith('sync-');
-    }).toList()..sort((a, b) => b.compareTo(a));
-  }
-
-  Future<String?> _refresh() async {
-    final config = _requireConfig();
-    await WebDavSettings.save(config);
-    final files = await _listBackups(config);
+  Future<String?> _reload() async {
+    final controller = _requireController();
+    final files = await controller.listFullBackups();
     if (!mounted) return null;
     setState(() {
       _files = files;
       _filesLoaded = true;
     });
-    return files.isEmpty ? '备份目录下没有可恢复的备份文件' : '找到 ${files.length} 个备份文件';
+    return files.isEmpty
+        ? tr('备份目录下没有可恢复的备份文件')
+        : tr('找到 {0} 个备份文件', [files.length]);
   }
 
   Future<String?> _restoreLatest() async {
-    final config = _requireConfig();
-    await WebDavSettings.save(config);
-    final files = await _listBackups(config);
-    if (files.isEmpty) throw AppFailure('备份目录下没有可恢复的备份文件');
+    final controller = _requireController();
+    final files = await controller.listFullBackups();
+    if (!mounted) return null;
+    setState(() {
+      _files = files;
+      _filesLoaded = true;
+    });
+    if (files.isEmpty) throw AppFailure(tr('备份目录下没有可恢复的备份文件'));
     return _restore(files.first);
   }
 
   Future<String?> _restore(String name) async {
-    final config = _requireConfig();
-    await WebDavSettings.save(config);
-    final bytes = await _client.get(
-      config.server,
-      _join(config.path, name),
-      config.user,
-      config.password,
-    );
-    final content = utf8.decode(bytes);
+    final controller = _requireController();
+    final content = await controller.downloadFullBackup(name);
     final data = widget.store.validateBackup(content);
     if (!mounted) return null;
+    final profiles = (data['profiles'] as List).length;
     final modules = (data['modules'] as List?)?.length ?? 0;
     final accepted = await _confirm(
-      title: '恢复备份？',
+      title: tr('恢复备份？'),
       message: [
-        '包含 ${(data['profiles'] as List).length} 个用户${modules > 0 ? '、$modules 个模块' : ''}。',
-        '设置项将被备份覆盖；追剧、观看记录、收藏与分组与本机合并，本机独有内容保留；已下载视频保留。',
-        '恢复后使用备份内的管理员密码登录${modules > 0 ? '，并可选择安装本机缺少的模块' : ''}。',
+        if (modules > 0)
+          tr('包含 {0} 个用户、{1} 个模块。', [profiles, modules])
+        else
+          tr('包含 {0} 个用户。', [profiles]),
+        tr('设置项将被备份覆盖；追剧、观看记录、收藏与分组与本机合并，本机独有内容保留；已下载视频保留。'),
+        if (modules > 0)
+          tr('恢复后使用备份内的管理员密码登录，并可选择安装本机缺少的模块。')
+        else
+          tr('恢复后使用备份内的管理员密码登录。'),
       ].join(),
-      action: '恢复',
+      action: tr('恢复'),
     );
     if (accepted != true || !mounted) return null;
     final navigator = Navigator.of(context);
@@ -210,7 +171,7 @@ class _WebDavViewState extends State<WebDavView> {
           child: TextButton(
             autofocus: true,
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
+            child: Text(tr('取消')),
           ),
         ),
         FocusRing(
@@ -240,52 +201,42 @@ class _WebDavViewState extends State<WebDavView> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final controller = AppScope.of(context).webDavSync;
+    final location = controller?.config.displayLocation ?? '';
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
         GroupCard(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-              child: FormTextField(
-                controller: _server,
-                url: true,
-                decoration: const InputDecoration(
-                  labelText: '服务器地址',
-                  hintText: 'https://dav.jianguoyun.com/dav/',
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-              child: FormTextField(
-                controller: _user,
-                decoration: const InputDecoration(
-                  labelText: '用户名',
-                  hintText: '坚果云账号邮箱',
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-              child: FormTextField(
-                controller: _password,
-                obscure: true,
-                decoration: const InputDecoration(
-                  labelText: '应用密码',
-                  helperText: '坚果云「账户信息 → 安全选项」里生成的应用密码',
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-              child: FormTextField(
-                controller: _path,
-                decoration: const InputDecoration(
-                  labelText: '备份目录',
-                  hintText: '/backups',
-                  helperText: '可留空，留空时上传到 WebDAV 根目录',
-                ),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 6,
+                children: [
+                  Text(
+                    tr('使用「WebDAV 云同步」中的服务器与目录'),
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                  if (location.isNotEmpty)
+                    Text(
+                      location,
+                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  Text(
+                    tr(
+                      '完整备份包含所有用户、偏好设置、收藏、追剧和观看记录；云同步只同步当前用户的追剧、历史和搜索。',
+                    ),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -293,8 +244,7 @@ class _WebDavViewState extends State<WebDavView> {
         const SizedBox(height: 12),
         GroupCard(
           children: [
-            _action('测试连接', Icons.wifi_tethering_rounded, _test),
-            _action('立即备份到 WebDAV', Icons.cloud_upload_outlined, _backup),
+            _action(tr('立即完整备份'), Icons.cloud_upload_outlined, _backup),
           ],
         ),
         const SizedBox(height: 12),
@@ -306,7 +256,7 @@ class _WebDavViewState extends State<WebDavView> {
                 children: [
                   Expanded(
                     child: Text(
-                      '从 WebDAV 恢复',
+                      tr('从 WebDAV 恢复'),
                       style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         fontSize: 18,
                         fontWeight: FontWeight.w700,
@@ -317,29 +267,33 @@ class _WebDavViewState extends State<WebDavView> {
                   FocusRing(
                     radius: 999,
                     child: TextButton(
-                      onPressed: _busy ? null : () => _run(_refresh),
-                      child: const Text('刷新列表'),
+                      onPressed: _busy ? null : () => _run(_reload),
+                      child: Text(tr('刷新列表')),
                     ),
                   ),
                 ],
               ),
             ),
-            _action('拉取最近备份', Icons.cloud_download_outlined, _restoreLatest),
+            _action(
+              tr('拉取最近备份'),
+              Icons.cloud_download_outlined,
+              _restoreLatest,
+            ),
             if (!_filesLoaded)
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: Text('点击「刷新列表」列出备份目录下的 .json 文件'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Text(tr('点击「刷新列表」列出备份目录下的完整备份文件')),
               )
             else if (_files.isEmpty)
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: Text('备份目录下没有 .json 文件'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Text(tr('备份目录下没有完整备份文件')),
               )
             else
               for (final name in _files)
                 SettingsTile(
                   title: name,
-                  subtitle: '点击恢复此备份',
+                  subtitle: tr('点击恢复此备份'),
                   onTap: _busy ? null : () => _run(() => _restore(name)),
                 ),
           ],

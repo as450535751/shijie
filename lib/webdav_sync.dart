@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'app_build.dart';
 import 'app_language.dart';
 import 'diary_service.dart';
 import 'local_store.dart';
@@ -12,6 +13,12 @@ import 'webdav_sync_data.dart';
 
 const _configKey = 'webdav.config';
 const _lastSyncKey = 'webdav.lastSyncAt';
+const _legacyConfigKeys = [
+  'webdavUrl',
+  'webdavUser',
+  'webdavPassword',
+  'webdavPath',
+];
 
 class WebDavSyncResult {
   const WebDavSyncResult({
@@ -88,10 +95,33 @@ class WebDavSyncController extends ChangeNotifier {
       } catch (_) {
         _config = const WebDavConfig();
       }
+    } else {
+      _loadLegacyConfig();
     }
     final lastMs = store.preferences.getInt(_lastSyncKey);
     if (lastMs != null && lastMs > 0) {
       _lastSyncAt = DateTime.fromMillisecondsSinceEpoch(lastMs);
+    }
+  }
+
+  void _loadLegacyConfig() {
+    final url = store.preferences.getString('webdavUrl')?.trim() ?? '';
+    if (url.isEmpty) return;
+    final migrated = WebDavConfig(
+      url: url,
+      directory: store.preferences.getString('webdavPath') ?? '',
+      username: store.preferences.getString('webdavUser') ?? '',
+      password: store.preferences.getString('webdavPassword') ?? '',
+      autoSync: false,
+    );
+    _config = migrated;
+    unawaited(_persistLegacyConfig(migrated));
+  }
+
+  Future<void> _persistLegacyConfig(WebDavConfig config) async {
+    await store.preferences.setString(_configKey, jsonEncode(config.toJson()));
+    for (final key in _legacyConfigKeys) {
+      await store.preferences.remove(key);
     }
   }
 
@@ -238,6 +268,62 @@ class WebDavSyncController extends ChangeNotifier {
     DiaryService.add('[WebDAV] 已用云端记录覆盖本机（$fileName）');
   });
 
+  static String fullBackupFileName(DateTime time) =>
+      '$appSlug-backup-${time.toIso8601String().substring(0, 10)}.json';
+
+  static bool _isFullBackupFile(String name) =>
+      name.startsWith('$appSlug-backup-') &&
+      name.endsWith('.json') &&
+      !name.contains('/') &&
+      !name.contains(r'\');
+
+  Future<void> uploadFullBackup(String fileName, String content) =>
+      _runExclusive(
+        () async {
+          _requireFullBackupReady();
+          if (!_isFullBackupFile(fileName)) {
+            throw WebDavException(tr('无效的备份文件名'));
+          }
+          await _clientFactory(_config).upload(fileName, content);
+        },
+        trackSync: false,
+        operation: '完整备份',
+      );
+
+  Future<List<String>> listFullBackups() => _runExclusive(
+    () async {
+      _requireFullBackupReady();
+      final names = await _clientFactory(_config).listFiles();
+      return names.where(_isFullBackupFile).toList()
+        ..sort((a, b) => b.compareTo(a));
+    },
+    trackSync: false,
+    operation: '读取完整备份列表',
+  );
+
+  Future<String> downloadFullBackup(String fileName) => _runExclusive(
+    () async {
+      _requireFullBackupReady();
+      if (!_isFullBackupFile(fileName)) {
+        throw WebDavException(tr('无效的备份文件名'));
+      }
+      final downloaded = await _clientFactory(_config).download(fileName);
+      if (downloaded.notFound || downloaded.content == null) {
+        throw WebDavException(tr('云端备份文件不存在'));
+      }
+      return downloaded.content!;
+    },
+    trackSync: false,
+    operation: '读取完整备份',
+  );
+
+  void _requireFullBackupReady() {
+    _requireReady();
+    if (!store.profile.admin) {
+      throw StateError(tr('仅管理员可以备份或恢复完整数据'));
+    }
+  }
+
   Future<void> _autoSync() async {
     if (_syncing || !_canAutoSync) return;
     try {
@@ -250,7 +336,11 @@ class WebDavSyncController extends ChangeNotifier {
     if (!_config.configured) throw StateError(tr('请先配置 WebDAV 服务器'));
   }
 
-  Future<T> _runExclusive<T>(Future<T> Function() action) async {
+  Future<T> _runExclusive<T>(
+    Future<T> Function() action, {
+    bool trackSync = true,
+    String operation = '同步',
+  }) async {
     while (_active != null) {
       await _active;
       if (_disposed) throw StateError(tr('同步服务已关闭'));
@@ -261,11 +351,11 @@ class WebDavSyncController extends ChangeNotifier {
     _notify();
     try {
       final result = await action();
-      _lastError = null;
+      if (trackSync) _lastError = null;
       return result;
     } catch (failure) {
-      _lastError = '$failure';
-      DiaryService.add('[WebDAV] 同步失败：$failure');
+      if (trackSync) _lastError = '$failure';
+      DiaryService.add('[WebDAV] $operation失败：$failure');
       rethrow;
     } finally {
       _syncing = false;

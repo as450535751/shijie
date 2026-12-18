@@ -1300,6 +1300,34 @@ const englishTexts = <String, String>{
   '请先配置 WebDAV 服务器': 'Configure a WebDAV server first',
   '同步服务已关闭': 'Sync service has been closed',
   '云端同步文件过大': 'Cloud sync file is too large',
+  '完整备份与恢复': 'Full backup and restore',
+  'WebDAV 完整备份与恢复': 'WebDAV full backup and restore',
+  '手动上传或恢复所有用户、设置与记录':
+      'Manually upload or restore all users, settings and records',
+  '使用「WebDAV 云同步」中的服务器与目录':
+      'Uses the server and folder from WebDAV cloud sync',
+  '完整备份包含所有用户、偏好设置、收藏、追剧和观看记录；云同步只同步当前用户的追剧、历史和搜索。':
+      'Full backups include all users, preferences, favorites, follows and watch history; cloud sync only syncs the current user\'s follows, history and searches.',
+  '立即完整备份': 'Back up everything now',
+  '从 WebDAV 恢复': 'Restore from WebDAV',
+  '刷新列表': 'Refresh list',
+  '拉取最近备份': 'Restore latest backup',
+  '点击「刷新列表」列出备份目录下的完整备份文件':
+      'Tap "Refresh list" to show full backups in the folder',
+  '备份目录下没有完整备份文件': 'No full backups found in the folder',
+  '备份目录下没有可恢复的备份文件': 'No restorable backups found in the folder',
+  '点击恢复此备份': 'Tap to restore this backup',
+  '找到 {0} 个备份文件': 'Found {0} backup files',
+  '已备份到 WebDAV：{0}（{1}）': 'Backed up to WebDAV: {0} ({1})',
+  '设置项将被备份覆盖；追剧、观看记录、收藏与分组与本机合并，本机独有内容保留；已下载视频保留。':
+      'Settings will be replaced by the backup; follows, watch history, favorites and groups are merged with local data, keeping local-only items; downloaded videos are kept.',
+  '仅管理员可以备份或恢复完整数据':
+      'Only the admin can back up or restore all user data',
+  'WebDAV 服务不可用': 'WebDAV service is unavailable',
+  '请先配置 WebDAV 云同步': 'Configure WebDAV cloud sync first',
+  '无效的备份文件名': 'Invalid backup file name',
+  '云端备份文件不存在': 'Cloud backup file not found',
+  'WebDAV 目录列表过大': 'WebDAV folder listing is too large',
   '云端同步文件编码无效': 'Cloud sync file encoding is invalid',
   '同步数据超过 8 MiB 上限，请先整理记录':
       'Sync data exceeds the 8 MiB limit. Clean up records first',

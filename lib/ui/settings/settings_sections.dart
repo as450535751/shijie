@@ -34,7 +34,6 @@ import 'proxy_options.dart';
 import 'settings_rows.dart';
 import 'player_bindings_settings.dart';
 import 'storage_view.dart';
-import 'webdav_view.dart';
 import 'webdav_card.dart';
 
 enum SettingsGroup {
@@ -1057,17 +1056,7 @@ class SettingsSection extends StatelessWidget {
   }
 
   List<Widget> _backup(BuildContext context) => [
-    WebDavCard(store: store),
-    SettingsCard(
-      children: [
-        SettingsTile(
-          title: 'WebDAV 手动备份与恢复',
-          subtitle: '手动保存或恢复用户、设置和观看记录的完整备份',
-          onTap: () =>
-              open('WebDAV 备份与恢复', (context) => WebDavView(store: store)),
-        ),
-      ],
-    ),
+    WebDavCard(store: store, open: open),
     _BackupCard(store: store),
   ];
 

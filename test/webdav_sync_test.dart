@@ -37,6 +37,28 @@ class _FakeWebDavServer {
 
   Future<void> close() => _server.close(force: true);
 
+  String _listing(String prefix) {
+    final entries = <String>[
+      '<d:response><d:href>$prefix</d:href></d:response>',
+    ];
+    for (final collection in collections) {
+      if (collection == prefix || !collection.startsWith(prefix)) continue;
+      final rest = collection.substring(prefix.length);
+      if (rest.endsWith('/') &&
+          !rest.substring(0, rest.length - 1).contains('/')) {
+        entries.add('<d:response><d:href>$collection</d:href></d:response>');
+      }
+    }
+    for (final path in files.keys) {
+      if (!path.startsWith(prefix)) continue;
+      final rest = path.substring(prefix.length);
+      if (rest.contains('/')) continue;
+      entries.add('<d:response><d:href>$path</d:href></d:response>');
+    }
+    return '<?xml version="1.0" encoding="utf-8"?>'
+        '<d:multistatus xmlns:d="DAV:">${entries.join()}</d:multistatus>';
+  }
+
   bool _authorized(HttpRequest request) {
     final expected =
         'Basic ${base64Encode(utf8.encode('$username:$password'))}';
@@ -54,10 +76,18 @@ class _FakeWebDavServer {
     final reqPath = request.uri.path;
     switch (request.method) {
       case 'PROPFIND':
+        await request.drain<void>();
         final normalized = reqPath.endsWith('/') ? reqPath : '$reqPath/';
-        request.response.statusCode = collections.contains(normalized)
-            ? 207
-            : HttpStatus.notFound;
+        final exists = collections.contains(normalized);
+        request.response.statusCode = exists ? 207 : HttpStatus.notFound;
+        if (exists && request.headers.value('depth') == '1') {
+          request.response.headers.contentType = ContentType(
+            'application',
+            'xml',
+            charset: 'utf-8',
+          );
+          request.response.write(_listing(normalized));
+        }
         await request.response.close();
       case 'MKCOL':
         final normalized = reqPath.endsWith('/') ? reqPath : '$reqPath/';
@@ -192,6 +222,109 @@ void main() {
       );
     },
   );
+
+  test('WebDavClient lists files with Depth 1 and ignores folders', () async {
+    final server = await _FakeWebDavServer.start();
+    addTearDown(server.close);
+    final client = WebDavClient(
+      WebDavConfig(
+        url: server.baseUrl,
+        directory: 'guoapp',
+        username: 'alice',
+        password: 'secret',
+      ),
+    );
+    await client.testConnection();
+    server.collections.add('/dav/guoapp/sub/');
+    await client.upload('sync-default.json', '{"a":1}');
+    await client.upload('shijie-backup-2026-12-18.json', '{"b":2}');
+    final names = await client.listFiles();
+    expect(
+      names,
+      containsAll(['sync-default.json', 'shijie-backup-2026-12-18.json']),
+    );
+    expect(names, isNot(contains('sub')));
+    expect(names, isNot(contains('guoapp')));
+  });
+
+  test(
+    'full backup upload, list and download share the cloud sync config',
+    () async {
+      final server = await _FakeWebDavServer.start();
+      addTearDown(server.close);
+      final store = await _newStore();
+      final sync = WebDavSyncController(
+        store,
+        startDelay: const Duration(hours: 1),
+      );
+      addTearDown(sync.dispose);
+      await sync.saveConfig(
+        WebDavConfig(
+          url: server.baseUrl,
+          directory: 'shijie',
+          username: 'alice',
+          password: 'secret',
+          autoSync: false,
+        ),
+      );
+      final show = drama('backup');
+      await store.toggleFavorite(show);
+      final content = await store.exportBackup(modules: const ['hongguo']);
+      const first = 'shijie-backup-2026-12-18.json';
+      const second = 'shijie-backup-2026-12-19.json';
+      await sync.uploadFullBackup(first, content);
+      await sync.uploadFullBackup(second, content);
+      final client = WebDavClient(sync.config);
+      await client.upload('notes.json', '{}');
+      await client.upload('sync-default.json', '{}');
+
+      expect(await sync.listFullBackups(), [second, first]);
+      expect(await sync.downloadFullBackup(first), content);
+      await expectLater(
+        sync.downloadFullBackup('notes.json'),
+        throwsA(isA<WebDavException>()),
+      );
+      await expectLater(
+        sync.downloadFullBackup('shijie-backup-2099-01-01.json'),
+        throwsA(isA<WebDavException>()),
+      );
+
+      final restored = await _newStore();
+      await restored.importBackup(
+        await sync.downloadFullBackup(second),
+        merge: true,
+      );
+      expect(restored.favorites.map((item) => item.id), contains(show.id));
+    },
+  );
+
+  test('legacy manual WebDAV settings migrate into the shared config', () async {
+    final store = await openStore({
+      'webdavUrl': 'https://dav.example.com/dav/',
+      'webdavUser': 'alice',
+      'webdavPassword': 'secret',
+      'webdavPath': 'backups',
+    });
+    final sync = WebDavSyncController(
+      store,
+      startDelay: const Duration(hours: 1),
+    );
+    addTearDown(sync.dispose);
+
+    expect(sync.configured, isTrue);
+    expect(sync.config.url, 'https://dav.example.com/dav/');
+    expect(sync.config.directory, 'backups');
+    expect(sync.config.username, 'alice');
+    expect(sync.config.password, 'secret');
+    expect(sync.config.autoSync, isFalse);
+
+    await Future<void>.delayed(Duration.zero);
+    expect(store.preferences.getString('webdav.config'), isNotNull);
+    expect(store.preferences.getString('webdavUrl'), isNull);
+    expect(store.preferences.getString('webdavUser'), isNull);
+    expect(store.preferences.getString('webdavPassword'), isNull);
+    expect(store.preferences.getString('webdavPath'), isNull);
+  });
 
   test(
     'two devices bidirectionally merge follows, unfollows, states and watch history',
