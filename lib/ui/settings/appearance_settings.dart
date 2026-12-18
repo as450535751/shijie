@@ -6,7 +6,9 @@ import '../../header_preferences.dart';
 import '../../local_store.dart';
 import '../../theme_color.dart';
 import '../app_scope.dart';
+import '../shell/navigation_dock.dart';
 import '../theme/motion.dart';
+import '../widgets/frosted_header.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/group_card.dart';
 import '../widgets/motion/motion_widgets.dart';
@@ -186,135 +188,8 @@ class AppearanceSettings extends StatelessWidget {
             ),
           ],
         ),
-        GroupCard(
-          children: [
-            SettingsTile(
-              title: tr('底栏样式'),
-              subtitle: store.dockPreferences.style == DockStyle.classic
-                  ? tr('传统')
-                  : tr('悬浮'),
-              onTap: () async {
-                final selection = await showOptionDialog(
-                  context,
-                  title: tr('底栏样式'),
-                  options: {'floating': tr('悬浮'), 'classic': tr('传统')},
-                  selected: store.dockPreferences.style.name,
-                );
-                if (selection != null && context.mounted) {
-                  await saveSetting(
-                    context,
-                    () => store.setDockPreferences(
-                      store.dockPreferences.copyWith(
-                        style: selection == 'classic'
-                            ? DockStyle.classic
-                            : DockStyle.floating,
-                      ),
-                    ),
-                  );
-                }
-              },
-            ),
-            const Divider(indent: 16, endIndent: 16),
-            SettingsTile(
-              title: tr('底栏材质'),
-              subtitle: switch (store.dockPreferences.material) {
-                DockMaterial.solid => tr('纯色'),
-                DockMaterial.frosted => tr('磨砂'),
-                DockMaterial.liquidGlass => tr('液态玻璃'),
-              },
-              onTap: () async {
-                final selection = await showOptionDialog(
-                  context,
-                  title: tr('底栏材质'),
-                  options: {
-                    'solid': tr('纯色'),
-                    'frosted': tr('磨砂'),
-                    'liquidGlass': tr('液态玻璃'),
-                  },
-                  selected: store.dockPreferences.material.name,
-                );
-                if (selection != null && context.mounted) {
-                  final material = DockMaterial.values.asNameMap()[selection] ??
-                      DockMaterial.liquidGlass;
-                  await saveSetting(
-                    context,
-                    () => store.setDockPreferences(
-                      store.dockPreferences.copyWith(material: material),
-                    ),
-                  );
-                }
-              },
-            ),
-            const Divider(indent: 16, endIndent: 16),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: SliderTile(
-                title: tr('底栏不透明度'),
-                subtitle: tr('0% 为完全透明，各材质分别记忆'),
-                value: store.dockPreferences.opacity,
-                min: dockOpacityMin,
-                max: dockOpacityMax,
-                onChanged: (value) => saveSetting(
-                  context,
-                  () => store.setDockPreferences(
-                    store.dockPreferences.withOpacity(value),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-        GroupCard(
-          children: [
-            SettingsTile(
-              title: tr('顶栏样式'),
-              subtitle: store.headerPreferences.style ==
-                      HeaderStyle.frostedGradient
-                  ? tr('渐变磨砂')
-                  : tr('纯色'),
-              onTap: () async {
-                final selection = await showOptionDialog(
-                  context,
-                  title: tr('顶栏样式'),
-                  options: {
-                    'frostedGradient': tr('渐变磨砂'),
-                    'solid': tr('纯色'),
-                  },
-                  selected: store.headerPreferences.style.name,
-                );
-                if (selection != null && context.mounted) {
-                  await saveSetting(
-                    context,
-                    () => store.setHeaderPreferences(
-                      store.headerPreferences.copyWith(
-                        style: selection == 'solid'
-                            ? HeaderStyle.solid
-                            : HeaderStyle.frostedGradient,
-                      ),
-                    ),
-                  );
-                }
-              },
-            ),
-            const Divider(indent: 16, endIndent: 16),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: SliderTile(
-                title: tr('顶栏不透明度'),
-                subtitle: tr('仅追剧和历史页的渐变磨砂顶栏生效'),
-                value: store.headerPreferences.opacity,
-                min: headerOpacityMin,
-                max: headerOpacityMax,
-                onChanged: (value) => saveSetting(
-                  context,
-                  () => store.setHeaderPreferences(
-                    store.headerPreferences.copyWith(opacity: value),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
+        _DockSection(store: store),
+        _HeaderSection(store: store),
         GroupCard(
           children: [
             SwitchTile(
@@ -503,6 +378,555 @@ class _Swatch extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+
+class _DockSection extends StatefulWidget {
+  const _DockSection({required this.store});
+
+  final LocalStore store;
+
+  @override
+  State<_DockSection> createState() => _DockSectionState();
+}
+
+class _DockSectionState extends State<_DockSection> {
+  int _previewIndex = 0;
+  double? _draftOpacity;
+
+  void _save(DockPreferences next) {
+    saveSetting(context, () => widget.store.setDockPreferences(next));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final prefs = widget.store.dockPreferences;
+    final frostedSkin = widget.store.frostedSkin;
+    final material = frostedSkin ? prefs.material : DockMaterial.solid;
+    final opacity = prefs.opacityFor(material);
+    final previewPrefs = _draftOpacity == null
+        ? prefs
+        : prefs.withOpacity(_draftOpacity!, material);
+    final destinations = [
+      NavigationDestination(
+        icon: const Icon(Icons.explore_outlined),
+        selectedIcon: const Icon(Icons.explore),
+        label: tr('发现'),
+      ),
+      NavigationDestination(
+        icon: const Icon(Icons.bookmark_border_rounded),
+        selectedIcon: const Icon(Icons.bookmark_rounded),
+        label: tr('追剧'),
+      ),
+      if (widget.store.historyTab)
+        NavigationDestination(
+          icon: const Icon(Icons.history_rounded),
+          selectedIcon: const Icon(Icons.history_rounded),
+          label: tr('历史'),
+        ),
+      NavigationDestination(
+        icon: const Icon(Icons.person_outline_rounded),
+        selectedIcon: const Icon(Icons.person_rounded),
+        label: tr('我的'),
+      ),
+    ];
+    final selectedIndex = _previewIndex.clamp(0, destinations.length - 1);
+    return GroupCard(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Semantics(
+              header: true,
+              child: Text(tr('底栏'), style: text.titleMedium),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: _DockPreview(
+            preferences: previewPrefs,
+            frostedSkin: frostedSkin,
+            destinations: destinations,
+            selectedIndex: selectedIndex,
+            onSelected: (index) => setState(() => _previewIndex = index),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            spacing: 8,
+            children: [
+              Expanded(
+                child: _MaterialButton(
+                  label: tr('悬浮'),
+                  selected: prefs.style == DockStyle.floating,
+                  onTap: () {
+                    setState(() => _draftOpacity = null);
+                    _save(prefs.copyWith(style: DockStyle.floating));
+                  },
+                ),
+              ),
+              Expanded(
+                child: _MaterialButton(
+                  label: tr('传统'),
+                  selected: prefs.style == DockStyle.classic,
+                  onTap: () {
+                    setState(() => _draftOpacity = null);
+                    _save(prefs.copyWith(style: DockStyle.classic));
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Row(
+            spacing: 8,
+            children: [
+              for (final option in const [
+                (DockMaterial.solid, '纯色'),
+                (DockMaterial.frosted, '磨砂'),
+                (DockMaterial.liquidGlass, '液态玻璃'),
+              ])
+                Expanded(
+                  child: _MaterialButton(
+                    label: tr(option.$2),
+                    selected: material == option.$1,
+                    enabled:
+                        frostedSkin || option.$1 == DockMaterial.solid,
+                    onTap: () {
+                      setState(() => _draftOpacity = null);
+                      _save(prefs.copyWith(material: option.$1));
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (!frostedSkin)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: Text(
+              tr('未开启毛玻璃皮肤时底栏使用纯色，开启后可使用磨砂与液态玻璃'),
+              style: text.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        SliderTile(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          title: tr('底栏不透明度'),
+          subtitle: tr('0% 为完全透明，各材质分别记忆'),
+          value: opacity,
+          min: dockOpacityMin,
+          max: dockOpacityMax,
+          divisions: 80,
+          label: (value) => '${(value * 100).round()}%',
+          onPreview: (value) => setState(() => _draftOpacity = value),
+          onChanged: (value) => _save(prefs.withOpacity(value, material)),
+        ),
+      ],
+    );
+  }
+}
+
+class _DockPreview extends StatelessWidget {
+  const _DockPreview({
+    required this.preferences,
+    required this.frostedSkin,
+    required this.destinations,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
+
+  final DockPreferences preferences;
+  final bool frostedSkin;
+  final List<NavigationDestination> destinations;
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final cards = [
+      (
+        const [Color(0xFFFF7A59), Color(0xFFFFB26B)],
+        const [Color(0xFF8E3B2E), Color(0xFFB85B3F)],
+      ),
+      (
+        const [Color(0xFF4E89FF), Color(0xFF7FD6FF)],
+        const [Color(0xFF284980), Color(0xFF3E6BA3)],
+      ),
+      (
+        const [Color(0xFF56C596), Color(0xFFA7E9AF)],
+        const [Color(0xFF29664E), Color(0xFF3B8568)],
+      ),
+      (
+        const [Color(0xFFB36BFF), Color(0xFFFF8EC7)],
+        const [Color(0xFF5C338A), Color(0xFF85446C)],
+      ),
+    ];
+
+    return Container(
+      height: 116,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8,
+              children: [
+                for (final palette in cards)
+                  Expanded(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(10),
+                        ),
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: dark ? palette.$2 : palette.$1,
+                        ),
+                      ),
+                      child: Align(
+                        alignment: const Alignment(0, .25),
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 10),
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: .35),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: NavigationDock(
+              preview: true,
+              preferences: preferences,
+              frostedSkin: frostedSkin,
+              selectedIndex: selectedIndex,
+              onSelected: onSelected,
+              destinations: destinations,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeaderSection extends StatefulWidget {
+  const _HeaderSection({required this.store});
+
+  final LocalStore store;
+
+  @override
+  State<_HeaderSection> createState() => _HeaderSectionState();
+}
+
+class _HeaderSectionState extends State<_HeaderSection> {
+  double? _draftOpacity;
+
+  void _save(HeaderPreferences next) {
+    saveSetting(context, () => widget.store.setHeaderPreferences(next));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final prefs = widget.store.headerPreferences;
+    final previewPrefs = _draftOpacity == null
+        ? prefs
+        : prefs.copyWith(opacity: _draftOpacity);
+    return GroupCard(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Semantics(
+              header: true,
+              child: Text(tr('顶栏'), style: text.titleMedium),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: _HeaderPreview(preferences: previewPrefs),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+          child: Row(
+            spacing: 8,
+            children: [
+              for (final option in const [
+                (HeaderStyle.solid, '纯色'),
+                (HeaderStyle.frostedGradient, '渐变磨砂'),
+              ])
+                Expanded(
+                  child: _MaterialButton(
+                    label: tr(option.$2),
+                    selected: prefs.style == option.$1,
+                    onTap: () {
+                      setState(() => _draftOpacity = null);
+                      _save(prefs.copyWith(style: option.$1));
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (prefs.style == HeaderStyle.frostedGradient)
+          SliderTile(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+            title: tr('顶栏不透明度'),
+            subtitle: tr('仅追剧和历史页的渐变磨砂顶栏生效'),
+            value: prefs.opacity,
+            min: headerOpacityMin,
+            max: headerOpacityMax,
+            divisions: 80,
+            label: (value) => '${(value * 100).round()}%',
+            onPreview: (value) => setState(() => _draftOpacity = value),
+            onChanged: (value) => _save(prefs.copyWith(opacity: value)),
+          ),
+      ],
+    );
+  }
+}
+
+class _HeaderPreview extends StatelessWidget {
+  const _HeaderPreview({required this.preferences});
+
+  final HeaderPreferences preferences;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final surface = theme.scaffoldBackgroundColor;
+    final dark = colors.brightness == Brightness.dark;
+    final frosted = preferences.style == HeaderStyle.frostedGradient;
+    final cards = [
+      (
+        const [Color(0xFFFF7A59), Color(0xFFFFB26B)],
+        const [Color(0xFF8E3B2E), Color(0xFFB85B3F)],
+      ),
+      (
+        const [Color(0xFF4E89FF), Color(0xFF7FD6FF)],
+        const [Color(0xFF284980), Color(0xFF3E6BA3)],
+      ),
+      (
+        const [Color(0xFF56C596), Color(0xFFA7E9AF)],
+        const [Color(0xFF29664E), Color(0xFF3B8568)],
+      ),
+      (
+        const [Color(0xFFB36BFF), Color(0xFFFF8EC7)],
+        const [Color(0xFF5C338A), Color(0xFF85446C)],
+      ),
+    ];
+
+    final bar = SizedBox(
+      height: 46,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                tr('追剧'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: colors.onSurface,
+                ),
+              ),
+            ),
+            Text(
+              tr('刷新'),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: colors.primary,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Text(
+              tr('编辑'),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: colors.primary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final grid = Padding(
+      padding: EdgeInsets.fromLTRB(10, frosted ? 0 : 8, 10, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          for (final palette in cards)
+            Expanded(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: frosted
+                      ? const BorderRadius.vertical(bottom: Radius.circular(10))
+                      : BorderRadius.circular(10),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: dark ? palette.$2 : palette.$1,
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      Container(
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: .38),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                      Container(
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: .28),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    return Container(
+      height: 124,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: frosted
+          ? Stack(
+              fit: StackFit.expand,
+              children: [
+                grid,
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: FrostedPageHeader(
+                    topInset: 0,
+                    opacity: preferences.opacity,
+                    feather: 18,
+                    child: bar,
+                  ),
+                ),
+              ],
+            )
+          : Column(
+              children: [
+                ColoredBox(color: surface, child: bar),
+                Expanded(child: grid),
+              ],
+            ),
+    );
+  }
+}
+
+class _MaterialButton extends StatelessWidget {
+  const _MaterialButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.enabled = true,
+  });
+
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final foreground = selected
+        ? colors.onPrimaryContainer
+        : enabled
+        ? colors.onSurfaceVariant
+        : colors.onSurfaceVariant.withValues(alpha: .45);
+    return Semantics(
+      selected: selected,
+      button: true,
+      enabled: enabled,
+      child: FocusRing(
+        radius: 12,
+        child: Material(
+          color: selected ? colors.primaryContainer : colors.surfaceContainerLow,
+          animationDuration: Duration.zero,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(
+              color: selected ? colors.primary : colors.outlineVariant,
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: enabled ? onTap : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: foreground,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

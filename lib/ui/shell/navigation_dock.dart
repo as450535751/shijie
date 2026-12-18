@@ -51,7 +51,10 @@ class NavigationDock extends StatefulWidget {
 class _NavigationDockState extends State<NavigationDock>
     with SingleTickerProviderStateMixin {
   static const _inset = 4.0;
-  bool get _isLiquid => widget.preferences.material == DockMaterial.liquidGlass;
+  DockMaterial get _material => widget.frostedSkin
+      ? widget.preferences.material
+      : DockMaterial.solid;
+  bool get _isLiquid => _material == DockMaterial.liquidGlass;
   late final _motion = DockMotion(this, widget.selectedIndex, liquid: _isLiquid)
     ..addListener(_syncHighlight);
   late int _highlighted = widget.selectedIndex;
@@ -92,7 +95,8 @@ class _NavigationDockState extends State<NavigationDock>
   @override
   void didUpdateWidget(NavigationDock oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.preferences.material != oldWidget.preferences.material) {
+    if (widget.preferences.material != oldWidget.preferences.material ||
+        widget.frostedSkin != oldWidget.frostedSkin) {
       _motion.setLiquid(_isLiquid);
     }
     if (widget.preferences.style != oldWidget.preferences.style ||
@@ -230,10 +234,8 @@ class _NavigationDockState extends State<NavigationDock>
         lift: lift,
         touch: _touch - Offset(pull, 0),
         leftEdge: leftEdge,
-        material: widget.frostedSkin
-            ? widget.preferences.material
-            : DockMaterial.solid,
-        opacity: widget.frostedSkin ? widget.preferences.opacity : 1.0,
+        material: _material,
+        opacity: widget.preferences.opacityFor(_material),
         child: buttons,
       ),
     );
@@ -246,15 +248,12 @@ class _NavigationDockState extends State<NavigationDock>
     final padding = widget.preview
         ? EdgeInsets.zero
         : media.padding.copyWith(top: 0, bottom: widget.bottomInset);
-    final frosted =
-        widget.frostedSkin &&
-        widget.preferences.material == DockMaterial.frosted;
+    final frosted = _material == DockMaterial.frosted;
     final opacity =
         media.highContrast ||
-            !widget.frostedSkin ||
             (frosted && !TickerMode.valuesOf(context).enabled)
         ? 1.0
-        : widget.preferences.opacity;
+        : widget.preferences.opacityFor(_material);
     final bar = Theme(
       data: theme.copyWith(splashFactory: NoSplash.splashFactory),
       child: NavigationBar(

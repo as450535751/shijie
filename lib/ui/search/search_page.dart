@@ -19,6 +19,7 @@ import '../../webview_bridge.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../settings/settings_page.dart';
+import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../widgets/category_tabs.dart';
@@ -501,10 +502,29 @@ class _SearchPageState extends State<SearchPage> {
           : null,
     );
     final colors = Theme.of(context).colorScheme;
+    final wide = widget.store.searchWideLayout;
     final searchBar = Row(
       spacing: 4,
       children: [
         Expanded(child: field),
+        IconButton(
+          tooltip: tr('宽图布局'),
+          isSelected: wide,
+          icon: const Icon(Icons.grid_view_rounded, size: 22),
+          selectedIcon: const Icon(Icons.view_module_rounded, size: 22),
+          style: IconButton.styleFrom(
+            foregroundColor: wide ? colors.primary : colors.onSurfaceVariant,
+            backgroundColor: wide ? colors.primaryContainer : null,
+          ),
+          onPressed: () async {
+            final next = !widget.store.searchWideLayout;
+            await saveSetting(
+              context,
+              () => widget.store.setSearchWideLayout(next),
+            );
+            if (mounted) setState(() {});
+          },
+        ),
         IconButton(
           tooltip: tr('精确搜索'),
           isSelected: _exact,
@@ -927,6 +947,7 @@ class _SearchPageState extends State<SearchPage> {
                 sliver: DramaSliverGrid(
                   width: constraints.maxWidth - inset * 2,
                   items: items,
+                  wideCovers: widget.store.searchWideLayout,
                   watchedOf: (drama) => widget.store.watched(drama.id) != null,
                   autofocus: television,
                   onOpen: _open,
@@ -1076,6 +1097,7 @@ class _SearchPageState extends State<SearchPage> {
             sliver: DramaSliverGrid(
               width: constraints.maxWidth - inset * 2,
               items: displayed,
+              wideCovers: widget.store.searchWideLayout,
               autofocus: television,
               subtitleOf: (drama) {
                 final siteName = SourceSite.byId(drama.source).name;

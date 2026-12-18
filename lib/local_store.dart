@@ -872,6 +872,7 @@ class LocalStore extends ChangeNotifier {
   bool get historyTab => _flag('historyTab', true);
   bool get mineHistory => _flag('mineHistory', false);
   bool get exploreBanner => _flag('exploreBanner', true);
+  bool get searchWideLayout => _flag('searchWideLayout', false);
 
   bool hideExploreGridSubtitle(String source) {
     final hidden = _map(_settings['sourceGridSubtitleHidden']);
@@ -1195,6 +1196,8 @@ class LocalStore extends ChangeNotifier {
   Future<void> setHistoryTab(bool value) => _setting('historyTab', value);
   Future<void> setMineHistory(bool value) => _setting('mineHistory', value);
   Future<void> setExploreBanner(bool value) => _setting('exploreBanner', value);
+  Future<void> setSearchWideLayout(bool value) =>
+      _setting('searchWideLayout', value);
   Future<void> setHideExploreGridSubtitle(String source, bool value) {
     final epoch = _epoch;
     return _queue(() async {
