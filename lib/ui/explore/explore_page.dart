@@ -600,11 +600,13 @@ class ExplorePageState extends State<ExplorePage> {
       final layout = store.exploreLayout(_explore?.source?.id ?? '');
       final wideCovers = layout == ExploreLayout.wideGrid;
       final grid = layout == ExploreLayout.grid || wideCovers;
+      final waterfall = layout == ExploreLayout.waterfall;
       return DramaGridSkeleton(
         key: const ValueKey('loading'),
         padding: EdgeInsets.fromLTRB(inset, desktop ? 20 : 12, inset, 0),
         showSubtitle:
-            !grid || !store.hideExploreGridSubtitle(_explore?.source?.id ?? ''),
+            !(grid || waterfall) ||
+            !store.hideExploreGridSubtitle(_explore?.source?.id ?? ''),
         columns: grid ? store.exploreLayoutColumns(layout) : 0,
         wideCovers: wideCovers,
       );
@@ -665,7 +667,9 @@ class ExplorePageState extends State<ExplorePage> {
     final columns = store.exploreLayoutColumns(current);
     final hidden = store.hideExploreGridSubtitle(source);
     final togglesSubtitle =
-        current == ExploreLayout.grid || current == ExploreLayout.wideGrid;
+        current == ExploreLayout.grid ||
+        current == ExploreLayout.wideGrid ||
+        current == ExploreLayout.waterfall;
     final jump = _jumpInfo();
     final chosen = await showChoicePanel<ExploreLayout>(
       context: context,
@@ -942,6 +946,9 @@ class ExplorePageState extends State<ExplorePage> {
           showScore: showScore,
           exploreBlur: true,
           subtitleOf: subtitleOf,
+          showSubtitle: !store.hideExploreGridSubtitle(
+            explore.source?.id ?? '',
+          ),
           columns: store.exploreLayoutColumns(layout),
           onOpen: (drama) => _open(drama, tab),
           onMore: onMore,
@@ -1032,6 +1039,7 @@ class ExplorePageState extends State<ExplorePage> {
           ..width = width
           ..layout = layout
           ..columns = chosenColumns
+          ..subtitle = subtitle
           ..grid = grid;
         final splitIndex = items.indexWhere((item) => item.id == view.splitId);
         final centered = view.centered && splitIndex >= 0;
@@ -1242,6 +1250,7 @@ class _ExploreViewport {
   double height = 0;
   double width = 0;
   int columns = 0;
+  bool subtitle = true;
   ExploreLayout layout = ExploreLayout.grid;
   SliverGridDelegateWithFixedCrossAxisCount? grid;
 
@@ -1281,6 +1290,7 @@ class _ExploreViewport {
         columns,
         extent,
         items.sublist(index, end),
+        subtitle,
       );
     }
     return exploreListPageCapacity(extent, rendered.rowStarts);

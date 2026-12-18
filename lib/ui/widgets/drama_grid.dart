@@ -1120,6 +1120,7 @@ class DramaSliverWaterfall extends StatelessWidget {
     this.exploreBlur = false,
     this.subtitleOf,
     this.columns = 0,
+    this.showSubtitle = true,
   });
 
   final double width;
@@ -1132,6 +1133,7 @@ class DramaSliverWaterfall extends StatelessWidget {
   final bool showScore;
   final bool exploreBlur;
   final String? Function(Drama drama)? subtitleOf;
+  final bool showSubtitle;
 
   /// 自定义列数；0 表示自动。
   final int columns;
@@ -1158,10 +1160,15 @@ class DramaSliverWaterfall extends StatelessWidget {
     BuildContext context,
     Drama drama,
     double columnWidth,
+    bool showSubtitle,
   ) {
     final lines = _titleLines(context, drama.title, columnWidth);
     final aspect = CoverAspectCache.of(drama.id) ?? waterfallCoverAspect;
-    return columnWidth / aspect + 4 + lines * 20 + 20 + _gap;
+    return columnWidth / aspect +
+        4 +
+        lines * 20 +
+        (showSubtitle ? 20 : 0) +
+        _gap;
   }
 
   static int capacityFor(
@@ -1170,14 +1177,20 @@ class DramaSliverWaterfall extends StatelessWidget {
     int columns,
     double height,
     List<Drama> sample,
+    bool showSubtitle,
   ) {
     final count = resolveColumns(width, columns);
     final columnWidth = (width - _gap * (count - 1)) / count;
     final extents = [
-      for (final drama in sample) _estimatedExtent(context, drama, columnWidth),
+      for (final drama in sample)
+        _estimatedExtent(context, drama, columnWidth, showSubtitle),
     ];
     final fallback = extents.isEmpty
-        ? columnWidth / waterfallCoverAspect + 44 + _gap
+        ? columnWidth / waterfallCoverAspect +
+              4 +
+              20 +
+              (showSubtitle ? 20 : 0) +
+              _gap
         : extents.reduce((a, b) => a + b) / extents.length;
     final heights = List.filled(count, 0.0);
     var capacity = 0;
@@ -1219,7 +1232,12 @@ class DramaSliverWaterfall extends StatelessWidget {
     for (var i = 0; i < items.length; i++) {
       final target = _shortestColumn(heights);
       buckets[target].add(i);
-      heights[target] += _estimatedExtent(context, items[i], colWidth);
+      heights[target] += _estimatedExtent(
+        context,
+        items[i],
+        colWidth,
+        showSubtitle,
+      );
     }
 
     return SliverCrossAxisGroup(
@@ -1246,6 +1264,7 @@ class DramaSliverWaterfall extends StatelessWidget {
                   showScore: showScore,
                   exploreBlur: exploreBlur,
                   subtitle: subtitleOf?.call(drama),
+                  showSubtitle: showSubtitle,
                   onTap: () => onOpen(drama),
                   onMore: onMore == null ? null : () => onMore!(drama),
                 ),
@@ -1265,6 +1284,7 @@ class _WaterfallCard extends StatelessWidget {
     required this.autofocus,
     required this.showScore,
     required this.exploreBlur,
+    required this.showSubtitle,
     required this.onTap,
     this.rank,
     this.subtitle,
@@ -1276,6 +1296,7 @@ class _WaterfallCard extends StatelessWidget {
   final bool autofocus;
   final bool showScore;
   final bool exploreBlur;
+  final bool showSubtitle;
   final VoidCallback onTap;
   final int? rank;
   final String? subtitle;
@@ -1322,15 +1343,16 @@ class _WaterfallCard extends StatelessWidget {
                 style: DramaTile.titleStyle(context, watched: watched),
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(2, 3, 2, 0),
-              child: Text(
-                subtitle ?? drama.subtitleLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: DramaTile.subtitleStyle(context),
+            if (showSubtitle)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 3, 2, 0),
+                child: Text(
+                  subtitle ?? drama.subtitleLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: DramaTile.subtitleStyle(context),
+                ),
               ),
-            ),
           ],
         ),
       ),
