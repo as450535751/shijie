@@ -16,6 +16,7 @@ import 'follow_state.dart';
 import 'local_files.dart';
 import 'local_profiles.dart';
 import 'local_snapshot.dart';
+import 'live_sync_data.dart';
 import 'models.dart';
 import 'playback_preferences.dart';
 import 'theme_color.dart';
@@ -1821,6 +1822,7 @@ class LocalStore extends ChangeNotifier {
   SyncSnapshot _syncSnapshot() {
     final history = _history.values.toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final live = liveLibrary;
     return SyncSnapshot(
       history: history,
       favorites: _favorites.values.toList(),
@@ -1828,6 +1830,8 @@ class LocalStore extends ChangeNotifier {
       recentSearches: recentSearches,
       meta: _syncMeta,
       updatedAt: DateTime.now(),
+      liveLibrary: liveSyncSnapshot(live),
+      hasLive: live.isNotEmpty,
     );
   }
 
@@ -1853,13 +1857,16 @@ class LocalStore extends ChangeNotifier {
     var applied = false;
     await _queue(() async {
       if (locked || epoch != _epoch) return;
-      await _writeSyncSnapshot(snapshot);
+      await _writeSyncSnapshot(snapshot, replaceLive: true);
       applied = true;
     });
     return applied;
   }
 
-  Future<void> _writeSyncSnapshot(SyncSnapshot snapshot) async {
+  Future<void> _writeSyncSnapshot(
+    SyncSnapshot snapshot, {
+    bool replaceLive = false,
+  }) async {
     final favorites = {for (final drama in snapshot.favorites) drama.id: drama};
     final states = <String, FollowState>{
       for (final drama in snapshot.favorites)
@@ -1881,7 +1888,22 @@ class LocalStore extends ChangeNotifier {
       activeFavoriteIds: favorites.keys.toSet(),
       activeSearchKeys: searches.map(recentSearchKey).toSet(),
     );
-    final settings = {..._userSettings, 'recentSearches': searches};
+    final currentLive = _map(_userSettings['liveLibrary']);
+    final live = snapshot.hasLive
+        ? mergeLiveSync(
+            currentLive,
+            snapshot.liveLibrary,
+            replace: replaceLive,
+          )
+        : currentLive;
+    final liveChanged =
+        snapshot.hasLive &&
+        jsonEncode(live) != jsonEncode(currentLive);
+    final settings = {
+      ..._userSettings,
+      'recentSearches': searches,
+      if (snapshot.hasLive) 'liveLibrary': live,
+    };
     await _write(_userFile(_current, 'followStates'), {
       for (final entry in states.entries) entry.key: entry.value.toJson(),
     });
@@ -1891,7 +1913,7 @@ class LocalStore extends ChangeNotifier {
     await _write(_userFile(_current, 'history'), [
       for (final entry in history.take(webDavMaxHistory)) entry.toJson(),
     ]);
-    if (!listEquals(searches, recentSearches)) {
+    if (!listEquals(searches, recentSearches) || liveChanged) {
       await _write(_userFile(_current, 'settings'), settings);
     }
     await _write(_userFile(_current, 'syncMeta'), prunedMeta.toJson());
@@ -2068,6 +2090,7 @@ class LocalStore extends ChangeNotifier {
         if (settings['exploration'] case final Map exploration)
           'exploration': exploration,
         'recentSearches': _list(settings['recentSearches']),
+        'liveLibrary': _map(settings['liveLibrary']),
       };
     }
     final content = jsonEncode({
@@ -2312,14 +2335,23 @@ class LocalStore extends ChangeNotifier {
     };
     for (final profile in profiles) {
       final library = libraries[profile.id] as Map;
+      final baseSettings = await _readMap(_userFile(profile.id, 'settings'));
+      final currentLive = _map(baseSettings['liveLibrary']);
+      final backupLive = library['liveLibrary'];
+      final liveLibrary = merge
+          ? mergeLiveLibraryForBackup(
+              currentLive,
+              backupLive is Map ? _map(backupLive) : const {},
+            )
+          : backupLive is Map && backupLive.isNotEmpty
+          ? _map(backupLive)
+          : currentLive;
       var history = library['history'];
       var favorites = library['favorites'];
       var followStates = library['followStates'] ?? const {};
       var exploration = library['exploration'];
       if (merge) {
-        exploration ??= (await _readMap(
-          _userFile(profile.id, 'settings'),
-        ))['exploration'];
+        exploration ??= baseSettings['exploration'];
         final baseHistory = _list(
           await _readFile(_userFile(profile.id, 'history')),
         );
@@ -2355,6 +2387,7 @@ class LocalStore extends ChangeNotifier {
               _map(exploration),
             ).toJson(),
           'recentSearches': library['recentSearches'] ?? [],
+          if (liveLibrary.isNotEmpty) 'liveLibrary': liveLibrary,
         },
       });
     }

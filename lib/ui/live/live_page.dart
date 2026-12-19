@@ -5,20 +5,32 @@ import 'package:file_picker/file_picker.dart';
 
 import 'package:flutter/material.dart';
 
+import '../../app_language.dart';
 import '../../core_bridge.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../app_scope.dart';
+import '../explore/custom_action_sheet.dart';
 import '../shell/app_shell.dart';
 import '../widgets/choice_panel.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/status_view.dart';
 import 'live_library.dart';
+import 'live_manager.dart';
 import 'live_player_page.dart';
 
 enum _LiveSection { channels, favorites, history }
 
-enum _LiveAction { playlistFile, playlistUrl, guideFile, guideUrl }
+enum _LiveAction {
+  playlistFile,
+  playlistUrl,
+  guideFile,
+  guideUrl,
+  manageImports,
+  exportImports,
+  manageGuide,
+  defaultQuality,
+}
 
 class LivePage extends StatefulWidget {
   const LivePage({super.key, required this.store});
@@ -78,6 +90,7 @@ class _LivePageState extends State<LivePage> {
   @override
   void initState() {
     super.initState();
+    widget.store.addListener(_storeChanged);
     _scroll.addListener(() {
       if (_scroll.position.extentAfter < 350) unawaited(_loadMore());
     });
@@ -90,6 +103,7 @@ class _LivePageState extends State<LivePage> {
 
   @override
   void dispose() {
+    widget.store.removeListener(_storeChanged);
     _searchDelay?.cancel();
     _scroll.dispose();
     _search.dispose();
@@ -103,13 +117,7 @@ class _LivePageState extends State<LivePage> {
     if (_ready) return;
     _ready = true;
     _repository = AppScope.of(context).repository;
-    _sources = [
-      for (final site in SourceSite.allValues)
-        if (site.live &&
-            SourceSite.isAvailable(site.id) &&
-            widget.store.allowsSource(site.id))
-          site,
-    ];
+    _sources = _availableSources();
     final previous = widget.store.liveLibrary[_lastSourceKey];
     _source =
         previous is String &&
@@ -122,6 +130,46 @@ class _LivePageState extends State<LivePage> {
     } else {
       _loading = false;
     }
+    unawaited(_refreshStaleGuides());
+  }
+
+  List<SourceSite> _availableSources() => [
+      for (final site in SourceSite.allValues)
+        if (site.live &&
+            SourceSite.isAvailable(site.id) &&
+            widget.store.allowsSource(site.id))
+          site,
+    ];
+
+  Future<void> _refreshStaleGuides() async {
+    try {
+      await refreshStaleLiveGuides(widget.store);
+      await refreshStaleLiveSubscriptions(widget.store);
+      if (mounted) setState(() {});
+    } catch (_) {}
+  }
+
+  void _storeChanged() {
+    if (!mounted || !_ready) return;
+    final next = _availableSources();
+    final currentIds = _sources.map((site) => site.id).toList();
+    final nextIds = next.map((site) => site.id).toList();
+    final changed =
+        currentIds.length != nextIds.length ||
+        [
+          for (var i = 0; i < currentIds.length; i++)
+            if (currentIds[i] != nextIds[i]) i,
+        ].isNotEmpty;
+    if (!changed) {
+      if (next.any((site) => site.id == _source)) return;
+    }
+    if (!mounted) return;
+    final nextSource =
+        _source == importedLiveSource || next.any((site) => site.id == _source)
+        ? _source
+        : next.firstOrNull?.id ?? importedLiveSource;
+    setState(() => _sources = next);
+    if (nextSource != _source) _selectSource(nextSource);
   }
 
   void _saveSource(String id) => unawaited(
@@ -452,7 +500,32 @@ class _LivePageState extends State<LivePage> {
     }
   }
 
-  Future<void> _openRoom(LiveChannel channel) async {
+  Future<void> _recordChannelStarted(LiveChannel channel) async {
+    if (widget.store.locked) return;
+    try {
+      await widget.store.updateLiveLibrary((data) {
+        final history = LiveChannel.read(data['history']);
+        return {
+          ...data,
+          'lastChannel': channel.toJson(),
+          'history': [
+            channel.toJson(),
+            ...history
+                .where((item) => item.key != channel.key)
+                .take(99)
+                .map((item) => item.toJson()),
+          ],
+        };
+      });
+    } catch (_) {
+      if (mounted) _message('无法保存直播资料，请重试');
+    }
+  }
+
+  Future<void> _openRoom(
+    LiveChannel channel, {
+    List<LiveChannel>? playlist,
+  }) async {
     final epoch = widget.store.profileEpoch;
     String? statusWarning;
     if (channel.source != importedLiveSource) {
@@ -486,22 +559,12 @@ class _LivePageState extends State<LivePage> {
         sourceName: channel.sourceName,
         room: channel.room,
         statusWarning: statusWarning,
+        channels: playlist ?? [channel],
         directMedia: channel.url.isEmpty
             ? null
             : LiveMedia(url: channel.url, headers: channel.headers),
-        onStarted: () => unawaited(
-          _changeLibrary(
-            epoch,
-            'history',
-            (items) => [
-              channel.toJson(),
-              ...LiveChannel.read(items)
-                  .where((item) => item.key != channel.key)
-                  .take(99)
-                  .map((item) => item.toJson()),
-            ],
-          ),
-        ),
+        onChannelStarted: (next) =>
+            unawaited(_recordChannelStarted(next)),
       ),
     );
   }
@@ -523,40 +586,66 @@ class _LivePageState extends State<LivePage> {
       showDialog<Uri>(context: context, builder: (_) => const _LiveUrlDialog());
 
   Future<void> _import(_LiveAction action) async {
+    if (action == _LiveAction.manageImports) {
+      await showLiveImportManager(
+        context,
+        store: widget.store,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      );
+      return;
+    }
+    if (action == _LiveAction.manageGuide) {
+      await showLiveGuideManager(
+        context,
+        store: widget.store,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+      );
+      return;
+    }
+    if (action == _LiveAction.exportImports) {
+      try {
+        final channels = LiveChannel.read(widget.store.liveLibrary['imports']);
+        if (channels.isEmpty) {
+          _message('还没有可导出的导入频道');
+          return;
+        }
+        final message = await exportLivePlaylistFile(
+          channels,
+          'shijie-channels.m3u',
+        );
+        if (mounted) _message(message ?? '已取消导出');
+      } catch (error) {
+        if (mounted) _message('导出失败：$error');
+      }
+      return;
+    }
+    if (action == _LiveAction.defaultQuality) {
+      await _pickDefaultQuality();
+      return;
+    }
     if (_importing) return;
     final guide =
         action == _LiveAction.guideFile || action == _LiveAction.guideUrl;
     final remote =
         action == _LiveAction.playlistUrl || action == _LiveAction.guideUrl;
     final epoch = widget.store.profileEpoch;
+    final now = DateTime.now();
     setState(() => _importing = true);
     try {
       Uri? base;
-      final List<int> bytes;
+      String text;
+      Uri? sourceUri;
+      String fileName = '';
       if (remote) {
-        base = await _promptUrl();
-        if (base == null || !mounted) return;
-        final client = HttpClient()
-          ..connectionTimeout = const Duration(seconds: 12);
-        try {
-          final request = await client
-              .getUrl(base)
-              .timeout(const Duration(seconds: 15));
-          final response = await request.close().timeout(
-            const Duration(seconds: 15),
-          );
-          if (response.statusCode != 200) {
-            throw HttpException('HTTP ${response.statusCode}');
-          }
-          for (final redirect in response.redirects) {
-            base = base!.resolveUri(redirect.location);
-          }
-          bytes = await readLiveImport(
-            response,
-          ).timeout(const Duration(seconds: 30));
-        } finally {
-          client.close(force: true);
-        }
+        sourceUri = await _promptUrl();
+        if (sourceUri == null || !mounted) return;
+        final fetched = await fetchLiveImportUri(sourceUri);
+        base = fetched.base;
+        text = fetched.text;
       } else {
         base = null;
         final file = await FilePicker.pickFile(
@@ -564,46 +653,78 @@ class _LivePageState extends State<LivePage> {
           allowedExtensions: guide ? ['xml', 'xmltv', 'gz'] : ['m3u', 'm3u8'],
         );
         if (file == null || !mounted) return;
+        fileName = file.name;
         final length = await file.length();
         if (length == null || length > liveImportLimit) {
           throw const FormatException('文件超出大小限制');
         }
-        bytes = await file.readAsBytes();
+        final bytes = await file.readAsBytes();
         if (bytes.length > liveImportLimit) {
           throw const FormatException('文件超出大小限制');
         }
+        text = decodeLiveImport(bytes);
       }
       if (!mounted || epoch != widget.store.profileEpoch) return;
-      final text = decodeLiveImport(bytes);
       if (guide) {
-        final programmes = parseLiveGuide(text, now: DateTime.now());
-        if (programmes.isEmpty) {
-          _message('节目单没有当前或未来七天的节目');
-          return;
-        }
-        await widget.store.updateLiveLibrary(
-          (data) => {
-            ...data,
-            'guide': programmes.map((item) => item.toJson()).toList(),
-          },
+        final id = remote
+            ? liveGuideSourceId(sourceUri.toString())
+            : 'guide-file-${now.microsecondsSinceEpoch}';
+        final name = remote
+            ? (sourceUri!.host.isNotEmpty ? sourceUri.host : sourceUri.toString())
+            : fileName;
+        final result = await importLiveGuide(
+          widget.store,
+          text: text,
+          name: name,
+          url: remote ? sourceUri.toString() : '',
+          id: id,
+          now: now,
         );
-        if (mounted) _message('已导入 ${programmes.length} 条节目');
+        if (mounted) {
+          setState(() {});
+          _message('已导入 ${result.count} 条节目');
+        }
       } else {
         final channels = parseLivePlaylist(text, base: base);
         if (channels.isEmpty) {
           _message('列表中没有可用的 HTTP 或 HTTPS 频道');
           return;
         }
-        await widget.store.updateLiveLibrary(
-          (data) => {
+        final id = remote
+            ? liveSubscriptionId(sourceUri.toString())
+            : 'sub-file-${now.microsecondsSinceEpoch}';
+        final name = remote
+            ? (sourceUri!.host.isNotEmpty ? sourceUri.host : sourceUri.toString())
+            : fileName;
+        final url = remote ? sourceUri.toString() : '';
+        await widget.store.updateLiveLibrary((data) {
+          final existing = LiveChannel.read(data['imports']);
+          final kept = existing.where((channel) => channel.subscription != id);
+          final merged = <String, LiveChannel>{
+            for (final channel in kept) channel.key: channel,
+            for (final channel in channels)
+              channel.key: channel.withSubscription(id),
+          };
+          final subscriptions = readLiveSubscriptions(data['subscriptions']);
+          final record = liveSubscriptionRecord(
+            id: id,
+            name: name,
+            url: url,
+            updatedAt: now.millisecondsSinceEpoch,
+            count: channels.length,
+          );
+          final exists = subscriptions.any((item) => item['id'] == id);
+          return {
             ...data,
-            'imports': {
-              for (final item in LiveChannel.read(data['imports']))
-                item.key: item.toJson(),
-              for (final item in channels) item.key: item.toJson(),
-            }.values.toList(),
-          },
-        );
+            'imports': [for (final channel in merged.values) channel.toJson()],
+            'subscriptions': exists
+                ? [
+                    for (final item in subscriptions)
+                      if (item['id'] == id) record else item,
+                  ]
+                : [...subscriptions, record],
+          };
+        });
         if (!mounted) return;
         setState(() {
           _section = _LiveSection.channels;
@@ -613,17 +734,156 @@ class _LivePageState extends State<LivePage> {
         _selectSource(importedLiveSource);
         _message('已读取 ${channels.length} 个频道');
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        _message(guide ? '节目单导入失败，请检查 XMLTV 格式' : '播放列表导入失败，请检查链接或文件');
+        _message(
+          guide
+              ? '节目单导入失败：${error is FormatException ? error.message : error}'
+              : '播放列表导入失败：${error is FormatException ? error.message : error}',
+        );
       }
     } finally {
       if (mounted) setState(() => _importing = false);
     }
   }
 
+  Future<void> _pickDefaultQuality() async {
+    final current = widget.store.liveLibrary['qualityPreference'];
+    final selected = current is String ? current : 'auto';
+    final picked = await showChoicePanel<String>(
+      context: context,
+      title: tr('默认清晰度'),
+      grid: ChoiceGrid.sources,
+      options: const [
+        ChoiceOption<String>('auto', '自动（站源默认）'),
+        ChoiceOption<String>('highest', '最高可用'),
+        ChoiceOption<String>('lowest', '最低可用'),
+      ],
+      selected: selected,
+    );
+    if (picked == null || !mounted) return;
+    await widget.store.updateLiveLibrary(
+      (data) => {...data, 'qualityPreference': picked},
+    );
+  }
+
   void _message(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+  Future<void> _openSourceSheet() async {
+    final site = _sources.where((item) => item.id == _source).firstOrNull;
+    if (site == null) return;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheet) {
+        final theme = Theme.of(sheet);
+        final colors = theme.colorScheme;
+        final capabilities = [
+          '直播',
+          if (site.account) '账号登录',
+          if (site.hasCustomAction) site.customActionLabel,
+          if (_hasRecommendations) '推荐',
+          if (_hasAnchorSearch) '主播搜索',
+        ];
+        return SafeArea(
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHigh,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(22),
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  site.name,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (site.description.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    site.description,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Text(
+                  '已探测能力',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final item in capabilities)
+                      Chip(
+                        label: Text(item),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '清晰度、弹幕、超级留言与录制支持情况会在播放页按实际取流结果显示。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                if (site.account)
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () => Navigator.pop(sheet, 'account'),
+                      icon: const Icon(Icons.login_rounded, size: 18),
+                      label: const Text('账号登录 / 管理'),
+                    ),
+                  ),
+                if (site.account && site.hasCustomAction)
+                  const SizedBox(height: 8),
+                if (site.hasCustomAction)
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => Navigator.pop(sheet, 'custom'),
+                      icon: const Icon(Icons.tune_rounded, size: 18),
+                      label: Text(site.customActionLabel),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+    if (action == 'account') {
+      await CustomActionSheet.show(
+        context,
+        source: site.id,
+        title: '${site.name} · 登录',
+        account: true,
+      );
+    } else if (action == 'custom') {
+      await CustomActionSheet.show(
+        context,
+        source: site.id,
+        title: '${site.name} · ${site.customActionLabel}',
+      );
+    }
+    if (mounted) setState(() {});
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -659,7 +919,29 @@ class _LivePageState extends State<LivePage> {
                 onSelected: _selectSource,
                 itemBuilder: (_) => [
                   for (final site in _sources)
-                    PopupMenuItem(value: site.id, child: Text(site.name)),
+                    PopupMenuItem(
+                      value: site.id,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(site.name),
+                          if (site.account || site.hasCustomAction)
+                            Text(
+                              [
+                                if (site.account) '支持账号登录',
+                                if (site.hasCustomAction) site.customActionLabel,
+                              ].join(' · '),
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
+                                  ),
+                            ),
+                        ],
+                      ),
+                    ),
                   const PopupMenuItem(
                     value: importedLiveSource,
                     child: Text('导入频道'),
@@ -703,6 +985,12 @@ class _LivePageState extends State<LivePage> {
                 },
               ),
           ],
+          if (_remoteSource)
+            IconButton(
+              tooltip: '直播站源与账号',
+              icon: const Icon(Icons.manage_accounts_outlined),
+              onPressed: _openSourceSheet,
+            ),
           IconButton(
             tooltip: _searchVisible ? '关闭频道搜索' : '搜索直播',
             icon: Icon(_searchVisible ? Icons.search_off : Icons.search),
@@ -739,6 +1027,23 @@ class _LivePageState extends State<LivePage> {
               PopupMenuItem(
                 value: _LiveAction.guideUrl,
                 child: Text('导入 XMLTV 节目单链接'),
+              ),
+              PopupMenuDivider(),
+              PopupMenuItem(
+                value: _LiveAction.manageImports,
+                child: Text('管理导入源'),
+              ),
+              PopupMenuItem(
+                value: _LiveAction.exportImports,
+                child: Text('导出 M3U'),
+              ),
+              PopupMenuItem(
+                value: _LiveAction.manageGuide,
+                child: Text('节目单源管理'),
+              ),
+              PopupMenuItem(
+                value: _LiveAction.defaultQuality,
+                child: Text('默认清晰度'),
               ),
             ],
           ),
@@ -1063,14 +1368,60 @@ class _LivePageState extends State<LivePage> {
     for (final entry in LiveProgramme.read(widget.store.liveLibrary['guide'])) {
       if (entry.stop.isAfter(now)) (guide[entry.channel] ??= []).add(entry);
     }
+    for (final items in guide.values) {
+      items.sort((a, b) => a.start.compareTo(b.start));
+    }
+    LiveChannel? resume;
+    if (_section == _LiveSection.channels && _query.isEmpty) {
+      final raw = widget.store.liveLibrary['lastChannel'];
+      final saved = LiveChannel.read([
+        if (raw is Map) Map<String, dynamic>.from(raw),
+      ]).firstOrNull;
+      if (saved != null &&
+          (saved.source == importedLiveSource ||
+              widget.store.allowsSource(saved.source))) {
+        resume = saved;
+      }
+    }
+    final offsets = resume == null ? 0 : 1;
     final list = ListView.separated(
       padding: EdgeInsets.fromLTRB(inset, 4, inset, 16),
       controller: _scroll,
       physics: remote ? const AlwaysScrollableScrollPhysics() : null,
-      itemCount: visible.length + (paging ? 1 : 0),
+      itemCount: offsets + visible.length + (paging ? 1 : 0),
       separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (context, index) {
-        if (index == visible.length) {
+        if (index < offsets) {
+          final channel = resume!;
+          return InkWell(
+            onTap: () => _openRoom(
+              channel,
+              playlist: [
+                if (!visible.any((item) => item.key == channel.key)) channel,
+                ...visible,
+              ],
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                children: [
+                  const Icon(Icons.history_rounded, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '继续上次 · ${channel.room.name}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right_rounded),
+                ],
+              ),
+            ),
+          );
+        }
+        final position = index - offsets;
+        if (position == visible.length) {
           return Center(
             child: _loadingMore
                 ? const Padding(
@@ -1080,7 +1431,7 @@ class _LivePageState extends State<LivePage> {
                 : TextButton(onPressed: _loadMore, child: const Text('加载更多')),
           );
         }
-        final channel = visible[index];
+        final channel = visible[position];
         final room = channel.room;
         final programmes =
             guide[channel.guideId.isEmpty
@@ -1088,8 +1439,23 @@ class _LivePageState extends State<LivePage> {
                 : channel.guideId] ??
             const [];
         final playing = programmes
-            .where((entry) => !entry.start.isAfter(now))
+            .where(
+              (entry) => !entry.start.isAfter(now) && entry.stop.isAfter(now),
+            )
             .firstOrNull;
+        final next = programmes
+            .where((entry) => entry.start.isAfter(now))
+            .firstOrNull;
+        final span = playing == null
+            ? 0
+            : playing.stop.difference(playing.start).inMilliseconds;
+        final progress = playing == null || span <= 0
+            ? null
+            : (now.difference(playing.start).inMilliseconds / span).clamp(
+                0.0,
+                1.0,
+              );
+        final nextText = next == null ? null : '下一档：${next.title}';
         final favorite = favoriteKeys.contains(channel.key);
         final title = channel.room.name;
         final subtitle =
@@ -1121,7 +1487,9 @@ class _LivePageState extends State<LivePage> {
               : 'avatar',
           title: title,
           subtitle: subtitle,
-          onOpen: () => _openRoom(channel),
+          nextText: nextText,
+          progress: progress,
+          onOpen: () => _openRoom(channel, playlist: visible),
           actions: [
             if (hasGuide && !hasMenu)
               IconButton(
@@ -1179,38 +1547,7 @@ class _LivePageState extends State<LivePage> {
     List<LiveProgramme> programmes,
   ) => showDialog<void>(
     context: context,
-    builder: (context) {
-      final local = MaterialLocalizations.of(context);
-      return AlertDialog(
-        title: Text('${channel.room.name} · 节目单'),
-        content: SizedBox(
-          width: 400,
-          child: programmes.isEmpty
-              ? const Text('没有匹配的节目。请检查 M3U 的 tvg-id 和 XMLTV 频道 ID。')
-              : ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: programmes.length,
-                  itemBuilder: (_, index) {
-                    final entry = programmes[index];
-                    return ListTile(
-                      title: Text(entry.title),
-                      subtitle: Text(
-                        '${local.formatShortDate(entry.start)} '
-                        '${local.formatTimeOfDay(TimeOfDay.fromDateTime(entry.start))}'
-                        '–${local.formatTimeOfDay(TimeOfDay.fromDateTime(entry.stop))}',
-                      ),
-                    );
-                  },
-                ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('关闭'),
-          ),
-        ],
-      );
-    },
+    builder: (_) => _LiveGuideDialog(channel: channel, programmes: programmes),
   );
 }
 
@@ -1428,6 +1765,133 @@ class _LiveImageState extends State<_LiveImage> {
   }
 }
 
+class _LiveGuideDialog extends StatefulWidget {
+  const _LiveGuideDialog({required this.channel, required this.programmes});
+
+  final LiveChannel channel;
+  final List<LiveProgramme> programmes;
+
+  @override
+  State<_LiveGuideDialog> createState() => _LiveGuideDialogState();
+}
+
+class _LiveGuideDialogState extends State<_LiveGuideDialog> {
+  DateTime? _day;
+
+  DateTime _dateOf(DateTime time) => DateTime(time.year, time.month, time.day);
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final days = {
+      for (final item in widget.programmes) _dateOf(item.start),
+    }.toList()..sort();
+    final today = _dateOf(now);
+    final selected = _day != null && days.contains(_day)
+        ? _day!
+        : days.contains(today)
+        ? today
+        : days.firstOrNull;
+    final items = selected == null
+        ? const <LiveProgramme>[]
+        : widget.programmes
+              .where((entry) => _dateOf(entry.start) == selected)
+              .toList();
+    final local = MaterialLocalizations.of(context);
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    String dayLabel(DateTime day) {
+      final diff = day.difference(today).inDays;
+      if (diff == 0) return '今天';
+      if (diff == 1) return '明天';
+      if (diff == 2) return '后天';
+      return '${day.month}/${day.day}';
+    }
+
+    return AlertDialog(
+      title: Text('${widget.channel.room.name} · 节目单'),
+      content: SizedBox(
+        width: 480,
+        height: 520,
+        child: widget.programmes.isEmpty
+            ? const Text('没有匹配的节目。请检查 M3U 的 tvg-id 和 XMLTV 频道 ID。')
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      spacing: 6,
+                      children: [
+                        for (final day in days)
+                          ChoiceChip(
+                            label: Text(dayLabel(day)),
+                            selected: selected == day,
+                            onSelected: (_) => setState(() => _day = day),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: items.isEmpty
+                        ? const Center(child: Text('当天没有节目'))
+                        : ListView.builder(
+                            itemCount: items.length,
+                            itemBuilder: (context, index) {
+                              final entry = items[index];
+                              final live =
+                                  !entry.start.isAfter(now) &&
+                                  entry.stop.isAfter(now);
+                              return ListTile(
+                                selected: live,
+                                selectedTileColor: colors.primaryContainer,
+                                selectedColor: colors.onPrimaryContainer,
+                                leading: live
+                                    ? Icon(
+                                        Icons.play_circle_fill_rounded,
+                                        color: colors.primary,
+                                      )
+                                    : null,
+                                title: Text(
+                                  '${live ? '正在播放 · ' : ''}${entry.title}',
+                                ),
+                                subtitle: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '${local.formatTimeOfDay(TimeOfDay.fromDateTime(entry.start))}'
+                                      '–${local.formatTimeOfDay(TimeOfDay.fromDateTime(entry.stop))}'
+                                      ' · ${local.formatShortDate(entry.start)}',
+                                    ),
+                                    if (entry.desc.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 4),
+                                        child: Text(
+                                          entry.desc,
+                                          maxLines: 4,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('关闭'),
+        ),
+      ],
+    );
+  }
+}
+
 class _LiveChannelRow extends StatelessWidget {
   const _LiveChannelRow({
     required this.repository,
@@ -1438,6 +1902,8 @@ class _LiveChannelRow extends StatelessWidget {
     required this.subtitle,
     required this.onOpen,
     required this.actions,
+    this.nextText,
+    this.progress,
   });
 
   final AppRepository repository;
@@ -1448,6 +1914,8 @@ class _LiveChannelRow extends StatelessWidget {
   final String subtitle;
   final VoidCallback onOpen;
   final List<Widget> actions;
+  final String? nextText;
+  final double? progress;
 
   @override
   Widget build(BuildContext context) {
@@ -1513,6 +1981,29 @@ class _LiveChannelRow extends StatelessWidget {
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                      if (nextText case final text?) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          text,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                            fontSize: 11,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                      if (progress case final value?) ...[
+                        const SizedBox(height: 4),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(2),
+                          child: LinearProgressIndicator(
+                            value: value,
+                            minHeight: 3,
+                            backgroundColor: colors.surfaceContainerHighest,
+                          ),
                         ),
                       ],
                     ],

@@ -85,7 +85,14 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 	}
 	fingerprint := sha256.Sum256([]byte(identity))
 	fingerprintHex := hex.EncodeToString(fingerprint[:])
+	sourceIdentity := entry + "\x00" + media.URL + "\x00" +
+		hex.EncodeToString(media.CENCKey) + "\x00" +
+		hex.EncodeToString(media.HLSKey) + "\x00" +
+		strconv.Itoa(bundle.quality)
+	sourceHash := sha256.Sum256([]byte(sourceIdentity))
+	sourceHex := hex.EncodeToString(sourceHash[:])
 	marker := filepath.Join(directory, ".bundle")
+	sourceMarker := filepath.Join(directory, ".source")
 	previous, _ := os.ReadFile(marker)
 	if len(previous) > 0 && string(previous) != fingerprintHex {
 		files, err := os.ReadDir(directory)
@@ -101,7 +108,14 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 				return nativeDownloadResult{}, err
 			}
 			if info.Size() > 0 {
-				return nativeDownloadResult{}, errNativeDownloadMediaChanged
+				knownSource, _ := os.ReadFile(sourceMarker)
+				if len(knownSource) == 0 || string(knownSource) != sourceHex {
+					return nativeDownloadResult{}, errNativeDownloadMediaChanged
+				}
+				if err := os.RemoveAll(directory); err != nil {
+					return nativeDownloadResult{}, errors.New("无法替换旧的下载文件")
+				}
+				break
 			}
 		}
 	}
@@ -109,6 +123,9 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 		return nativeDownloadResult{}, errors.New("无法创建下载文件，请检查存储空间")
 	}
 	if err := nativeDownloadWrite(marker, []byte(fingerprintHex)); err != nil {
+		return nativeDownloadResult{}, err
+	}
+	if err := nativeDownloadWrite(sourceMarker, []byte(sourceHex)); err != nil {
 		return nativeDownloadResult{}, err
 	}
 	progress := manager.loadProgress(directory, entry, fingerprintHex, bundle.quality)

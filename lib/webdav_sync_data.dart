@@ -7,6 +7,7 @@ import 'app_build.dart';
 import 'app_language.dart';
 import 'catalog_sort.dart';
 import 'follow_state.dart';
+import 'live_sync_data.dart';
 import 'models.dart';
 
 const webDavMaxSyncBytes = 8 * 1024 * 1024;
@@ -335,6 +336,8 @@ class SyncSnapshot {
     this.hasRecentSearches = true,
     this.meta = const SyncMeta(),
     this.updatedAt,
+    this.liveLibrary = const {},
+    this.hasLive = false,
   });
 
   final List<WatchEntry> history;
@@ -344,6 +347,8 @@ class SyncSnapshot {
   final bool hasRecentSearches;
   final SyncMeta meta;
   final DateTime? updatedAt;
+  final Map<String, Object?> liveLibrary;
+  final bool hasLive;
 
   static SyncSnapshot empty() =>
       const SyncSnapshot(history: [], favorites: [], followStates: {});
@@ -368,6 +373,12 @@ class SyncSnapshot {
       },
       if (hasRecentSearches) 'recentSearches': recentSearches,
       'meta': meta.toJson(),
+      if (hasLive)
+        'live': {
+          'favorites': canonicalLiveChannels(liveLibrary['favorites']),
+          'history': canonicalLiveChannels(liveLibrary['history']),
+          'imports': canonicalLiveChannels(liveLibrary['imports']),
+        },
     });
     if (utf8.encode(content).length > webDavMaxSyncBytes) {
       throw StateError(tr('同步数据超过 8 MiB 上限，请先整理记录'));
@@ -436,6 +447,27 @@ class SyncSnapshot {
     final updatedAt = data['updatedAt'] is String
         ? DateTime.tryParse(data['updatedAt'] as String)
         : null;
+    var liveLibrary = const <String, Object?>{};
+    var hasLive = false;
+    final rawLive = data['live'];
+    if (rawLive != null) {
+      if (rawLive is! Map) throw FormatException(tr('云端直播同步记录无效'));
+      final live = Map<String, dynamic>.from(rawLive);
+      final liveFavorites = liveSyncList(live['favorites']);
+      final liveHistory = liveSyncList(live['history']);
+      final liveImports = liveSyncList(live['imports']);
+      if (liveFavorites.length > liveMaxFavorites ||
+          liveHistory.length > liveMaxHistory ||
+          liveImports.length > liveMaxImports) {
+        throw FormatException(tr('云端直播同步记录数量超出上限'));
+      }
+      liveLibrary = {
+        'favorites': liveFavorites,
+        'history': liveHistory,
+        'imports': liveImports,
+      };
+      hasLive = true;
+    }
     return SyncSnapshot(
       history: history,
       favorites: favorites,
@@ -444,6 +476,8 @@ class SyncSnapshot {
       hasRecentSearches: rawSearches != null,
       meta: meta,
       updatedAt: updatedAt,
+      liveLibrary: liveLibrary,
+      hasLive: hasLive,
     );
   }
 }
@@ -679,6 +713,7 @@ SyncMergeResult mergeSyncSnapshots(
         activeSearchKeys: mergedSearchKeys,
       );
 
+  final hasLive = local.hasLive || remote.hasLive;
   final merged = SyncSnapshot(
     history: mergedHistoryList,
     favorites: mergedFavorites,
@@ -686,6 +721,10 @@ SyncMergeResult mergeSyncSnapshots(
     recentSearches: mergedRecentSearches,
     meta: mergedMeta,
     updatedAt: timestamp,
+    liveLibrary: hasLive
+        ? mergeLiveSync(local.liveLibrary, remote.liveLibrary)
+        : const {},
+    hasLive: hasLive,
   );
 
   final mergedCanonical = _canonicalPayload(merged);
@@ -813,5 +852,11 @@ String _canonicalPayload(SyncSnapshot snapshot) {
     },
     if (snapshot.hasRecentSearches) 'recentSearches': snapshot.recentSearches,
     'meta': snapshot.meta.toJson(),
+    if (snapshot.hasLive)
+      'live': {
+        'favorites': canonicalLiveChannels(snapshot.liveLibrary['favorites']),
+        'history': canonicalLiveChannels(snapshot.liveLibrary['history']),
+        'imports': canonicalLiveChannels(snapshot.liveLibrary['imports']),
+      },
   });
 }

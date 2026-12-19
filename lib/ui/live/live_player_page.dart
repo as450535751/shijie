@@ -18,7 +18,9 @@ import '../../models.dart';
 import '../app_scope.dart';
 import '../player/window_fullscreen.dart';
 import '../theme/motion.dart';
+import 'live_channel_switcher.dart';
 import 'live_chat_overlay.dart';
+import 'live_library.dart';
 import 'live_playback_watchdog.dart';
 import 'live_recorder.dart';
 
@@ -32,6 +34,8 @@ class LivePlayerPage extends StatefulWidget {
     this.directMedia,
     this.statusWarning,
     this.onStarted,
+    this.onChannelStarted,
+    this.channels = const [],
   });
 
   final LocalStore store;
@@ -41,6 +45,8 @@ class LivePlayerPage extends StatefulWidget {
   final LiveMedia? directMedia;
   final String? statusWarning;
   final VoidCallback? onStarted;
+  final ValueChanged<LiveChannel>? onChannelStarted;
+  final List<LiveChannel> channels;
 
   @override
   State<LivePlayerPage> createState() => _LivePlayerPageState();
@@ -101,11 +107,16 @@ String liveErrorMessage(Object error, String fallback) {
 
 enum _LiveState { loading, playing, error }
 
+enum _LiveFailure { unknown, network, ended, line, drm }
+
+enum _LiveGesture { brightness, volume }
+
 class _AudioOnlyStream implements Exception {
   const _AudioOnlyStream();
 }
 
-class _LivePlayerPageState extends State<LivePlayerPage> {
+class _LivePlayerPageState extends State<LivePlayerPage>
+    with WidgetsBindingObserver {
   late final AppRepository _repository;
   Player? _player;
   VideoController? _controller;
@@ -117,6 +128,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   bool _miniTransition = false;
   bool _miniRequested = false;
   bool _television = false;
+  _LiveFailure _streamFailure = _LiveFailure.unknown;
 
   bool get _videoReady =>
       _state == _LiveState.playing && _player != null && !_playingAudioOnly;
@@ -150,13 +162,30 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   List<LiveQuality> _qualities = const [];
   String _quality = '';
   int _recoveries = 0;
+  static const _maxRecoveries = 5;
+  String _errorHint = '';
   Timer? _watchdog;
   bool _userPaused = false;
   bool _fullscreen = false;
   bool _recorded = false;
   bool _muted = false;
+  double _volume = 100;
   bool _showControls = true;
   bool? _recording;
+  BoxFit _fit = BoxFit.contain;
+  bool _controlsLocked = false;
+  bool? _portraitOverride;
+  bool _backgroundAudio = false;
+  bool _resumeAfterBackground = false;
+  Timer? _sleepTimer;
+  int _sleepMinutes = 0;
+  Timer? _channelInputTimer;
+  String _channelInput = '';
+  _LiveGesture? _gesture;
+  double? _gestureValue;
+  double _gesturePending = 0;
+  double _volumeBeforeGesture = 100;
+  bool _brightnessAdjusted = false;
 
   static const _accent = Color(0xFF5EE6E1);
   static const _accentInk = Color(0xFF06302F);
@@ -167,10 +196,13 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     _television = AppScope.of(context).television;
     if (_started) return;
     _started = true;
+    WidgetsBinding.instance.addObserver(this);
     _showChat = widget.store.playbackPreferences.danmaku;
     _repository = AppScope.of(context).repository;
     _pip.addListener(_miniChanged);
     _pip.onAction = _miniAction;
+    final saved = _roomPreference();
+    if (saved['quality'] case final String quality) _quality = quality;
     unawaited(_connect());
     if (widget.directMedia == null) {
       unawaited(_loadQualities());
@@ -184,17 +216,163 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
         widget.source,
         widget.room.id,
       );
-      if (mounted) {
-        setState(() {
-          _qualities = qualities;
-          _qualityError = null;
-        });
+      if (!mounted) return;
+      final initialQuality = _quality;
+      var chosen = _quality;
+      if (chosen.isEmpty && qualities.isNotEmpty) {
+        final preference = widget.store.liveLibrary['qualityPreference'];
+        if (preference == 'highest') {
+          chosen = qualities
+              .reduce((a, b) => a.rank >= b.rank ? a : b)
+              .id;
+        } else if (preference == 'lowest') {
+          chosen = qualities
+              .reduce((a, b) => a.rank <= b.rank ? a : b)
+              .id;
+        }
+      }
+      setState(() {
+        _qualities = qualities;
+        _qualityError = null;
+        _quality = chosen;
+      });
+      if (chosen.isNotEmpty && chosen != _qualifiedBefore(qualities)) {
+        unawaited(_rememberRoom(quality: chosen));
+      }
+      if (chosen != initialQuality) {
+        _recoveries = 0;
+        unawaited(_connect());
       }
     } catch (error) {
       if (mounted) {
         setState(() => _qualityError = liveErrorMessage(error, '无法加载清晰度'));
       }
     }
+  }
+
+  String _qualifiedBefore(List<LiveQuality> qualities) {
+    final saved = _roomPreference()['quality'];
+    return saved is String ? saved : '';
+  }
+
+  String get _roomKey => '${widget.source}:${widget.room.id}';
+
+  Map<String, dynamic> _roomPreference() {
+    final all = widget.store.liveLibrary['roomSettings'];
+    if (all is! Map) return const {};
+    final entry = all[_roomKey];
+    return entry is Map ? Map<String, dynamic>.from(entry) : const {};
+  }
+
+  Future<void> _rememberRoom({String? quality, String? line}) async {
+    if (widget.store.locked) return;
+    try {
+      await widget.store.updateLiveLibrary((data) {
+        final all = data['roomSettings'] is Map
+            ? Map<String, Object?>.from(data['roomSettings'] as Map)
+            : <String, Object?>{};
+        final current = all[_roomKey] is Map
+            ? Map<String, Object?>.from(all[_roomKey] as Map)
+            : <String, Object?>{};
+        if (quality != null) current['quality'] = quality;
+        if (line != null) current['line'] = line;
+        all[_roomKey] = current;
+        return {...data, 'roomSettings': all};
+      });
+    } catch (_) {}
+  }
+
+  LiveChannel _selfChannel() => LiveChannel(
+    widget.source,
+    widget.sourceName,
+    widget.room,
+    url: widget.directMedia?.url ?? '',
+    headers: widget.directMedia?.headers ?? const {},
+  );
+
+  List<LiveChannel> _switchableChannels() {
+    final self = _selfChannel();
+    final list = widget.channels.isEmpty
+        ? <LiveChannel>[self]
+        : [...widget.channels];
+    if (!list.any((channel) => channel.key == self.key)) list.insert(0, self);
+    return list;
+  }
+
+  Map<String, List<LiveChannel>> _channelGroups() {
+    final library = widget.store.liveLibrary;
+    final current = _switchableChannels();
+    final favorites = LiveChannel.read(library['favorites']);
+    final history = LiveChannel.read(library['history']);
+    final imports = LiveChannel.read(library['imports']);
+    return {
+      '频道': current,
+      if (favorites.isNotEmpty) '收藏': favorites,
+      if (history.isNotEmpty) '历史': history,
+      if (imports.isNotEmpty) '导入': imports,
+    };
+  }
+
+  Future<void> _openChannelSwitcher() async {
+    final selected = await showLiveChannelSwitcher(
+      context,
+      groups: _channelGroups(),
+      playingKey: _selfChannel().key,
+    );
+    if (selected != null && mounted) _switchToChannel(selected);
+  }
+
+  void _switchToChannel(LiveChannel channel) {
+    if (channel.key == _selfChannel().key) return;
+    final form = AppScope.formFactorOf(context);
+    final navigator = Navigator.of(
+      context,
+      rootNavigator: form == FormFactor.phone || form == FormFactor.television,
+    );
+    unawaited(
+      navigator.pushReplacement<void, void>(
+        MaterialPageRoute<void>(
+          builder: (_) => LivePlayerPage(
+            store: widget.store,
+            source: channel.source,
+            sourceName: channel.sourceName,
+            room: channel.room,
+            directMedia: channel.url.isEmpty
+                ? null
+                : LiveMedia(url: channel.url, headers: channel.headers),
+            channels: widget.channels,
+            onChannelStarted: widget.onChannelStarted,
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _switchRelative(int delta) {
+    final list = _switchableChannels();
+    if (list.length <= 1) return;
+    final key = _selfChannel().key;
+    final index = list.indexWhere((channel) => channel.key == key);
+    final next = ((index < 0 ? 0 : index) + delta) % list.length;
+    _switchToChannel(list[next < 0 ? next + list.length : next]);
+  }
+
+  void _nextFavorite() {
+    final favorites = LiveChannel.read(
+      widget.store.liveLibrary['favorites'],
+    );
+    if (favorites.isEmpty) {
+      _snack('还没有收藏的直播频道');
+      return;
+    }
+    final key = _selfChannel().key;
+    final index = favorites.indexWhere((channel) => channel.key == key);
+    _switchToChannel(favorites[(index + 1) % favorites.length]);
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _loadSuperChat() async {
@@ -360,6 +538,10 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _sleepTimer?.cancel();
+    _channelInputTimer?.cancel();
+    if (_brightnessAdjusted) unawaited(AppDevice.resetBrightness());
     _generation++;
     _superChatTimer?.cancel();
     unawaited(_recorder?.stop().catchError((Object _) {}));
@@ -374,6 +556,23 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     unawaited(_releasePlayer());
     if (_fullscreen) unawaited(_applyFullscreen(false));
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      final player = _player;
+      if (player == null || _state != _LiveState.playing) return;
+      if (_backgroundAudio) {
+        unawaited(player.play().catchError((Object _) {}));
+      } else if (player.state.playing) {
+        _resumeAfterBackground = true;
+        unawaited(player.pause().catchError((Object _) {}));
+      }
+    } else if (state == AppLifecycleState.resumed && _resumeAfterBackground) {
+      _resumeAfterBackground = false;
+      unawaited(_player?.play().catchError((Object _) {}));
+    }
   }
 
   Future<void> _releasePlayer() async {
@@ -472,6 +671,20 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
         ..._streams.where((stream) => !stream.likelyAudioOnly),
         ..._streams.where((stream) => stream.likelyAudioOnly),
       ];
+      final savedLine = _roomPreference()['line'];
+      if (savedLine is String && savedLine.isNotEmpty) {
+        final preferred = _streams
+            .where((stream) => _lineSignature(stream) == savedLine)
+            .toList();
+        if (preferred.isNotEmpty) {
+          _streams = [
+            ...preferred,
+            ..._streams.where(
+              (stream) => _lineSignature(stream) != savedLine,
+            ),
+          ];
+        }
+      }
       if (_streams.isEmpty && _chat != null) {
         setState(() {
           _showChat = true;
@@ -479,22 +692,38 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
         });
         return;
       }
+      _streamFailure = _LiveFailure.unknown;
       final opened = await _tryStreams(_streams, generation);
       if (opened || !mounted || generation != _generation) return;
-      if (_streams.isNotEmpty && _scheduleRecovery(generation)) return;
-      _showError(_lineError(_streams));
+      final failureKind = _streamFailure == _LiveFailure.unknown
+          ? _LiveFailure.line
+          : _streamFailure;
+      if (failureKind != _LiveFailure.drm &&
+          _streams.isNotEmpty &&
+          _scheduleRecovery(generation, failureKind)) {
+        return;
+      }
+      _showError(_lineError(_streams), kind: failureKind);
     } catch (error) {
       if (!mounted || generation != _generation) return;
       final reason = liveErrorMessage(error, '无法获取直播地址');
+      final kind = _classifyFailure(reason);
       final temporary =
+          kind == _LiveFailure.network ||
           error is TimeoutException ||
           error is SocketException ||
           RegExp(
             r'超时|连接失败|连接重置|timeout|temporarily unavailable|connection reset',
             caseSensitive: false,
           ).hasMatch(reason);
-      if (temporary && _scheduleRecovery(generation)) return;
-      _showError(reason);
+      if (temporary &&
+          _scheduleRecovery(
+            generation,
+            _LiveFailure.network,
+          )) {
+        return;
+      }
+      _showError(reason, kind: kind);
     }
   }
 
@@ -508,11 +737,39 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   String _lineError(List<LiveMedia> streams) =>
       streams.isEmpty ? '直播源未返回可用线路' : '播放器无法打开这 ${streams.length} 条直播线路';
 
-  void _showError(String reason) {
+  String _lineSignature(LiveMedia stream) =>
+      '${stream.quality}|${stream.qualityLabel}';
+
+  _LiveFailure _classifyFailure(String message) {
+    final lower = message.toLowerCase();
+    if (RegExp(
+      r'drm|decrypt|decryption|版权|加密|解密|无法解码|protected|(?:unsupported|not supported).*(?:codec|video|audio|format)',
+    ).hasMatch(lower)) {
+      return _LiveFailure.drm;
+    }
+    if (RegExp(
+      r'timeout|timed out|超时|socket|连接失败|连接重置|connection reset|network|网络|offline|temporarily unavailable',
+    ).hasMatch(lower)) {
+      return _LiveFailure.network;
+    }
+    if (RegExp(r'403|404|410|not found|forbidden|gone').hasMatch(lower)) {
+      return _LiveFailure.line;
+    }
+    return _LiveFailure.line;
+  }
+
+  void _showError(String reason, {_LiveFailure kind = _LiveFailure.unknown}) {
     unawaited(_releasePlayer());
     setState(() {
       _state = _LiveState.error;
       _error = reason;
+      _errorHint = switch (kind) {
+        _LiveFailure.network => '网络连接异常，请检查网络后重新连接',
+        _LiveFailure.ended => '直播可能已结束或主播已下播',
+        _LiveFailure.line => '当前线路无法播放，可尝试切换线路或重新连接',
+        _LiveFailure.drm => '该直播受版权保护或当前设备无法解码，暂不支持播放',
+        _LiveFailure.unknown => '',
+      };
     });
     _syncMini();
   }
@@ -553,7 +810,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       if (!await _tryStreams(choices, generation) &&
           mounted &&
           generation == _generation) {
-        _showError(_lineError(choices));
+        _showError(_lineError(choices), kind: _LiveFailure.line);
       }
     }());
   }
@@ -604,25 +861,30 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     final interrupted = _interrupted = Completer<void>();
     var failed = false;
     var opening = true;
-    void failedStream() {
+    void failedStream(_LiveFailure kind) {
       if (!mounted || generation != _generation) return;
       failed = true;
       if (!interrupted.isCompleted) interrupted.complete();
-      if (_state == _LiveState.playing && _scheduleRecovery(generation)) return;
+      if (_state != _LiveState.playing &&
+          kind != _LiveFailure.unknown) {
+        _streamFailure = kind;
+      }
       if (_state == _LiveState.playing) {
-        setState(() {
-          _state = _LiveState.error;
-          _error = '直播已断开';
-        });
-        _syncMini();
+        if (_scheduleRecovery(generation, kind)) return;
+        _showError(
+          kind == _LiveFailure.ended ? '直播已结束' : '直播已断开',
+          kind: kind,
+        );
       }
     }
 
     _errorSub = player.stream.error.listen((message) {
-      if (message.trim().isNotEmpty) failedStream();
+      if (message.trim().isNotEmpty) {
+        failedStream(_classifyFailure(message));
+      }
     });
     _completedSub = player.stream.completed.listen((ended) {
-      if (ended) failedStream();
+      if (ended) failedStream(_LiveFailure.ended);
     });
     setState(() {});
     try {
@@ -663,14 +925,25 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
         _state = _LiveState.playing;
         _showControls = true;
       });
-      _startWatchdog(player, generation, failedStream);
+      if (_roomPreference()['line'] != _lineSignature(media)) {
+        unawaited(_rememberRoom(line: _lineSignature(media)));
+      }
+      _startWatchdog(
+        player,
+        generation,
+        () => failedStream(_LiveFailure.network),
+      );
       if (Platform.isWindows) {
         unawaited(_recordWindowsPlayback(player, generation));
       }
       _syncMini();
       if (!_recorded) {
         _recorded = true;
-        widget.onStarted?.call();
+        if (widget.onChannelStarted case final callback?) {
+          callback(_selfChannel());
+        } else {
+          widget.onStarted?.call();
+        }
       }
       return true;
     } finally {
@@ -890,14 +1163,215 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
   void _toggleMute() {
     setState(() => _muted = !_muted);
-    final volume = _player?.setVolume(_muted ? 0 : 100);
+    if (!_muted && _volume <= 1) _volume = 100;
+    final volume = _player?.setVolume(_muted ? 0 : _volume);
     unawaited(volume?.catchError((Object _) {}));
   }
 
   void _toggleChat() => setState(() => _showChat = !_showChat);
 
+  void _cycleFit() {
+    const order = [BoxFit.contain, BoxFit.cover, BoxFit.fill];
+    final next = order[(order.indexOf(_fit) + 1) % order.length];
+    setState(() => _fit = next);
+    _snack(switch (next) {
+      BoxFit.cover => '画面比例：裁剪铺满',
+      BoxFit.fill => '画面比例：拉伸铺满',
+      _ => '画面比例：适应',
+    });
+  }
+
+  void _toggleControlsLock() {
+    setState(() {
+      _controlsLocked = !_controlsLocked;
+      _showControls = !_controlsLocked;
+    });
+  }
+
+  void _toggleOrientationOverride() {
+    final next = !(_portraitOverride ?? _portraitStream);
+    _portraitOverride = next;
+    setState(() {});
+    unawaited(
+      AppDevice.setPlayerOrientation(
+        next
+            ? PlayerOrientation.lockedPortrait
+            : PlayerOrientation.lockedLandscape,
+      ),
+    );
+    _snack(next ? '竖屏显示' : '横屏显示');
+  }
+
+  void _toggleBackgroundAudio() {
+    setState(() => _backgroundAudio = !_backgroundAudio);
+    _snack(_backgroundAudio ? '后台音频已开启：切到后台继续播放声音' : '后台音频已关闭');
+  }
+
+  Future<void> _pickSleepTimer() async {
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('定时关闭'),
+        children: [
+          for (final minutes in const [0, 15, 30, 60, 90])
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, minutes),
+              child: Text(
+                minutes == 0
+                    ? '关闭定时'
+                    : '$minutes 分钟后暂停播放'
+                    '${_sleepMinutes == minutes ? '（已设置）' : ''}',
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    setState(() => _sleepMinutes = picked);
+    if (picked == 0) {
+      _snack('已关闭定时关闭');
+      return;
+    }
+    _sleepTimer = Timer(Duration(minutes: picked), () {
+      if (!mounted) return;
+      final player = _player;
+      if (player != null && player.state.playing) {
+        unawaited(player.pause().catchError((Object _) {}));
+      }
+      setState(() {
+        _sleepMinutes = 0;
+        _showControls = true;
+      });
+      _snack('定时关闭：已暂停播放');
+    });
+    _snack('将在 $picked 分钟后暂停播放');
+  }
+
+  Future<void> _gestureStart(DragStartDetails details) async {
+    if (_controlsLocked) return;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize || box.size.width <= 0) return;
+    final kind = details.localPosition.dx < box.size.width / 2
+        ? _LiveGesture.brightness
+        : _LiveGesture.volume;
+    setState(() {
+      _gesture = kind;
+      _gestureValue = null;
+      _gesturePending = 0;
+    });
+    if (kind == _LiveGesture.brightness) {
+      final value = await AppDevice.brightness();
+      if (!mounted || _gesture != kind || _gestureValue != null) return;
+      if (value == null) {
+        setState(() => _gesture = null);
+        return;
+      }
+      _applyGesture(value + _gesturePending);
+    } else {
+      _volumeBeforeGesture = _muted ? 0 : _volume / 100;
+      _applyGesture(_volumeBeforeGesture + _gesturePending);
+    }
+  }
+
+  void _gestureUpdate(DragUpdateDetails details) {
+    final kind = _gesture;
+    if (kind == null) return;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize || box.size.height <= 0) return;
+    final delta = -details.delta.dy / box.size.height;
+    if (_gestureValue case final value?) {
+      _applyGesture(value + delta);
+    } else {
+      _gesturePending += delta;
+    }
+  }
+
+  void _applyGesture(double value) {
+    final next = value.clamp(0.0, 1.0);
+    setState(() => _gestureValue = next);
+    if (_gesture == _LiveGesture.brightness) {
+      _brightnessAdjusted = true;
+      unawaited(AppDevice.setBrightness(next));
+    } else {
+      _volume = next * 100;
+      _muted = next <= 0.001;
+      final player = _player;
+      if (player != null) {
+        unawaited(player.setVolume(_volume).catchError((Object _) {}));
+      }
+    }
+  }
+
+  void _gestureEnd(DragEndDetails _) {
+    if (_gesture == null) return;
+    setState(() {
+      _gesture = null;
+      _gestureValue = null;
+    });
+  }
+
+  void _appendChannelDigit(int digit) {
+    if (_pip.shown) return;
+    final current = _channelInput == '0' ? '' : _channelInput;
+    final next = '$current$digit';
+    if (next.length > 4) return;
+    setState(() => _channelInput = next);
+    _channelInputTimer?.cancel();
+    _channelInputTimer = Timer(
+      const Duration(milliseconds: 900),
+      _commitChannelInput,
+    );
+  }
+
+  void _commitChannelInput() {
+    final value = int.tryParse(_channelInput);
+    if (!mounted) return;
+    setState(() => _channelInput = '');
+    if (value == null) return;
+    final list = _switchableChannels();
+    if (value < 1 || value > list.length) {
+      _snack('没有第 $value 个频道');
+      return;
+    }
+    _switchToChannel(list[value - 1]);
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final digit = _digitKeys[event.logicalKey];
+    if (digit == null) return KeyEventResult.ignored;
+    _appendChannelDigit(digit);
+    return KeyEventResult.handled;
+  }
+
+  static final Map<LogicalKeyboardKey, int> _digitKeys = {
+    LogicalKeyboardKey.digit0: 0,
+    LogicalKeyboardKey.digit1: 1,
+    LogicalKeyboardKey.digit2: 2,
+    LogicalKeyboardKey.digit3: 3,
+    LogicalKeyboardKey.digit4: 4,
+    LogicalKeyboardKey.digit5: 5,
+    LogicalKeyboardKey.digit6: 6,
+    LogicalKeyboardKey.digit7: 7,
+    LogicalKeyboardKey.digit8: 8,
+    LogicalKeyboardKey.digit9: 9,
+    LogicalKeyboardKey.numpad0: 0,
+    LogicalKeyboardKey.numpad1: 1,
+    LogicalKeyboardKey.numpad2: 2,
+    LogicalKeyboardKey.numpad3: 3,
+    LogicalKeyboardKey.numpad4: 4,
+    LogicalKeyboardKey.numpad5: 5,
+    LogicalKeyboardKey.numpad6: 6,
+    LogicalKeyboardKey.numpad7: 7,
+    LogicalKeyboardKey.numpad8: 8,
+    LogicalKeyboardKey.numpad9: 9,
+  };
+
   String get _statusLabel => switch (_state) {
-    _LiveState.loading when _recoveries > 0 => '重连中',
+    _LiveState.loading when _recoveries > 0 =>
+      '重连中 $_recoveries/$_maxRecoveries',
     _LiveState.loading => '连接中',
     _LiveState.error => '连接失败',
     _LiveState.playing when _player == null => '仅弹幕',
@@ -936,16 +1410,20 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
 
   Duration get _controlFadeDuration => Motion.of(context, Motion.short);
 
-  bool _scheduleRecovery(int generation) {
-    if (_recoveries >= 2) return false;
+  bool _scheduleRecovery(int generation, _LiveFailure kind) {
+    if (_recoveries >= _maxRecoveries) return false;
     _recoveries++;
-    setState(() => _state = _LiveState.loading);
+    setState(() {
+      _state = _LiveState.loading;
+      _error = '';
+    });
     unawaited(_recoverStream(generation));
     return true;
   }
 
   Future<void> _recoverStream(int generation) async {
-    await Future<void>.delayed(Duration(seconds: _recoveries));
+    final seconds = 1 << (_recoveries - 1).clamp(0, 4);
+    await Future<void>.delayed(Duration(seconds: seconds));
     if (mounted && generation == _generation) {
       await _connect(recover: _current != null);
     }
@@ -989,6 +1467,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
         },
         child: Focus(
           autofocus: true,
+          onKeyEvent: _handleKey,
           child: Scaffold(
             backgroundColor: Colors.black,
             body: Stack(
@@ -998,14 +1477,27 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                   GestureDetector(
                     key: ObjectKey(controller),
                     behavior: HitTestBehavior.opaque,
-                    onTap: mini ? null : _toggleControls,
-                    onDoubleTap: mini ? null : _toggleFullscreen,
+                    onTap: mini || _controlsLocked ? null : _toggleControls,
+                    onDoubleTap: mini || _controlsLocked
+                        ? null
+                        : _toggleFullscreen,
+                    onVerticalDragStart: mini ||
+                            _controlsLocked ||
+                            _state != _LiveState.playing
+                        ? null
+                        : (details) => unawaited(_gestureStart(details)),
+                    onVerticalDragUpdate: mini || _controlsLocked
+                        ? null
+                        : _gestureUpdate,
+                    onVerticalDragEnd: mini || _controlsLocked
+                        ? null
+                        : _gestureEnd,
                     child: Video(
                       key: ObjectKey(controller),
                       controller: controller,
                       controls: NoVideoControls,
                       fill: Colors.black,
-                      fit: BoxFit.contain,
+                      fit: _fit,
                       pauseUponEnteringBackgroundMode: false,
                     ),
                   ),
@@ -1019,7 +1511,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                         ? videoDisplaySize(videoParams)
                         : null,
                   ),
-                if (!mini)
+                if (!mini && !_controlsLocked)
                   SafeArea(
                     bottom: false,
                     child: Align(
@@ -1065,7 +1557,10 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                       child: _superChatPanel(),
                     ),
                   ),
-                if (!mini && _player != null && _state == _LiveState.playing)
+                if (!mini &&
+                    !_controlsLocked &&
+                    _player != null &&
+                    _state == _LiveState.playing)
                   SafeArea(
                     top: false,
                     child: Align(
@@ -1078,6 +1573,85 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                           child: IgnorePointer(
                             ignoring: !_showControls,
                             child: _controls(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (!mini && _controlsLocked)
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: _roundButton(
+                          icon: Icons.lock_open_rounded,
+                          label: '解锁屏幕',
+                          onTap: _toggleControlsLock,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_gestureValue case final value?
+                    when !mini && _gesture != null)
+                  Center(
+                    child: IgnorePointer(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: .62),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _gesture == _LiveGesture.brightness
+                                  ? Icons.brightness_6_rounded
+                                  : _muted
+                                  ? Icons.volume_off_rounded
+                                  : Icons.volume_up_rounded,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${(value * 100).round()}%',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_channelInput.isNotEmpty && !mini)
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: IgnorePointer(
+                        child: Container(
+                          margin: const EdgeInsets.only(top: 72),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: .72),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '频道 $_channelInput',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                       ),
@@ -1167,6 +1741,11 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                 ),
               ],
             ),
+          ),
+          _barIcon(
+            Icons.live_tv_rounded,
+            '切换频道',
+            () => unawaited(_openChannelSwitcher()),
           ),
           if (_recorder != null) ...[
             const SizedBox(width: 4),
@@ -1368,6 +1947,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
         if (id == _quality) return;
         _quality = id;
         _recoveries = 0;
+        unawaited(_rememberRoom(quality: id));
         unawaited(_connect());
       },
       itemBuilder: (_) => [
@@ -1490,6 +2070,54 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     crossAxisAlignment: WrapCrossAlignment.center,
     spacing: 6,
     children: [
+      if (_switchableChannels().length > 1) ...[
+        _roundButton(
+          icon: Icons.skip_previous_rounded,
+          label: '上一台',
+          onTap: () => _switchRelative(-1),
+        ),
+        _roundButton(
+          icon: Icons.skip_next_rounded,
+          label: '下一台',
+          onTap: () => _switchRelative(1),
+        ),
+      ],
+      if (LiveChannel.read(
+        widget.store.liveLibrary['favorites'],
+      ).isNotEmpty)
+        _roundButton(
+          icon: Icons.star_rounded,
+          label: '下一收藏',
+          onTap: _nextFavorite,
+        ),
+      _roundButton(
+        icon: Icons.aspect_ratio_rounded,
+        label: '画面比例',
+        onTap: _cycleFit,
+      ),
+      _roundButton(
+        icon: _backgroundAudio
+            ? Icons.headphones_rounded
+            : Icons.headphones_outlined,
+        label: _backgroundAudio ? '关闭后台音频' : '开启后台音频',
+        onTap: _toggleBackgroundAudio,
+      ),
+      _roundButton(
+        icon: Icons.timer_outlined,
+        label: _sleepMinutes > 0 ? '定时关闭（$_sleepMinutes 分钟）' : '定时关闭',
+        onTap: () => unawaited(_pickSleepTimer()),
+      ),
+      _roundButton(
+        icon: _controlsLocked ? Icons.lock_open_rounded : Icons.lock_outline_rounded,
+        label: _controlsLocked ? '解锁屏幕' : '锁定屏幕',
+        onTap: _toggleControlsLock,
+      ),
+      if (!_television && !desktopPlatform)
+        _roundButton(
+          icon: Icons.screen_rotation_alt_rounded,
+          label: '切换横竖屏',
+          onTap: _toggleOrientationOverride,
+        ),
       _roundButton(icon: Icons.refresh_rounded, label: '重连', onTap: _reconnect),
       if (!_television)
         _roundButton(
@@ -1621,6 +2249,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                   textAlign: TextAlign.center,
                   style: const TextStyle(color: Colors.white, fontSize: 16),
                 ),
+                if (_errorHint.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    _errorHint,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                ],
                 if (widget.statusWarning case final warning?) ...[
                   const SizedBox(height: 6),
                   Text(

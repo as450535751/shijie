@@ -425,7 +425,7 @@ class _WebDavConfigDialogState extends State<_WebDavConfigDialog> {
               ),
               Text(
                 tr(
-                  'WebDAV 仅同步当前用户的追剧、历史和搜索，密码仅存本机。旧版无法读取压缩文件，请先将所有设备升级到新版。',
+                  'WebDAV 同步当前用户的追剧、历史、搜索与直播收藏、历史、导入频道；密码仅存本机。旧版无法读取压缩文件，请先将所有设备升级到新版。',
                 ),
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,

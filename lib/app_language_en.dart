@@ -1225,8 +1225,8 @@ const englishTexts = <String, String>{
   'WebDAV 云同步': 'WebDAV cloud sync',
   'WebDAV 已配置 · 备份与清理': 'WebDAV configured · Backup and cleanup',
   'WebDAV、备份与缓存清理': 'WebDAV, backup and cache cleanup',
-  'WebDAV 仅同步当前用户的追剧、历史和搜索，密码仅存本机。旧版无法读取压缩文件，请先将所有设备升级到新版。':
-      'WebDAV only syncs the current user\'s follows, history and searches; passwords stay local. Update all devices first, as older versions cannot read compressed files.',
+  'WebDAV 同步当前用户的追剧、历史、搜索与直播收藏、历史、导入频道；密码仅存本机。旧版无法读取压缩文件，请先将所有设备升级到新版。':
+      'WebDAV syncs the current user\'s follows, history, searches and live favorites, history and imported channels; passwords stay local. Update all devices first, as older versions cannot read compressed files.',
   '已清除 WebDAV 配置': 'WebDAV configuration cleared',
   '配置已保存，但首次同步失败：{0}': 'Configuration saved, but initial sync failed: {0}',
   'WebDAV 配置已保存': 'WebDAV configuration saved',
