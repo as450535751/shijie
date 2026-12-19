@@ -365,7 +365,7 @@ class _EpisodeGridState extends State<EpisodeGrid> {
                                   : widget.downloading.contains(index)
                                   ? Icons.arrow_downward_rounded
                                   : null,
-                              onPressed: _locked(index)
+                              onPressed: selecting && _locked(index)
                                   ? null
                                   : !selecting
                                   ? () => widget.onPick(index)

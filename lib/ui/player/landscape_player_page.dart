@@ -26,6 +26,7 @@ import 'danmaku_overlay.dart';
 import 'danmaku_settings.dart';
 import '../widgets/follow_button.dart';
 import 'episode_grid.dart';
+import 'episode_download_marks.dart';
 import 'exploration_player_controls.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
@@ -100,6 +101,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   int _sidePanelMount = 0;
   int _sheets = 0;
   bool _sidePanelShown = false;
+  late final EpisodeDownloadMarks _downloadMarks;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -110,6 +112,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   @override
   void initState() {
     super.initState();
+    _downloadMarks = EpisodeDownloadMarks(_session.repository)
+      ..addListener(_marksChanged);
     WidgetsBinding.instance.addObserver(this);
     if (widget.exploration == null &&
         widget.onFullscreen == null &&
@@ -150,6 +154,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   @override
   void dispose() {
+    _downloadMarks.removeListener(_marksChanged);
+    _downloadMarks.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_bind);
     for (final subscription in _subscriptions) {
@@ -409,6 +415,16 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     _selected.clear();
   });
 
+  void _marksChanged() {
+    if (!mounted) return;
+    setState(() => _selected.removeWhere(_downloadMarks.locked));
+  }
+
+  List<int> get _selectable => [
+    for (var index = 0; index < _session.detail.episodes.length; index++)
+      if (!_downloadMarks.locked(index)) index,
+  ];
+
   void _saveFailed() {
     if (!mounted) return;
     ScaffoldMessenger.of(
@@ -463,6 +479,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   @override
   Widget build(BuildContext context) {
+    _downloadMarks.watch(_session.detail);
     final full = _isFull;
     final theme = Theme.of(context);
     final dark = playerTheme(context);
@@ -1540,6 +1557,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     final right = MediaQuery.viewPaddingOf(context).right;
     final session = _session;
     final episodes = panel == _Panel.episodes;
+    _downloadMarks.watch(session.detail);
     return Material(
       color: colors.surfaceContainerLow.withValues(alpha: .94),
       child: Padding(
@@ -1584,6 +1602,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                       selected: const {},
                       touch: true,
                       singleColumn: _episodesSingleColumn,
+                      downloaded: _downloadMarks.downloaded,
+                      downloading: _downloadMarks.downloading,
                       onSelectionChanged: () {},
                       onPick: (index) {
                         _closePanel();
@@ -1876,7 +1896,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     final session = _session;
     final episodes = session.detail.episodes;
     final drama = session.detail.drama;
-    final all = _selected.length == episodes.length;
+    _downloadMarks.watch(session.detail);
+    final all =
+        _selectable.isNotEmpty && _selectable.every(_selected.contains);
     final status = drama.releaseLabel == tr('状态未知')
         ? ''
         : '${drama.releaseLabel} · ';
@@ -1916,6 +1938,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             current: session.index,
             selecting: _selecting,
             selected: _selected,
+            downloaded: _downloadMarks.downloaded,
+            downloading: _downloadMarks.downloading,
             touch: true,
             singleColumn: _episodesSingleColumn,
             onSelectionChanged: () => setState(() {}),
@@ -1938,9 +1962,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                   onPressed: () => setState(() {
                     all
                         ? _selected.clear()
-                        : _selected.addAll(
-                            List.generate(episodes.length, (i) => i),
-                          );
+                        : _selected.addAll(_selectable);
                   }),
                   child: Text(all ? tr('取消全选') : tr('全选')),
                 ),

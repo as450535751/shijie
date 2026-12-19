@@ -21,6 +21,7 @@ import '../widgets/episode_layout_button.dart';
 import '../widgets/follow_button.dart';
 import 'danmaku_overlay.dart';
 import 'episode_grid.dart';
+import 'episode_download_marks.dart';
 import 'exploration_player_controls.dart';
 import 'fade_presence.dart';
 import 'mini_player.dart';
@@ -1418,8 +1419,33 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
   final _selected = <int>{};
   bool _selecting = false;
   late bool _episodesSingleColumn = widget.initialSingleColumn;
+  late final EpisodeDownloadMarks _downloadMarks;
 
   PlaybackSession get _session => widget.session;
+
+  @override
+  void initState() {
+    super.initState();
+    _downloadMarks = EpisodeDownloadMarks(widget.session.repository)
+      ..addListener(_marksChanged);
+  }
+
+  @override
+  void dispose() {
+    _downloadMarks.removeListener(_marksChanged);
+    _downloadMarks.dispose();
+    super.dispose();
+  }
+
+  void _marksChanged() {
+    if (!mounted) return;
+    setState(() => _selected.removeWhere(_downloadMarks.locked));
+  }
+
+  List<int> get _selectable => [
+    for (var index = 0; index < _session.detail.episodes.length; index++)
+      if (!_downloadMarks.locked(index)) index,
+  ];
 
   void _select(bool selecting) => setState(() {
     _selecting = selecting;
@@ -1429,7 +1455,9 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
   @override
   Widget build(BuildContext context) {
     final episodes = _session.detail.episodes;
-    final all = _selected.length == episodes.length;
+    _downloadMarks.watch(_session.detail);
+    final all =
+        _selectable.isNotEmpty && _selectable.every(_selected.contains);
     return PopScope(
       canPop: !_selecting,
       onPopInvokedWithResult: (didPop, _) {
@@ -1455,9 +1483,7 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
                       onPressed: () => setState(() {
                         all
                             ? _selected.clear()
-                            : _selected.addAll(
-                                List.generate(episodes.length, (i) => i),
-                              );
+                            : _selected.addAll(_selectable);
                       }),
                       child: Text(all ? tr('取消全选') : tr('全选')),
                     ),
@@ -1507,6 +1533,8 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
                 current: _session.index,
                 selecting: _selecting,
                 selected: _selected,
+                downloaded: _downloadMarks.downloaded,
+                downloading: _downloadMarks.downloading,
                 touch: true,
                 singleColumn: _episodesSingleColumn,
                 onSelectionChanged: () => setState(() {}),

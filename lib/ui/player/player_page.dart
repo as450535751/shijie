@@ -17,6 +17,7 @@ import '../widgets/episode_layout_button.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/follow_button.dart';
 import 'episode_grid.dart';
+import 'episode_download_marks.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
 import 'player_surface.dart';
@@ -65,6 +66,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   );
   bool _selecting = false;
   bool _episodesSingleColumn = false;
+  late final EpisodeDownloadMarks _downloadMarks;
 
   PlaybackSession get _playback => widget.handle.session;
   Drama get _drama => _playback.detail.drama;
@@ -89,6 +91,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _downloadMarks = EpisodeDownloadMarks(_playback.repository)
+      ..addListener(_marksChanged);
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_key);
     _lastWideInputs = _wideWindowInputs;
@@ -149,6 +153,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _downloadMarks.removeListener(_marksChanged);
+    _downloadMarks.dispose();
     _playback.removeListener(_wideChanged);
     _pip.removeListener(_wideChanged);
     HardwareKeyboard.instance.removeHandler(_key);
@@ -244,6 +250,19 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     });
     _focus.requestFocus();
   }
+
+  void _marksChanged() {
+    if (!mounted) return;
+    setState(() => _selected.removeWhere(_downloadMarks.locked));
+  }
+
+  List<int> get _selectable => [
+    for (var index = 0; index < _episodes.length; index++)
+      if (!_downloadMarks.locked(index)) index,
+  ];
+
+  bool get _allSelected =>
+      _selectable.isNotEmpty && _selectable.every(_selected.contains);
 
   void _download() {
     final episodes = [
@@ -352,6 +371,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    _downloadMarks.watch(_playback.detail);
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark
         ? theme
@@ -460,14 +480,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
               TextButton(onPressed: _endSelection, child: Text(tr('取消'))),
               TextButton(
                 onPressed: () => setState(() {
-                  _selected.length == _episodes.length
-                      ? _selected.clear()
-                      : _selected.addAll(
-                          List.generate(_episodes.length, (index) => index),
-                        );
+                  _allSelected ? _selected.clear() : _selected.addAll(_selectable);
                 }),
                 child: Text(
-                  _selected.length == _episodes.length ? tr('取消全选') : tr('全选'),
+                  _allSelected ? tr('取消全选') : tr('全选'),
                 ),
               ),
               FilledButton.icon(
@@ -535,6 +551,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     current: _playback.index,
     selecting: _selecting,
     selected: _selected,
+    downloaded: _downloadMarks.downloaded,
+    downloading: _downloadMarks.downloading,
     onSelectionChanged: () => setState(() {}),
     onPick: (index) {
       if (index != _playback.index) unawaited(_playback.play(index));

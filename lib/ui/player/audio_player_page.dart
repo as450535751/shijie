@@ -24,6 +24,7 @@ import '../widgets/episode_layout_button.dart';
 import '../widgets/follow_button.dart';
 import 'cast_page.dart';
 import 'episode_grid.dart';
+import 'episode_download_marks.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
@@ -63,6 +64,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
   SeekDragHaptic? _seekHaptic;
   bool _showPlaylist = true;
   bool _episodesSingleColumn = false;
+  late final EpisodeDownloadMarks _downloadMarks;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -75,6 +77,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
   @override
   void initState() {
     super.initState();
+    _downloadMarks = EpisodeDownloadMarks(_session.repository)
+      ..addListener(_marksChanged);
     WidgetsBinding.instance.addObserver(this);
     _session.addListener(_changed);
     _bind();
@@ -82,6 +86,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
 
   @override
   void dispose() {
+    _downloadMarks.removeListener(_marksChanged);
+    _downloadMarks.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_changed);
     for (final subscription in _subscriptions) {
@@ -116,6 +122,10 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
   void _changed() {
     _bind();
     _refresh();
+  }
+
+  void _marksChanged() {
+    if (mounted) setState(() {});
   }
 
   void _refresh() {
@@ -535,6 +545,7 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
   Widget _playlistCard() {
     final session = _session;
     final episodes = session.detail.episodes;
+    _downloadMarks.watch(session.detail);
     final seasons = session.detail.seasons;
     final currentSeason = seasons
         .where((season) => season.drama.id == session.detail.drama.id)
@@ -606,6 +617,8 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
                     current: session.index,
                     selecting: false,
                     selected: const {},
+                    downloaded: _downloadMarks.downloaded,
+                    downloading: _downloadMarks.downloading,
                     touch: _touch,
                     singleColumn: _episodesSingleColumn,
                     inset: 12,
