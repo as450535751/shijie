@@ -57,6 +57,8 @@ class SearchPage extends StatefulWidget {
     required this.store,
     required this.source,
     this.query = '',
+    this.tag = '',
+    this.seed,
     this.startLocal = false,
     this.chooseSource = false,
     this.startAggregate = false,
@@ -66,6 +68,8 @@ class SearchPage extends StatefulWidget {
   final LocalStore store;
   final SourceSite source;
   final String query;
+  final String tag;
+  final Drama? seed;
   final bool startLocal;
   final bool chooseSource;
   final bool startAggregate;
@@ -77,12 +81,16 @@ class SearchPage extends StatefulWidget {
 }
 
 class _SearchPageState extends State<SearchPage> {
-  late final _controller = TextEditingController(text: widget.query);
+  late final _controller = TextEditingController(
+    text: widget.tag.trim().isEmpty ? widget.query : widget.tag.trim(),
+  );
   final _focus = FocusNode();
   late AppRepository _repository;
   late SourceSite _source = widget.source;
+  late SourceCatalog _catalog;
   DramaFeed? _results;
   String _submitted = '';
+  late String _tag = widget.tag.trim();
   String _category = CatalogCategory.all.id;
   late bool _aggregate =
       widget.startAggregate || (widget.chooseSource && !_source.onlineSearch);
@@ -151,10 +159,12 @@ class _SearchPageState extends State<SearchPage> {
     if (_ready) return;
     _ready = true;
     _repository = AppScope.of(context).repository;
+    _catalog = SourceCatalog(_repository, _source);
+    if (widget.seed case final seed?) _catalog.remember([seed]);
     if (widget.startLocal || !widget.store.canBrowse) {
       unawaited(_setLocalMode());
-    } else if (widget.query.trim().isNotEmpty) {
-      _submit(widget.query);
+    } else if (_tag.isNotEmpty || widget.query.trim().isNotEmpty) {
+      _submit(_tag.isNotEmpty ? _tag : widget.query);
     }
   }
 
@@ -179,13 +189,16 @@ class _SearchPageState extends State<SearchPage> {
   void _submit(String text) {
     final query = text.trim();
     if (query.isEmpty) return;
+    if (_tag.isNotEmpty && query != _tag) _tag = '';
     _controller.text = query;
     _focus.unfocus();
     _debounce?.cancel();
     _suggestion++;
     _searchGen++;
     _cancelAggregate();
-    unawaited(widget.store.rememberSearch(query).catchError((Object _) {}));
+    if (_tag.isEmpty) {
+      unawaited(widget.store.rememberSearch(query).catchError((Object _) {}));
+    }
     _results?.dispose();
     _results = null;
     if (_local) {
@@ -227,9 +240,12 @@ class _SearchPageState extends State<SearchPage> {
 
   void _loadResults(String query, String category) {
     _results?.dispose();
-    final catalog = SourceCatalog(_repository, _source);
+    final catalog = _catalog;
+    final tag = _tag;
     final results = _results = DramaFeed(
-      load: (page, _) => catalog.search(query, page: page, category: category),
+      load: (page, _) => tag.isEmpty
+          ? catalog.search(query, page: page, category: category)
+          : catalog.searchTag(tag, page: page),
     )..addListener(() => setState(() {}));
     unawaited(results.reload());
   }
@@ -250,6 +266,48 @@ class _SearchPageState extends State<SearchPage> {
     }
     setState(() {});
   }
+
+  void _clearTag() {
+    setState(() => _tag = '');
+    if (_controller.text.trim().isNotEmpty) {
+      _submit(_controller.text);
+    } else {
+      _results?.dispose();
+      setState(() {
+        _results = null;
+        _submitted = '';
+      });
+    }
+  }
+
+  Widget _tagFilter(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 8),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            InputChip(
+              label: Text(tr('标签：{0}', [_tag])),
+              onDeleted: _clearTag,
+              deleteButtonTooltipMessage: tr('移除标签筛选'),
+            ),
+            Text(tr('在 {0} 中查找相同标签', [_source.name])),
+          ],
+        ),
+        if (_catalog.tagSearchLimited)
+          Text(
+            tr('当前显示已加载内容中的同标签剧集'),
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+      ],
+    ),
+  );
 
   void _cancelAggregate() {
     _aggregateCancel?.complete();
@@ -394,6 +452,7 @@ class _SearchPageState extends State<SearchPage> {
       _aggregate = aggregate;
       _groupMode = group;
       _groupFilter = group ? (_groups.firstOrNull ?? '') : '';
+      _tag = '';
     });
     if (_controller.text.trim().isNotEmpty) _submit(_controller.text);
   }
@@ -407,7 +466,9 @@ class _SearchPageState extends State<SearchPage> {
       _category = CatalogCategory.all.id;
       _local = _aggregate = _groupMode = false;
       _groupFilter = '';
+      _tag = '';
     });
+    _catalog = SourceCatalog(_repository, _source);
     if (_controller.text.trim().isNotEmpty) _submit(_controller.text);
   }
 
@@ -421,6 +482,7 @@ class _SearchPageState extends State<SearchPage> {
     _results = null;
     setState(() {
       _local = true;
+      _tag = '';
       _submitted = _controller.text.trim();
       _suggestions = const [];
       _localDownloads = const [];
@@ -445,7 +507,7 @@ class _SearchPageState extends State<SearchPage> {
       setState(() => _submitted = query);
       return;
     }
-    if (!_source.searchSuggestions || query.isEmpty) {
+    if (!_source.searchSuggestions || query.isEmpty || query == _tag) {
       setState(() => _suggestions = const []);
       return;
     }
@@ -492,7 +554,7 @@ class _SearchPageState extends State<SearchPage> {
       hint: hint,
       controller: _controller,
       focusNode: _focus,
-      autofocus: widget.query.isEmpty,
+      autofocus: _tag.isEmpty && widget.query.isEmpty,
       onChanged: _changed,
       onSubmitted: _submit,
       letterKeyboard: widget.store.televisionKeyboard,
@@ -687,7 +749,9 @@ class _SearchPageState extends State<SearchPage> {
             pill('本地', _local, _setLocalMode),
           ],
         ),
-        if (!_local && !_aggregate && !_groupMode && _source.searchCategories.isNotEmpty)
+        if (!_local && !_aggregate && !_groupMode && _tag.isNotEmpty)
+          _tagFilter(context)
+        else if (!_local && !_aggregate && !_groupMode && _source.searchCategories.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: SizedBox(
@@ -915,10 +979,18 @@ class _SearchPageState extends State<SearchPage> {
       }
       return StatusView(
         key: const ValueKey('empty'),
-        title: results.hasMore
+        title: _tag.isNotEmpty
+            ? results.hasMore
+                  ? tr('当前页没有匹配标签的剧集')
+                  : tr('没有找到标签为「{0}」的剧集', [_tag])
+            : results.hasMore
             ? tr('当前页没有匹配结果')
             : tr('没有找到「{0}」', [_submitted]),
-        message: results.hasMore ? null : tr('换个关键词试试'),
+        message: _tag.isNotEmpty
+            ? tr('尝试其他标签或移除标签筛选')
+            : results.hasMore
+            ? null
+            : tr('换个关键词试试'),
         icon: Icons.search_off_rounded,
         action: results.hasMore ? tr('加载更多') : null,
         onAction: results.hasMore ? results.loadMore : null,

@@ -1,7 +1,16 @@
+import 'app_language.dart';
+import 'catalog_sort.dart';
 import 'category_tree.dart';
 import 'core_bridge.dart';
 import 'models.dart';
 import 'ranking_models.dart';
+
+bool matchesDramaTag(Drama drama, String tag) {
+  final key = normalizedSearchText(tag);
+  if (key.isEmpty) return false;
+  return drama.tags.any((value) => normalizedSearchText(value) == key) ||
+      drama.tags.isEmpty && normalizedSearchText(drama.category) == key;
+}
 
 class SourceCatalog {
   SourceCatalog(this.repository, this.source);
@@ -12,6 +21,8 @@ class SourceCatalog {
   bool _localCategoriesDirty = true;
   List<RankingBoard> _boards = const [];
   final _library = <String, Drama>{};
+  final _tagCategories = <String, CatalogCategory>{};
+  bool tagSearchLimited = false;
 
   final _filters = <String, List<CatalogFilter>>{};
 
@@ -172,6 +183,61 @@ class SourceCatalog {
       page: result.page,
       fresh: result.fresh,
     );
+  }
+
+  Future<CatalogPage> searchTag(String tag, {int page = 1}) async {
+    final query = tag.trim();
+    final key = normalizedSearchText(query);
+    if (key.isEmpty) return CatalogPage(const [], page: page);
+    var category = _tagCategories[key];
+    if (category == null) {
+      try {
+        for (final option in await repository.categories(source.id)) {
+          if (option.id.isEmpty ||
+              option.local ||
+              normalizedSearchText(option.name) != key) {
+            continue;
+          }
+          if (category == null ||
+              !category.id.startsWith(topicPrefix) &&
+                  option.id.startsWith(topicPrefix)) {
+            category = option;
+          }
+        }
+      } catch (_) {}
+      if (category != null) _tagCategories[key] = category;
+    }
+    tagSearchLimited = category == null;
+    if (category != null) return fetch(category, page: page);
+
+    if (page == 1) {
+      try {
+        remember((await repository.cached(source.id)).items);
+      } catch (_) {}
+    }
+    List<Drama> matching() => [
+      for (final drama in _library.values)
+        if (matchesDramaTag(drama, query)) drama,
+    ];
+    try {
+      final result = await search(query, page: page);
+      remember(result.items);
+      return CatalogPage(
+        matching(),
+        hasMore: result.hasMore,
+        warning: result.warning,
+        page: result.page,
+        fresh: result.fresh,
+      );
+    } catch (_) {
+      final items = matching();
+      if (items.isEmpty) rethrow;
+      return CatalogPage(
+        items,
+        warning: tr('标签检索暂不可用，已显示本地同标签剧集'),
+        page: page,
+      );
+    }
   }
 
   String _request(CatalogCategory category) =>

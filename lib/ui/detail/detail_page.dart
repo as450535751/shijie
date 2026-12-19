@@ -1109,20 +1109,46 @@ class _DetailPageState extends State<DetailPage> {
       spacing: 6,
       runSpacing: 6,
       children: [
-        for (final tag in drama.tags.take(12))
-          DecoratedBox(
-            decoration: BoxDecoration(
+        for (final tag in {
+          for (final value in drama.tags)
+            if (value.trim().isNotEmpty) value.trim(),
+        }.take(12))
+          Tooltip(
+            message: tr('搜索标签「{0}」', [tag]),
+            child: Material(
               color: colors.surfaceContainerHighest,
               borderRadius: BorderRadius.circular(6),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-              child: Text(tag, style: TextStyle(fontSize: m.tag)),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: _details?.allowed == true
+                    ? () => _searchTag(drama, tag)
+                    : null,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
+                  child: Text(tag, style: TextStyle(fontSize: m.tag)),
+                ),
+              ),
             ),
           ),
       ],
     );
   }
+
+  void _searchTag(Drama drama, String tag) => unawaited(
+    openPage<void>(
+      context,
+      (_) => SearchPage(
+        store: widget.store,
+        source: SourceSite.byId(drama.source),
+        query: tag,
+        tag: tag,
+        seed: drama,
+      ),
+    ),
+  );
 
   Widget _skeletonBlock(double? height, double radius, {double? width}) =>
       SizedBox(
