@@ -1790,6 +1790,12 @@ class _LivePlayerPageState extends State<LivePlayerPage>
             '切换频道',
             () => unawaited(_openChannelSwitcher()),
           ),
+          if (_videoReady && !_television && _pip.available)
+            _barIcon(
+              Icons.picture_in_picture_alt_rounded,
+              '小窗播放',
+              () => unawaited(_enterMini()),
+            ),
           if (_recorder != null && _recording == true)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -2081,7 +2087,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   Widget _sessionControls() => Row(
     mainAxisSize: MainAxisSize.min,
     children: [
-      if (!_television) ...[
+      if (!_television)
         _roundButton(
           icon: _fullscreen
               ? Icons.fullscreen_exit_rounded
@@ -2095,13 +2101,6 @@ class _LivePlayerPageState extends State<LivePlayerPage>
               : '横屏播放',
           onTap: _toggleFullscreen,
         ),
-        const SizedBox(width: 4),
-      ],
-      _roundButton(
-        icon: Icons.tune_rounded,
-        label: '更多设置',
-        onTap: () => unawaited(_openMoreSheet()),
-      ),
     ],
   );
 
@@ -2183,9 +2182,6 @@ class _LivePlayerPageState extends State<LivePlayerPage>
             color: _recorder != null ? colors.error : null,
           );
         }
-        if (_videoReady && !_television && _pip.available) {
-          item('pip', Icons.picture_in_picture_alt_rounded, '小窗播放');
-        }
         if (liveRoomShareUrl(widget.source, widget.room) != null) {
           item('share', Icons.share_rounded, '分享直播间');
         }
@@ -2256,8 +2252,6 @@ class _LivePlayerPageState extends State<LivePlayerPage>
         _toggleSuperChat();
       case 'record':
         await _toggleRecording();
-      case 'pip':
-        await _enterMini();
       case 'share':
         await _shareRoom();
     }

@@ -210,14 +210,10 @@ class ExplorePageState extends State<ExplorePage> {
   static bool _liveAvailable(LocalStore store) =>
       store.sources.any((site) => site.live);
 
-  Widget _liveButton() => FocusRing(
-    radius: 999,
-    child: ActionChip(
-      avatar: const Icon(Icons.live_tv_rounded, size: 18),
-      label: const Text('直播'),
-      visualDensity: VisualDensity.compact,
-      onPressed: _openLive,
-    ),
+  Widget _liveButton() => BarButton(
+    icon: Icons.live_tv_rounded,
+    tooltip: tr('直播'),
+    onPressed: _openLive,
   );
 
   String _tabLabel(CatalogCategory tab) =>

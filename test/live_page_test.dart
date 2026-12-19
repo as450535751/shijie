@@ -148,7 +148,7 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        await tap(find.widgetWithText(ActionChip, '直播'));
+        await tap(find.byTooltip('直播'));
         final sidebar = find.byKey(const ValueKey('side-bar'));
         final category = find.byTooltip('选择直播分类');
         final refresh = find.byTooltip('刷新直播频道');
