@@ -408,6 +408,274 @@ class PlaybackSettingsList extends StatelessWidget {
     return formatClock(point);
   }
 
+  String _abValue() {
+    if (session.abA == null && session.abB == null) return '未设置';
+    final points =
+        'A ${_abPointLabel(session.abA)} · B ${_abPointLabel(session.abB)}';
+    return session.abLoop ? '$points · 循环' : points;
+  }
+
+  String _sleepValue() {
+    for (final choice in sleepChoices) {
+      if (choice.selected(session)) return choice.label;
+    }
+    return '关闭';
+  }
+
+  String? _sleepNote() {
+    final at = session.sleepAt;
+    if (at == null) return null;
+    final time =
+        '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+    return '$time 暂停';
+  }
+
+  String _qualityOptionLabel(int quality) => quality == 0
+      ? (session.effectiveQuality == 0 ? session.qualityLabel : '自动')
+      : '${quality}P';
+
+  Future<void> _showChoicePicker(
+    BuildContext context, {
+    required String title,
+    String? description,
+    required List<Widget> Function(BuildContext sheetContext) choices,
+  }) {
+    return showPlayerSheet(
+      context,
+      (sheetContext) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetHeader(
+            children: [
+              Expanded(child: Text(title, style: sheetTitle)),
+              IconButton(
+                onPressed: () => Navigator.of(sheetContext).pop(),
+                icon: const Icon(Icons.close_rounded),
+                tooltip: tr('关闭'),
+              ),
+            ],
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (description != null) ...[
+                    Text(
+                      description,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: Theme.of(
+                          sheetContext,
+                        ).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: choices(sheetContext),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+      fitContent: true,
+    );
+  }
+
+  void _openQualityPicker(BuildContext context) {
+    unawaited(
+      _showChoicePicker(
+        context,
+        title: '清晰度',
+        choices: (sheetContext) => [
+          for (final quality in [...session.qualities, 0])
+            _Choice(
+              label: _qualityOptionLabel(quality),
+              selected: quality == session.effectiveQuality,
+              onSelected: () {
+                Navigator.of(sheetContext).pop();
+                _change(() => session.setQuality(quality));
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _openVideoFitPicker(BuildContext context) {
+    unawaited(
+      _showChoicePicker(
+        context,
+        title: tr('画面比例'),
+        choices: (sheetContext) => [
+          for (final fit in VideoFit.values)
+            _Choice(
+              label: fit.label,
+              selected: fit == session.videoFit,
+              onSelected: () {
+                Navigator.of(sheetContext).pop();
+                _change(() => session.setVideoFit(fit));
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _openBoostSpeedPicker(BuildContext context) {
+    unawaited(
+      _showChoicePicker(
+        context,
+        title: '长按倍速',
+        description: '按住画面或方向键时临时使用',
+        choices: (sheetContext) => [
+          for (final speed in boostSpeeds)
+            _Choice(
+              label: '${speed}x',
+              selected: speed == session.preferences.boostSpeed,
+              onSelected: () {
+                Navigator.of(sheetContext).pop();
+                _change(() => session.setBoostSpeed(speed));
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _openSeekStepPicker(BuildContext context) {
+    unawaited(
+      _showChoicePicker(
+        context,
+        title: '快进/快退时长',
+        description: '双击画面左右两侧时跳转的秒数',
+        choices: (sheetContext) => [
+          for (final step in seekStepOptions)
+            _Choice(
+              label: '$step 秒',
+              selected: step == session.preferences.seekStep,
+              onSelected: () {
+                Navigator.of(sheetContext).pop();
+                _change(() => session.setSeekStep(step));
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _openSleepPicker(BuildContext context) {
+    unawaited(
+      _showChoicePicker(
+        context,
+        title: '定时停止',
+        description: sleepTimerLabel(session),
+        choices: (sheetContext) => [
+          for (final choice in sleepChoices)
+            _Choice(
+              label: choice.label,
+              selected: choice.selected(session),
+              onSelected: () {
+                Navigator.of(sheetContext).pop();
+                choice.apply(session);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _openAbPicker(BuildContext context) {
+    unawaited(
+      _showChoicePicker(
+        context,
+        title: 'A-B 循环',
+        description: '循环播放 A-B 区间',
+        choices: (sheetContext) => [
+          _Choice(
+            label: 'A ${_abPointLabel(session.abA)}',
+            selected: session.abA != null,
+            onSelected: session.ready
+                ? () {
+                    Navigator.of(sheetContext).pop();
+                    session.setAbA();
+                  }
+                : null,
+          ),
+          _Choice(
+            label: 'B ${_abPointLabel(session.abB)}',
+            selected: session.abB != null,
+            onSelected: session.ready
+                ? () {
+                    Navigator.of(sheetContext).pop();
+                    session.setAbB();
+                  }
+                : null,
+          ),
+          _Choice(
+            label: '循环',
+            selected: session.abLoop,
+            onSelected: () {
+              Navigator.of(sheetContext).pop();
+              _change(() => session.setAbLoop(!session.abLoop));
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openCreditSettings(BuildContext context) {
+    unawaited(
+      showPlayerSheet(
+        context,
+        (sheetContext) => ListenableBuilder(
+          listenable: session,
+          builder: (context, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SheetHeader(
+                children: [
+                  Expanded(child: Text('片头片尾', style: sheetTitle)),
+                  IconButton(
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                    tooltip: tr('关闭'),
+                  ),
+                ],
+              ),
+              Flexible(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                  children: [
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('自动跳过片头片尾'),
+                      value: session.autoSkipCredits,
+                      onChanged: (value) =>
+                          _change(() => session.setAutoSkipCredits(value)),
+                    ),
+                    _creditTile(intro: true),
+                    _creditTile(intro: false),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        fitContent: true,
+      ),
+    );
+  }
+
   Widget _creditTile({required bool intro}) {
     final points = session.creditPoints;
     final point = intro ? points.intro : points.outro;
@@ -437,304 +705,490 @@ class PlaybackSettingsList extends StatelessWidget {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: session,
-    builder: (context, _) {
-      final colors = Theme.of(context).colorScheme;
-      final label = TextStyle(fontSize: 14, color: colors.onSurfaceVariant);
-      return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        children: [
-          if (castSupported)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.cast_rounded),
-              title: const Text('投屏'),
-              onTap: onCast,
-            ),
-          if (!session.audio) ...[
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.photo_camera_rounded),
-              title: const Text('截图'),
-              subtitle: Text(
-                '保存当前画面为 PNG',
-                style: TextStyle(fontSize: 12, color: label.color),
+  Widget _switchTile(
+    BuildContext context, {
+    required String title,
+    String? subtitle,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return SwitchListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      dense: true,
+      title: Text(title),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
-              onTap: session.ready ? () => _screenshot(context) : null,
             ),
-            if (session.tracks.audio.length > 1)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.audiotrack_rounded),
-                title: const Text('音轨'),
-                subtitle: Text(
-                  currentTrackLabel(session, subtitle: false),
-                  style: TextStyle(fontSize: 12, color: label.color),
-                ),
-                onTap: () => _openTrackPicker(context, subtitle: false),
-              ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.view_carousel_rounded),
-              title: const Text('长截图'),
-              subtitle: Text(
-                '每 1 秒截 1 帧，共 9 帧分别保存',
-                style: TextStyle(fontSize: 12, color: label.color),
-              ),
-              onTap: session.ready ? () => _longScreenshot(context) : null,
-            ),
-          ],
-          if (session.canCachePlayback)
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(tr('边下边播')),
-              value: session.downloadWhilePlaying,
-              onChanged: (value) =>
-                  _change(() => session.setDownloadWhilePlaying(value)),
-            ),
-          if (!session.audio)
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              title: Text(tr('片头片尾')),
-              children: [
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(tr('自动跳过片头片尾')),
-                  value: session.autoSkipCredits,
-                  onChanged: (value) =>
-                      _change(() => session.setAutoSkipCredits(value)),
-                ),
-                _creditTile(intro: true),
-                _creditTile(intro: false),
-              ],
-            ),
-          if (session.qualities.isNotEmpty) ...[
-            const SizedBox(height: 18),
-            Text('清晰度', style: label),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: session.local
-                  ? [
-                      _Choice(
-                        label: session.qualityLabel,
-                        selected: true,
-                        onSelected: null,
-                      ),
-                    ]
-                  : [
-                      for (final quality in [...session.qualities, 0])
-                        _Choice(
-                          label: quality == 0
-                              ? (session.effectiveQuality == 0
-                                    ? session.qualityLabel
-                                    : '自动')
-                              : '${quality}P',
-                          selected: quality == session.effectiveQuality,
-                          onSelected: session.ready
-                              ? () => _change(() => session.setQuality(quality))
-                              : null,
-                        ),
-                    ],
-            ),
-          ],
-          if (session.danmakuSupported) ...[
-            const SizedBox(height: 8),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('弹幕'),
-              value: session.danmakuEnabled,
-              onChanged: (_) => _change(session.toggleDanmaku),
-            ),
-          ],
-          const SizedBox(height: 12),
-          PlaybackSpeedSlider(
+      value: value,
+      onChanged: onChanged,
+    );
+  }
+
+  Widget _commonSection(BuildContext context) {
+    return _SettingsCard(
+      title: '常用',
+      children: [
+        if (session.qualities.isNotEmpty)
+          _SettingRow(
+            title: '清晰度',
+            value: session.qualityLabel,
+            onTap: session.local || !session.ready
+                ? null
+                : () => _openQualityPicker(context),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 2, 4, 2),
+          child: PlaybackSpeedSlider(
             title: tr('倍速'),
             speed: session.speed,
             onCommit: (speed) => _change(() => session.setSpeed(speed)),
           ),
-          const SizedBox(height: 18),
-          Text('长按倍速', style: label),
-          Padding(
-            padding: const EdgeInsets.only(top: 2, bottom: 8),
-            child: Text(
-              '按住画面或方向键时临时使用',
-              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-            ),
+        ),
+        if (!session.audio)
+          _SettingRow(
+            title: tr('画面比例'),
+            value: session.videoFit.label,
+            onTap: () => _openVideoFitPicker(context),
           ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+        _SettingRow(
+          title: '定时停止',
+          value: _sleepValue(),
+          subtitle: _sleepNote(),
+          onTap: () => _openSleepPicker(context),
+        ),
+        if (session.danmakuSupported)
+          _switchTile(
+            context,
+            title: '弹幕',
+            value: session.danmakuEnabled,
+            onChanged: (_) => _change(session.toggleDanmaku),
+          ),
+        if (session.canCachePlayback)
+          _switchTile(
+            context,
+            title: tr('边下边播'),
+            value: session.downloadWhilePlaying,
+            onChanged: (value) =>
+                _change(() => session.setDownloadWhilePlaying(value)),
+          ),
+      ],
+    );
+  }
+
+  Widget _detailsSection(BuildContext context) {
+    final preferences = session.preferences;
+    return _SettingsExpansion(
+      title: '播放细节',
+      summary: '长按 ${preferences.boostSpeed}x · 快退 ${preferences.seekStep} 秒',
+      storageKey: 'playback-details',
+      children: [
+        _SettingRow(
+          title: '长按倍速',
+          value: '${preferences.boostSpeed}x',
+          onTap: () => _openBoostSpeedPicker(context),
+        ),
+        _SettingRow(
+          title: '快进/快退时长',
+          value: '${preferences.seekStep} 秒',
+          onTap: () => _openSeekStepPicker(context),
+        ),
+        if (!session.audio)
+          _SettingRow(
+            title: '片头片尾',
+            value: session.autoSkipCredits ? '自动跳过' : '手动设置',
+            onTap: () => _openCreditSettings(context),
+          ),
+        _SettingRow(
+          title: 'A-B 循环',
+          value: _abValue(),
+          onTap: () => _openAbPicker(context),
+        ),
+      ],
+    );
+  }
+
+  Widget _subtitleSection(BuildContext context) {
+    final children = <Widget>[];
+    if (!session.audio && session.tracks.audio.length > 1) {
+      children.add(
+        _SettingRow(
+          leading: Icons.audiotrack_rounded,
+          title: '音轨',
+          value: currentTrackLabel(session, subtitle: false),
+          onTap: () => _openTrackPicker(context, subtitle: false),
+        ),
+      );
+    }
+    if (!session.audio && session.tracks.subtitle.isNotEmpty) {
+      children.add(
+        _SettingRow(
+          leading: Icons.subtitles_rounded,
+          title: '字幕',
+          value: currentTrackLabel(session, subtitle: true),
+          onTap: () => _openTrackPicker(context, subtitle: true),
+        ),
+      );
+    }
+    if (MediaControls.backgroundToggleSupported) {
+      children.add(
+        _switchTile(
+          context,
+          title: tr('后台播放'),
+          subtitle: Platform.isAndroid || Platform.isIOS
+              ? tr('离开应用或锁屏后继续播放')
+              : tr('最小化后继续播放'),
+          value: session.backgroundPlayback,
+          onChanged: (value) =>
+              _change(() => session.setBackgroundPlayback(value)),
+        ),
+      );
+    }
+    if (!AppScope.of(context).television) {
+      children.add(
+        _switchTile(
+          context,
+          title: tr('退出播放页后继续播放'),
+          subtitle: tr('播放中返回主界面时继续播放'),
+          value: session.keepPlayingOnExit,
+          onChanged: (value) =>
+              _change(() => session.setKeepPlayingOnExit(value)),
+        ),
+      );
+    }
+    if (children.isEmpty) return const SizedBox.shrink();
+    return _SettingsCard(title: '字幕与后台', children: children);
+  }
+
+  Widget _danmakuStyleSection(BuildContext context) {
+    return _SettingsExpansion(
+      title: tr('弹幕样式'),
+      summary: tr('字号、颜色、透明度、合并与显示区域'),
+      storageKey: 'playback-danmaku-style',
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: DanmakuSettings(
+            session: session,
+            onFailure: onFailure,
+            dense: true,
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<_ToolAction> _toolActions(BuildContext context) {
+    final actions = <_ToolAction>[];
+    if (castSupported) {
+      actions.add(_ToolAction(Icons.cast_rounded, '投屏', onCast));
+    }
+    if (!session.audio) {
+      actions.add(
+        _ToolAction(
+          Icons.photo_camera_rounded,
+          '截图',
+          session.ready ? () => _screenshot(context) : null,
+        ),
+      );
+      actions.add(
+        _ToolAction(
+          Icons.view_carousel_rounded,
+          '长截图',
+          session.ready ? () => _longScreenshot(context) : null,
+        ),
+      );
+    }
+    final miniWindow = onMiniWindow;
+    if (miniWindow != null) {
+      actions.add(
+        _ToolAction(Icons.picture_in_picture_alt_rounded, '小窗播放', miniWindow),
+      );
+    }
+    return actions;
+  }
+
+  Widget? _toolsSection(BuildContext context) {
+    final actions = _toolActions(context);
+    if (actions.isEmpty) return null;
+    return _ToolsCard(actions: actions);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: session,
+    builder: (context, _) => LayoutBuilder(
+      builder: (context, constraints) {
+        final tools = _toolsSection(context);
+        final secondary = <Widget>[
+          _detailsSection(context),
+          _subtitleSection(context),
+          if (session.danmakuSupported) _danmakuStyleSection(context),
+          ?tools,
+        ];
+        final common = _commonSection(context);
+        if (constraints.maxWidth < 600) {
+          return ListView(
+            key: const PageStorageKey<String>('playback-settings-list'),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
-              for (final speed in boostSpeeds)
-                _Choice(
-                  label: '${speed}x',
-                  selected: speed == session.preferences.boostSpeed,
-                  onSelected: () => _change(() => session.setBoostSpeed(speed)),
-                ),
-            ],
-          ),
-          const SizedBox(height: 18),
-          Text('快进/快退时长', style: label),
-          Padding(
-            padding: const EdgeInsets.only(top: 2, bottom: 8),
-            child: Text(
-              '双击画面左右两侧时跳转的秒数',
-              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-            ),
-          ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final step in seekStepOptions)
-                _Choice(
-                  label: '$step 秒',
-                  selected: step == session.preferences.seekStep,
-                  onSelected: () => _change(() => session.setSeekStep(step)),
-                ),
-            ],
-          ),
-          if (!session.audio) ...[
-            const SizedBox(height: 18),
-            Text(tr('画面比例'), style: label),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final fit in VideoFit.values)
-                  _Choice(
-                    label: fit.label,
-                    selected: fit == session.videoFit,
-                    onSelected: () => _change(() => session.setVideoFit(fit)),
-                  ),
+              common,
+              for (final section in secondary) ...[
+                const SizedBox(height: 12),
+                section,
               ],
-            ),
-          ],
-          if (!session.audio && session.tracks.subtitle.isNotEmpty)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.subtitles_rounded),
-              title: const Text('字幕'),
-              subtitle: Text(
-                currentTrackLabel(session, subtitle: true),
-                style: TextStyle(fontSize: 12, color: label.color),
+            ],
+          );
+        }
+        return SingleChildScrollView(
+          key: const PageStorageKey<String>('playback-settings-list'),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: common),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var i = 0; i < secondary.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 12),
+                      secondary[i],
+                    ],
+                  ],
+                ),
               ),
-              onTap: () => _openTrackPicker(context, subtitle: true),
-            ),
-          const SizedBox(height: 18),
-          Text('A-B 循环', style: label),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _SettingsCard extends StatelessWidget {
+  const _SettingsCard({required this.title, required this.children});
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHigh.withValues(alpha: .55),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.outlineVariant.withValues(alpha: .45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
           Padding(
-            padding: const EdgeInsets.only(top: 2, bottom: 8),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 2),
             child: Text(
-              '循环播放 A-B 区间',
+              title,
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: colors.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          ...children,
+          const SizedBox(height: 4),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingsExpansion extends StatelessWidget {
+  const _SettingsExpansion({
+    required this.title,
+    required this.summary,
+    required this.storageKey,
+    required this.children,
+  });
+
+  final String title;
+  final String summary;
+  final String storageKey;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHigh.withValues(alpha: .55),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colors.outlineVariant.withValues(alpha: .45)),
+      ),
+      child: Theme(
+        data: theme.copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          key: PageStorageKey<String>('playback-settings-$storageKey'),
+          tilePadding: const EdgeInsets.symmetric(horizontal: 14),
+          childrenPadding: const EdgeInsets.only(bottom: 4),
+          expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+          shape: const Border(),
+          collapsedShape: const Border(),
+          iconColor: colors.primary,
+          collapsedIconColor: colors.onSurfaceVariant,
+          title: Text(
+            title,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: colors.primary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          subtitle: Text(
+            summary,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+          ),
+          children: children,
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingRow extends StatelessWidget {
+  const _SettingRow({
+    required this.title,
+    this.value,
+    this.subtitle,
+    this.leading,
+    this.onTap,
+  });
+
+  final String title;
+  final String? value;
+  final String? subtitle;
+  final IconData? leading;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      dense: true,
+      leading: leading == null
+          ? null
+          : Icon(leading, size: 20, color: colors.onSurfaceVariant),
+      title: Text(title),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle!,
               style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
             ),
-          ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _Choice(
-                label: 'A ${_abPointLabel(session.abA)}',
-                selected: session.abA != null,
-                onSelected: session.ready ? session.setAbA : null,
-              ),
-              _Choice(
-                label: 'B ${_abPointLabel(session.abB)}',
-                selected: session.abB != null,
-                onSelected: session.ready ? session.setAbB : null,
-              ),
-              _Choice(
-                label: '循环',
-                selected: session.abLoop,
-                onSelected: () =>
-                    _change(() => session.setAbLoop(!session.abLoop)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 18),
-          Text(sleepTimerLabel(session), style: label),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final choice in sleepChoices)
-                _Choice(
-                  label: choice.label,
-                  selected: choice.selected(session),
-                  onSelected: () => choice.apply(session),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (value != null)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 150),
+              child: Text(
+                value!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
                 ),
-            ],
-          ),
-          if (session.danmakuSupported) ...[
-            const SizedBox(height: 8),
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              childrenPadding: const EdgeInsets.only(bottom: 8),
-              shape: const Border(),
-              collapsedShape: const Border(),
-              leading: const Icon(Icons.text_fields_rounded),
-              title: Text(tr('弹幕样式')),
-              subtitle: Text(
-                tr('字号、颜色、透明度、合并与显示区域'),
-                style: TextStyle(fontSize: 12, color: label.color),
               ),
-              children: [
-                DanmakuSettings(
-                  session: session,
-                  onFailure: onFailure,
-                  dense: true,
-                ),
-              ],
             ),
-          ],
-          if (MediaControls.backgroundToggleSupported ||
-              !AppScope.of(context).television) ...[
-            if (!session.danmakuSupported) const SizedBox(height: 8),
-            if (MediaControls.backgroundToggleSupported)
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(tr('后台播放')),
-                subtitle: Text(
-                  Platform.isAndroid || Platform.isIOS
-                      ? tr('离开应用或锁屏后继续播放')
-                      : tr('最小化后继续播放'),
-                  style: TextStyle(fontSize: 12, color: label.color),
-                ),
-                value: session.backgroundPlayback,
-                onChanged: (value) =>
-                    _change(() => session.setBackgroundPlayback(value)),
-              ),
-            if (!AppScope.of(context).television)
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(tr('退出播放页后继续播放')),
-                subtitle: Text(
-                  tr('播放中返回主界面时继续播放'),
-                  style: TextStyle(fontSize: 12, color: label.color),
-                ),
-                value: session.keepPlayingOnExit,
-                onChanged: (value) =>
-                    _change(() => session.setKeepPlayingOnExit(value)),
-              ),
-          ],
-          if (onMiniWindow case final onMiniWindow?)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.picture_in_picture_alt_rounded),
-              title: Text(tr('小窗播放')),
-              onTap: onMiniWindow,
+          if (onTap != null)
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: colors.onSurfaceVariant,
             ),
         ],
-      );
-    },
-  );
+      ),
+      onTap: onTap,
+    );
+  }
+}
+
+class _ToolAction {
+  const _ToolAction(this.icon, this.label, this.onPressed);
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+}
+
+class _ToolsCard extends StatelessWidget {
+  const _ToolsCard({required this.actions});
+
+  final List<_ToolAction> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SettingsCard(
+      title: '工具',
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final columns = constraints.maxWidth >= 260 ? 2 : 1;
+              final width =
+                  (constraints.maxWidth - 8 * (columns - 1)) / columns;
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final action in actions)
+                    SizedBox(
+                      width: width,
+                      height: 40,
+                      child: OutlinedButton.icon(
+                        onPressed: action.onPressed,
+                        icon: Icon(action.icon, size: 18),
+                        label: Text(
+                          action.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          alignment: Alignment.centerLeft,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          foregroundColor: Theme.of(
+                            context,
+                          ).colorScheme.onSurface,
+                          side: BorderSide(
+                            color: Theme.of(context).colorScheme.outlineVariant,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 typedef SleepChoice = ({

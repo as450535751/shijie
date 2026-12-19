@@ -457,7 +457,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   }
 
   Future<void> _openSettings() => _sheet(
-    (_) => PlaybackSettings(session: _session, onFailure: _saveFailed),
+    (_) => PlaybackSettings(
+      session: _session,
+      onFailure: _saveFailed,
+      onMiniWindow: widget.onMiniWindow,
+    ),
   );
 
   Future<void> _openDanmakuSettings() => _sheet(
@@ -1620,6 +1624,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                   : PlaybackSettingsList(
                       session: session,
                       onFailure: _saveFailed,
+                      onMiniWindow: widget.onMiniWindow,
                       onCast: () {
                         _closePanel();
                         unawaited(startCast(context, session));
@@ -1897,8 +1902,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     final episodes = session.detail.episodes;
     final drama = session.detail.drama;
     _downloadMarks.watch(session.detail);
-    final all =
-        _selectable.isNotEmpty && _selectable.every(_selected.contains);
+    final all = _selectable.isNotEmpty && _selectable.every(_selected.contains);
     final status = drama.releaseLabel == tr('状态未知')
         ? ''
         : '${drama.releaseLabel} · ';
@@ -1960,9 +1964,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 ),
                 TextButton(
                   onPressed: () => setState(() {
-                    all
-                        ? _selected.clear()
-                        : _selected.addAll(_selectable);
+                    all ? _selected.clear() : _selected.addAll(_selectable);
                   }),
                   child: Text(all ? tr('取消全选') : tr('全选')),
                 ),
