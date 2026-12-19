@@ -186,6 +186,8 @@ class _LivePlayerPageState extends State<LivePlayerPage>
   double _gesturePending = 0;
   double _volumeBeforeGesture = 100;
   bool _brightnessAdjusted = false;
+  String _toastMessage = '';
+  Timer? _toastTimer;
 
   static const _accent = Color(0xFF5EE6E1);
   static const _accentInk = Color(0xFF06302F);
@@ -372,7 +374,13 @@ class _LivePlayerPageState extends State<LivePlayerPage>
 
   void _snack(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    _toastTimer?.cancel();
+    setState(() => _toastMessage = message);
+    _toastTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _toastMessage == message) {
+        setState(() => _toastMessage = '');
+      }
+    });
   }
 
   Future<void> _loadSuperChat() async {
@@ -463,18 +471,12 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     }
   }
 
-  void _notifyRecording(String message) => ScaffoldMessenger.of(
-    context,
-  ).showSnackBar(SnackBar(content: Text(message)));
+  void _notifyRecording(String message) => _snack(message);
 
   Future<void> _shareRoom() async {
     final url = liveRoomShareUrl(widget.source, widget.room);
     if (url == null || !mounted) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('此直播间没有可复制的网页链接')));
-      }
+      if (mounted) _snack('此直播间没有可复制的网页链接');
       return;
     }
     await showModalBottomSheet<void>(
@@ -518,11 +520,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                     onPressed: () async {
                       await Clipboard.setData(ClipboardData(text: url));
                       if (sheet.mounted) Navigator.pop(sheet);
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('直播间链接已复制')),
-                        );
-                      }
+                      if (mounted) _snack('直播间链接已复制');
                     },
                     icon: const Icon(Icons.copy_rounded, size: 18),
                     label: const Text('复制链接'),
@@ -541,6 +539,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     WidgetsBinding.instance.removeObserver(this);
     _sleepTimer?.cancel();
     _channelInputTimer?.cancel();
+    _toastTimer?.cancel();
     if (_brightnessAdjusted) unawaited(AppDevice.resetBrightness());
     _generation++;
     _superChatTimer?.cancel();
@@ -1636,7 +1635,9 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                       alignment: Alignment.topCenter,
                       child: IgnorePointer(
                         child: Container(
-                          margin: const EdgeInsets.only(top: 72),
+                          margin: EdgeInsets.only(
+                            top: _toastMessage.isEmpty ? 72 : 132,
+                          ),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 18,
                             vertical: 10,
@@ -1651,6 +1652,48 @@ class _LivePlayerPageState extends State<LivePlayerPage>
                               color: Colors.white,
                               fontSize: 18,
                               fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_toastMessage.isNotEmpty && !mini)
+                  SafeArea(
+                    child: Align(
+                      alignment: Alignment.topCenter,
+                      child: Padding(
+                        padding: const EdgeInsets.only(
+                          top: 68,
+                          left: 16,
+                          right: 16,
+                        ),
+                        child: IgnorePointer(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 420),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: .76),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: .14),
+                                ),
+                              ),
+                              child: Text(
+                                _toastMessage,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  height: 1.35,
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -1747,38 +1790,16 @@ class _LivePlayerPageState extends State<LivePlayerPage>
             '切换频道',
             () => unawaited(_openChannelSwitcher()),
           ),
-          if (_recorder != null) ...[
-            const SizedBox(width: 4),
-            if (_recording == true) _recBadge(),
-            _barIcon(
-              Icons.stop_circle_rounded,
-              '停止录制',
-              () => unawaited(_toggleRecording()),
+          if (_recorder != null && _recording == true)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: _recBadge(),
             ),
-          ] else if (_state == _LiveState.playing && _current != null)
-            _barIcon(
-              Icons.fiber_manual_record_outlined,
-              '录制直播',
-              () => unawaited(_toggleRecording()),
-            ),
-          if (_videoReady && !_television && _pip.available)
-            _barIcon(
-              Icons.picture_in_picture_alt_rounded,
-              '小窗播放',
-              () => unawaited(_enterMini()),
-            ),
-          if (liveRoomShareUrl(widget.source, widget.room) != null)
-            _barIcon(
-              Icons.share_rounded,
-              '分享直播间',
-              () => unawaited(_shareRoom()),
-            ),
-          if (_superChatAvailable || _superChatError != null)
-            _barIcon(
-              _showSuperChat ? Icons.star_rounded : Icons.star_border_rounded,
-              _showSuperChat ? '隐藏超级留言' : '查看超级留言',
-              _toggleSuperChat,
-            ),
+          _barIcon(
+            Icons.more_vert_rounded,
+            '更多设置',
+            () => unawaited(_openMoreSheet()),
+          ),
         ],
       ),
     ),
@@ -1836,7 +1857,7 @@ class _LivePlayerPageState extends State<LivePlayerPage>
 
   Widget _controls() => Container(
     width: double.infinity,
-    padding: const EdgeInsets.fromLTRB(12, 24, 12, 10),
+    padding: const EdgeInsets.fromLTRB(12, 22, 12, 10),
     decoration: BoxDecoration(
       gradient: LinearGradient(
         begin: Alignment.bottomCenter,
@@ -1851,50 +1872,27 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     ),
     child: FocusTraversalGroup(
       policy: WidgetOrderTraversalPolicy(),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final showStream =
-              _qualityLabel != null ||
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_qualityLabel != null ||
               _qualityError != null ||
-              _lineIndex != null;
-          if (constraints.maxWidth >= 600) {
-            return Row(
-              spacing: 12,
-              children: [
-                _primaryControls(),
-                Expanded(
-                  child: showStream
-                      ? Align(
-                          alignment: AlignmentDirectional.centerEnd,
-                          heightFactor: 1,
-                          child: _qualityLineStrip(),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-                _sessionControls(),
-              ],
-            );
-          }
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+              _lineIndex != null) ...[
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: _qualityLineStrip(),
+            ),
+            const SizedBox(height: 8),
+          ],
+          Row(
             children: [
-              if (showStream) ...[
-                Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: _qualityLineStrip(),
-                ),
-                const SizedBox(height: 8),
-              ],
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                runSpacing: 6,
-                children: [_primaryControls(), _sessionControls()],
-              ),
+              _primaryControls(),
+              const Spacer(),
+              _sessionControls(),
             ],
-          );
-        },
+          ),
+        ],
       ),
     ),
   );
@@ -2033,11 +2031,8 @@ class _LivePlayerPageState extends State<LivePlayerPage>
     );
   }
 
-  Widget _primaryControls() => Wrap(
-    alignment: WrapAlignment.center,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    spacing: 6,
-    runSpacing: 6,
+  Widget _primaryControls() => Row(
+    mainAxisSize: MainAxisSize.min,
     children: [
       StreamBuilder<bool>(
         stream: _player?.stream.playing,
@@ -2048,78 +2043,45 @@ class _LivePlayerPageState extends State<LivePlayerPage>
               : Icons.play_arrow_rounded,
           label: snapshot.data == true ? '暂停' : '播放',
           filled: true,
+          size: 48,
           onTap: _togglePlay,
         ),
       ),
+      const SizedBox(width: 4),
       _roundButton(
         icon: _muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
         label: _muted ? '取消静音' : '静音',
         onTap: _toggleMute,
       ),
-      if (_chat != null)
-        _roundButton(
-          icon: _showChat ? Icons.chat_rounded : Icons.chat_outlined,
-          label: _showChat ? '隐藏直播弹幕' : '显示直播弹幕',
-          onTap: _toggleChat,
-        ),
-    ],
-  );
-
-  Widget _sessionControls() => Wrap(
-    alignment: WrapAlignment.end,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    spacing: 6,
-    children: [
       if (_switchableChannels().length > 1) ...[
+        const SizedBox(width: 4),
         _roundButton(
           icon: Icons.skip_previous_rounded,
           label: '上一台',
           onTap: () => _switchRelative(-1),
         ),
+        const SizedBox(width: 4),
         _roundButton(
           icon: Icons.skip_next_rounded,
           label: '下一台',
           onTap: () => _switchRelative(1),
         ),
       ],
-      if (LiveChannel.read(
-        widget.store.liveLibrary['favorites'],
-      ).isNotEmpty)
+      if (_chat != null) ...[
+        const SizedBox(width: 4),
         _roundButton(
-          icon: Icons.star_rounded,
-          label: '下一收藏',
-          onTap: _nextFavorite,
+          icon: _showChat ? Icons.chat_rounded : Icons.chat_outlined,
+          label: _showChat ? '隐藏直播弹幕' : '显示直播弹幕',
+          onTap: _toggleChat,
         ),
-      _roundButton(
-        icon: Icons.aspect_ratio_rounded,
-        label: '画面比例',
-        onTap: _cycleFit,
-      ),
-      _roundButton(
-        icon: _backgroundAudio
-            ? Icons.headphones_rounded
-            : Icons.headphones_outlined,
-        label: _backgroundAudio ? '关闭后台音频' : '开启后台音频',
-        onTap: _toggleBackgroundAudio,
-      ),
-      _roundButton(
-        icon: Icons.timer_outlined,
-        label: _sleepMinutes > 0 ? '定时关闭（$_sleepMinutes 分钟）' : '定时关闭',
-        onTap: () => unawaited(_pickSleepTimer()),
-      ),
-      _roundButton(
-        icon: _controlsLocked ? Icons.lock_open_rounded : Icons.lock_outline_rounded,
-        label: _controlsLocked ? '解锁屏幕' : '锁定屏幕',
-        onTap: _toggleControlsLock,
-      ),
-      if (!_television && !desktopPlatform)
-        _roundButton(
-          icon: Icons.screen_rotation_alt_rounded,
-          label: '切换横竖屏',
-          onTap: _toggleOrientationOverride,
-        ),
-      _roundButton(icon: Icons.refresh_rounded, label: '重连', onTap: _reconnect),
-      if (!_television)
+      ],
+    ],
+  );
+
+  Widget _sessionControls() => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (!_television) ...[
         _roundButton(
           icon: _fullscreen
               ? Icons.fullscreen_exit_rounded
@@ -2133,31 +2095,199 @@ class _LivePlayerPageState extends State<LivePlayerPage>
               : '横屏播放',
           onTap: _toggleFullscreen,
         ),
+        const SizedBox(width: 4),
+      ],
+      _roundButton(
+        icon: Icons.tune_rounded,
+        label: '更多设置',
+        onTap: () => unawaited(_openMoreSheet()),
+      ),
     ],
   );
+
+  Future<void> _openMoreSheet() async {
+    final fitLabel = switch (_fit) {
+      BoxFit.cover => '裁剪铺满',
+      BoxFit.fill => '拉伸铺满',
+      _ => '适应',
+    };
+    final favorites = LiveChannel.read(
+      widget.store.liveLibrary['favorites'],
+    );
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheet) {
+        final theme = Theme.of(sheet);
+        final colors = theme.colorScheme;
+        final items = <Widget>[];
+        void item(
+          String value,
+          IconData icon,
+          String title, {
+          String? subtitle,
+          Color? color,
+        }) {
+          items.add(
+            ListTile(
+              dense: true,
+              leading: Icon(icon, color: color),
+              title: Text(title, style: TextStyle(color: color)),
+              subtitle: subtitle == null ? null : Text(subtitle),
+              onTap: () => Navigator.pop(sheet, value),
+            ),
+          );
+        }
+
+        item('reconnect', Icons.refresh_rounded, '重新连接');
+        item('fit', Icons.aspect_ratio_rounded, '画面比例', subtitle: fitLabel);
+        item(
+          'background',
+          _backgroundAudio
+              ? Icons.headphones_rounded
+              : Icons.headphones_outlined,
+          '后台音频',
+          subtitle: _backgroundAudio ? '已开启' : '已关闭',
+        );
+        item(
+          'sleep',
+          Icons.timer_outlined,
+          '定时关闭',
+          subtitle: _sleepMinutes > 0 ? '$_sleepMinutes 分钟后暂停' : '未设置',
+        );
+        item('lock', Icons.lock_outline_rounded, '锁定屏幕');
+        if (favorites.isNotEmpty) {
+          item('favorite', Icons.star_rounded, '下一收藏');
+        }
+        if (!_television && !desktopPlatform) {
+          item('orientation', Icons.screen_rotation_alt_rounded, '切换横竖屏');
+        }
+        if (_superChatAvailable || _superChatError != null) {
+          item(
+            'superchat',
+            _showSuperChat
+                ? Icons.star_rounded
+                : Icons.star_border_rounded,
+            _showSuperChat ? '隐藏超级留言' : '查看超级留言',
+          );
+        }
+        if (_recorder != null ||
+            (_state == _LiveState.playing && _current != null)) {
+          item(
+            'record',
+            _recorder != null
+                ? Icons.stop_circle_rounded
+                : Icons.fiber_manual_record_outlined,
+            _recorder != null ? '停止录制' : '录制直播',
+            color: _recorder != null ? colors.error : null,
+          );
+        }
+        if (_videoReady && !_television && _pip.available) {
+          item('pip', Icons.picture_in_picture_alt_rounded, '小窗播放');
+        }
+        if (liveRoomShareUrl(widget.source, widget.room) != null) {
+          item('share', Icons.share_rounded, '分享直播间');
+        }
+        return SafeArea(
+          child: Container(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheet).height * .72,
+            ),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHigh,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(22),
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 8, 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '更多设置',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '关闭',
+                        onPressed: () => Navigator.pop(sheet),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.only(bottom: 8),
+                    children: items,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'reconnect':
+        _reconnect();
+      case 'fit':
+        _cycleFit();
+      case 'background':
+        _toggleBackgroundAudio();
+      case 'sleep':
+        await _pickSleepTimer();
+      case 'lock':
+        _toggleControlsLock();
+      case 'favorite':
+        _nextFavorite();
+      case 'orientation':
+        _toggleOrientationOverride();
+      case 'superchat':
+        _toggleSuperChat();
+      case 'record':
+        await _toggleRecording();
+      case 'pip':
+        await _enterMini();
+      case 'share':
+        await _shareRoom();
+    }
+  }
 
   Widget _roundButton({
     required IconData icon,
     required String label,
     required VoidCallback onTap,
     bool filled = false,
+    double size = 42,
   }) => IconButton(
     onPressed: onTap,
     tooltip: label,
     style: IconButton.styleFrom(
       backgroundColor: filled ? _accent : Colors.white.withValues(alpha: .12),
       foregroundColor: filled ? _accentInk : Colors.white,
-      minimumSize: const Size(48, 48),
-      maximumSize: const Size(48, 48),
+      minimumSize: Size.square(size),
+      maximumSize: Size.square(size),
       padding: EdgeInsets.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       visualDensity: VisualDensity.compact,
       side: filled
           ? BorderSide.none
           : BorderSide(color: Colors.white.withValues(alpha: .16)),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(size >= 48 ? 14 : 12),
+      ),
     ),
-    icon: Icon(icon, size: 22),
+    icon: Icon(icon, size: size >= 48 ? 22 : 20),
   );
 
   Widget _superChatPanel() {

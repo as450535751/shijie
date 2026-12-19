@@ -991,21 +991,6 @@ class _LivePageState extends State<LivePage> {
               icon: const Icon(Icons.manage_accounts_outlined),
               onPressed: _openSourceSheet,
             ),
-          IconButton(
-            tooltip: _searchVisible ? '关闭频道搜索' : '搜索直播',
-            icon: Icon(_searchVisible ? Icons.search_off : Icons.search),
-            onPressed: () {
-              setState(() => _searchVisible = !_searchVisible);
-              if (_searchVisible) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted && _searchVisible) _searchFocus.requestFocus();
-                });
-              } else {
-                _search.clear();
-                _setQuery('');
-              }
-            },
-          ),
           PopupMenuButton<_LiveAction>(
             enabled: !_importing,
             tooltip: '导入频道或节目单',
@@ -1056,34 +1041,13 @@ class _LivePageState extends State<LivePage> {
           child: Column(
             children: [
               if (_importing) const LinearProgressIndicator(),
+              if (desktop && _searchVisible) _searchBar(inset),
               if (desktop)
                 _directoryBar(inset, sections: sections)
+              else if (_searchVisible)
+                _searchBar(inset)
               else
-                _chipsRow(inset, sections),
-              if (_searchVisible)
-                Padding(
-                  padding: EdgeInsets.fromLTRB(inset, 4, inset, 4),
-                  child: TextField(
-                    controller: _search,
-                    focusNode: _searchFocus,
-                    onChanged: _setQuery,
-                    decoration: InputDecoration(
-                      hintText: '搜索频道或分组',
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      suffixIcon: _search.text.isEmpty
-                          ? null
-                          : IconButton(
-                              tooltip: '清除搜索',
-                              onPressed: () {
-                                _search.clear();
-                                _setQuery('');
-                              },
-                              icon: const Icon(Icons.close_rounded),
-                            ),
-                      isDense: true,
-                    ),
-                  ),
-                ),
+                _mobileHeader(inset, sections),
               if (_section == _LiveSection.channels &&
                   _query.isNotEmpty &&
                   _hasAnchorSearch)
@@ -1099,6 +1063,102 @@ class _LivePageState extends State<LivePage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  void _openSearch() {
+    setState(() => _searchVisible = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _searchVisible) _searchFocus.requestFocus();
+    });
+  }
+
+  void _closeSearch() {
+    _search.clear();
+    _setQuery('');
+    if (mounted) setState(() => _searchVisible = false);
+  }
+
+  Widget _mobileHeader(double inset, List<Widget> sections) => Padding(
+    padding: EdgeInsets.fromLTRB(inset, 4, inset - 4, 4),
+    child: Row(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(spacing: 8, children: sections),
+          ),
+        ),
+        const SizedBox(width: 4),
+        IconButton(
+          tooltip: '搜索直播',
+          icon: const Icon(Icons.search_rounded),
+          onPressed: _openSearch,
+        ),
+      ],
+    ),
+  );
+
+  Widget _searchBar(double inset) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(inset, 6, inset - 4, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _search,
+              focusNode: _searchFocus,
+              onChanged: _setQuery,
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
+                hintText: '搜索频道或分组',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: _search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: '清除搜索',
+                        onPressed: () {
+                          _search.clear();
+                          _setQuery('');
+                        },
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                isDense: true,
+                filled: true,
+                fillColor: colors.surfaceContainerHighest.withValues(
+                  alpha: .55,
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(999),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(999),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(999),
+                  borderSide: BorderSide(color: colors.primary, width: 1.2),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Tooltip(
+            message: '关闭频道搜索',
+            child: TextButton(
+              onPressed: _closeSearch,
+              child: const Text('取消'),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1156,8 +1216,18 @@ class _LivePageState extends State<LivePage> {
                       tooltip: '刷新直播频道',
                       onPressed: refresh,
                       icon: const Icon(Icons.refresh_rounded),
-                    ),
+                  ),
               ],
+              if (desktop &&
+                  !_searchVisible &&
+                  _section != _LiveSection.channels)
+                const Spacer(),
+              if (desktop && !_searchVisible)
+                IconButton(
+                  tooltip: '搜索直播',
+                  icon: const Icon(Icons.search_rounded),
+                  onPressed: _openSearch,
+                ),
             ],
           ),
         ),
