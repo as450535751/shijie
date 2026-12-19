@@ -148,6 +148,7 @@ void main() {
           await tester.pumpAndSettle();
         }
 
+        await tap(find.text('我的').last);
         await tap(find.byTooltip('直播'));
         final sidebar = find.byKey(const ValueKey('side-bar'));
         final category = find.byTooltip('选择直播分类');

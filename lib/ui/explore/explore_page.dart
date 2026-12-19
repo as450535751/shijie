@@ -15,7 +15,6 @@ import '../cover_blur.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../detail/detail_page.dart';
-import '../live/live_page.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/category_tabs.dart';
 import '../widgets/category_tree_picker.dart';
@@ -204,18 +203,6 @@ class ExplorePageState extends State<ExplorePage> {
     });
   }
 
-  void _openLive() =>
-      openPage<void>(context, (_) => LivePage(store: widget.store));
-
-  static bool _liveAvailable(LocalStore store) =>
-      store.sources.any((site) => site.live);
-
-  Widget _liveButton() => BarButton(
-    icon: Icons.live_tv_rounded,
-    tooltip: tr('直播'),
-    onPressed: _openLive,
-  );
-
   String _tabLabel(CatalogCategory tab) =>
       tab.id == CatalogCategory.all.id || tab.id == recommendTab.id
       ? tr(tab.name)
@@ -288,14 +275,12 @@ class ExplorePageState extends State<ExplorePage> {
       _paged = _swipes(form);
       if (!_paged) _resetScroll(explore, deferred: false);
       if (source == null) {
-        final hasLive = _liveAvailable(widget.store);
         return Scaffold(
           body: SafeArea(
             bottom: false,
             child: Column(
               children: [
                 if (!television) PageHeader(title: tr('发现')),
-                if (hasLive) _liveButton(),
                 Expanded(
                   child: SourceSite.values.isEmpty
                       ? StatusView(
@@ -403,7 +388,6 @@ class ExplorePageState extends State<ExplorePage> {
                           tooltip: tr('刷新'),
                           onPressed: explore.refresh,
                         ),
-                      if (_liveAvailable(widget.store)) _liveButton(),
                     ],
                   ),
                 ),
