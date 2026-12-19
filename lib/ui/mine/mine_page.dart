@@ -12,6 +12,7 @@ import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../downloads/downloads_page.dart';
 import '../history/history_page.dart';
+import '../live/live_page.dart';
 import '../modules/modules_page.dart';
 import '../netdisk/netdisk_page.dart';
 import '../netdisk/tvbox_page.dart';
@@ -93,6 +94,20 @@ class MinePage extends StatelessWidget {
   void _openTvbox(BuildContext context) =>
       openPage<void>(context, (_) => TvboxPage(store: store));
 
+  void _openLive(BuildContext context) =>
+      openPage<void>(context, (_) => LivePage(store: store));
+
+  bool get _liveAvailable => store.sources.any((site) => site.live);
+
+  List<Widget> _liveAction(BuildContext context) => [
+    if (_liveAvailable)
+      IconButton(
+        tooltip: tr('直播'),
+        icon: const Icon(Icons.live_tv_rounded),
+        onPressed: () => _openLive(context),
+      ),
+  ];
+
   Widget _entries(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     spacing: 12,
@@ -167,7 +182,7 @@ class MinePage extends StatelessWidget {
     return ListView(
       padding: EdgeInsets.only(bottom: 24 + ShellBars.bottomInsetOf(context)),
       children: [
-        const PageHeader(title: '我的'),
+        PageHeader(title: '我的', actions: _liveAction(context)),
         if (_showRecent) ...[
           SectionHeader(
             title: '最近观看',
@@ -239,7 +254,7 @@ class MinePage extends StatelessWidget {
         return ListView(
           padding: const EdgeInsets.only(bottom: 32),
           children: [
-            PageHeader(title: tr('我的')),
+            PageHeader(title: tr('我的'), actions: _liveAction(context)),
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
               child: split
