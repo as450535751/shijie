@@ -260,6 +260,7 @@ class ProgressPoster extends StatelessWidget {
     required this.drama,
     required this.progress,
     required this.caption,
+    this.overlayCaption,
     required this.onTap,
     this.tag,
     this.onMore,
@@ -267,10 +268,12 @@ class ProgressPoster extends StatelessWidget {
     this.width = 100,
     this.selected,
     this.badge,
+    this.coverAspect = defaultCoverAspect,
   });
   final Drama drama;
   final double? progress;
   final String caption;
+  final String? overlayCaption;
   final String? tag;
   final String? badge;
   final VoidCallback onTap;
@@ -278,22 +281,34 @@ class ProgressPoster extends StatelessWidget {
   final FocusNode? focusNode;
   final double width;
   final bool? selected;
+  final double coverAspect;
 
-  static double extentFor(BuildContext context, double width) {
+  static double extentFor(
+    BuildContext context,
+    double width, {
+    bool overlayCaption = false,
+    double coverAspect = defaultCoverAspect,
+  }) {
     final scaler = MediaQuery.textScalerOf(context);
     final television = AppScope.of(context).television;
     final title = scaler.scale(television ? 15 : 14) * 1.3;
     final caption = scaler.scale(television ? 13 : 12) * 1.3;
-    return (width * 1.5 + 8 + title + 2 + caption).ceilToDouble();
+    return (width / coverAspect +
+            8 +
+            title +
+            (overlayCaption ? 0 : 2 + caption))
+        .ceilToDouble();
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final television = AppScope.of(context).television;
+    final overlay = overlayCaption;
     return SizedBox(
       width: width,
       child: _PosterButton(
+        coverAspect: coverAspect,
         cover: Stack(
           fit: StackFit.expand,
           children: [
@@ -368,6 +383,56 @@ class ProgressPoster extends StatelessWidget {
                   ),
                 ),
               ),
+            if (overlay != null && overlay.isNotEmpty) ...[
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: IgnorePointer(
+                  child: Container(
+                    height: television ? 64 : (coverAspect > 1 ? 40 : 54),
+                    decoration: BoxDecoration(
+                      borderRadius: const BorderRadius.vertical(
+                        bottom: Radius.circular(_coverRadius),
+                      ),
+                      gradient: LinearGradient(
+                        begin: Alignment.bottomCenter,
+                        end: Alignment.topCenter,
+                        colors: [
+                          Colors.black.withValues(alpha: 0.78),
+                          Colors.black.withValues(alpha: 0),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 8,
+                right: 8,
+                bottom: television ? 16 : 9,
+                child: IgnorePointer(
+                  child: Text(
+                    overlay,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      height: 1.3,
+                      shadows: [
+                        Shadow(
+                          color: Colors.black54,
+                          blurRadius: 4,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
             if (progress case final progress?)
               Positioned(
                 left: television ? 8 : _coverRadius,
@@ -448,17 +513,19 @@ class ProgressPoster extends StatelessWidget {
             ),
             1,
           ),
-          const SizedBox(height: 2),
-          _line(
-            context,
-            caption,
-            TextStyle(
-              fontSize: television ? 13 : 12,
-              height: 1.3,
-              color: colors.onSurfaceVariant,
+          if (overlay == null || overlay.isEmpty) ...[
+            const SizedBox(height: 2),
+            _line(
+              context,
+              caption,
+              TextStyle(
+                fontSize: television ? 13 : 12,
+                height: 1.3,
+                color: colors.onSurfaceVariant,
+              ),
+              1,
             ),
-            1,
-          ),
+          ],
         ],
       ),
     );

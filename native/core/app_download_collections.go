@@ -23,6 +23,17 @@ func (manager *nativeDownloads) localFilesValid(record nativeDownloadRecord) boo
 	return manager.rawFilesValid(record)
 }
 
+func nativeDownloadPlaylistText(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	header := make([]byte, nativeDownloadSniffSize)
+	count, _ := file.Read(header)
+	return strings.HasPrefix(nativeHLSText(header[:count]), "#EXTM3U")
+}
+
 func (manager *nativeDownloads) rawFilesValid(record nativeDownloadRecord) bool {
 	if record.File == "" {
 		return false
@@ -43,8 +54,13 @@ func (manager *nativeDownloads) rawFilesValid(record nativeDownloadRecord) bool 
 		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
 			return false
 		}
-		if name == "media.mp4" && record.Bytes > 0 && info.Size() != record.Bytes {
-			return false
+		if name == "media.mp4" {
+			if record.Bytes > 0 && info.Size() != record.Bytes {
+				return false
+			}
+			if nativeDownloadPlaylistText(file) {
+				return false
+			}
 		}
 		if !strings.HasSuffix(name, ".m3u8") {
 			return true

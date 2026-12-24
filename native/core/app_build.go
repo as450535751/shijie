@@ -30,6 +30,9 @@ func nativeChapterAvailable(drama LibraryDrama, chapter Chapter) bool {
 }
 
 func nativeDownloadAvailable(job nativeDownloadJob) bool {
+	if job.Link != nil {
+		return true
+	}
 	return nativeChapterAvailable(job.Drama, job.Chapter)
 }
 
@@ -63,6 +66,12 @@ func nativeAuthorizeInput(input nativeInput) error {
 			return errNativeBuildSource
 		}
 	case "cover", "prepareCover", "detail", "seasons", "metadata", "followCheck", "followSeasons", "resolve", "preload", "enqueueDownloads", "localPlayback", "comments":
+		if nativeLinkDrama(input.Drama) {
+			if input.Action != "resolve" && input.Action != "localPlayback" {
+				return errNativeBuildSource
+			}
+			return nil
+		}
 		if !nativeDramaAvailable(input.Drama) {
 			return errNativeBuildSource
 		}

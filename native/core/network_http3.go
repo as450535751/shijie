@@ -66,7 +66,7 @@ func (t *http3FallbackTransport) RoundTrip(request *http.Request) (*http.Respons
 	if request.URL.Scheme != "https" || !isPublicDNSName(host) || !canRetryWithoutBody(request) {
 		return t.tcp.RoundTrip(request)
 	}
-	if browser, ok := t.tcp.(*huangguoBrowserTransport); ok && browser.matches(request) {
+	if browser, ok := t.tcp.(*huangguoBrowserTransport); ok && (browser.matches(request) || browser.echPreferred(request)) {
 		return t.tcp.RoundTrip(request)
 	}
 	if t.cdn.base.Proxy != nil {

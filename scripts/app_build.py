@@ -54,18 +54,6 @@ class AppBuild:
 app = AppBuild()
 
 
-def _default_module_packages():
-    directory = ROOT.parent.parent / '影视模块' / '我的源' / '短剧'
-    for module_id in (
-        'aitingduanju', 'guangsuzy', 'hemaduanju', 'hongguo',
-        'huahuaduanju', 'qimaoduanju', 'xiguaduanju', 'xingyaduanju',
-    ):
-        matches = sorted(directory.glob(f'{module_id}-*.zip'))
-        if len(matches) != 1:
-            raise SystemExit(f'{directory} 必须有且只有一个 {module_id} 模块 ZIP')
-        yield matches[0], module_id
-
-
 def _stage_module(source, staging, expected_id=None):
     try:
         if source.is_file():
@@ -103,7 +91,11 @@ def prepare_bundled_modules(extra=(), bundled=True):
         return
     configured = [x.strip() for x in os.environ.get('BUNDLED_MODULES', '').split(',') if x.strip()]
     items = [*configured, *[x.strip() for x in extra if x.strip()]]
-    packages = [(ROOT / item, None) for item in items] if items else _default_module_packages()
+    if not items:
+        (BUNDLED_DIRECTORY / '.gitkeep').write_text('', encoding='utf-8')
+        print('不内置模块：跳过模块打包', flush=True)
+        return
+    packages = [(ROOT / item, None) for item in items]
     with tempfile.TemporaryDirectory(prefix='shijie-bundled-') as directory:
         staging = Path(directory)
         manifests = [_stage_module(source, staging, expected_id) for source, expected_id in packages]

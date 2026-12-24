@@ -13,6 +13,7 @@ import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
+import '../widgets/choice_panel.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/drama_tile.dart';
 import '../widgets/focus_ring.dart';
@@ -50,20 +51,133 @@ class FollowPage extends StatefulWidget {
 
 class _FollowPageState extends State<FollowPage> {
   final _query = TextEditingController();
+  final _searchField = FocusNode();
   final _refreshButton = FocusNode();
-  final _editButton = FocusNode();
   final _entered = <Object>{};
   var _source = '';
+  var _searching = false;
   Set<String>? _selection;
   Future<void>? _refreshing;
 
   @override
   void dispose() {
     _query.dispose();
+    _searchField.dispose();
     _refreshButton.dispose();
-    _editButton.dispose();
     super.dispose();
   }
+
+  void _startSearch() {
+    setState(() => _searching = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchField.requestFocus();
+    });
+  }
+
+  void _stopSearch() {
+    _searchField.unfocus();
+    _query.clear();
+    if (mounted) setState(() => _searching = false);
+  }
+
+  Future<void> _pickSource(_View view) async {
+    if (view.sources.length < 2) return;
+    ScrollChromeLock.acquire();
+    try {
+      final picked = await showChoicePanel<String>(
+        context: context,
+        title: tr('筛选来源'),
+        options: [
+          ChoiceOption('', tr('全部')),
+          for (final site in view.sources) ChoiceOption(site.id, site.name),
+        ],
+        selected: view.source,
+        grid: ChoiceGrid.sources,
+        compact: true,
+      );
+      if (!mounted || picked == null) return;
+      setState(() => _source = picked);
+    } finally {
+      ScrollChromeLock.release();
+    }
+  }
+
+  String _sourceName(_View view) {
+    for (final site in view.sources) {
+      if (site.id == view.source) return site.name;
+    }
+    return '';
+  }
+
+  Widget? _activeSourceChip(_View view) {
+    final name = _sourceName(view);
+    if (name.isEmpty) return null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: InputChip(
+          label: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+          onDeleted: () => setState(() => _source = ''),
+          deleteButtonTooltipMessage: tr('清除筛选'),
+        ),
+      ),
+    );
+  }
+
+  Widget _searchButton() => FocusRing(
+    radius: 20,
+    child: IconButton(
+      tooltip: tr('搜索'),
+      onPressed: _startSearch,
+      icon: const Icon(Icons.search_rounded),
+    ),
+  );
+
+  Widget? _filterButton(_View view) {
+    if (view.sources.length < 2) return null;
+    final active = view.source.isNotEmpty;
+    return FocusRing(
+      radius: 20,
+      child: IconButton(
+        tooltip: tr('筛选来源'),
+        onPressed: () => _pickSource(view),
+        icon: Icon(
+          active ? Icons.filter_alt_rounded : Icons.filter_alt_outlined,
+        ),
+        color: active ? Theme.of(context).colorScheme.primary : null,
+      ),
+    );
+  }
+
+  List<Widget> _phoneBrowseActions(_View view) => [
+    _searchButton(),
+    ?_filterButton(view),
+    ?_refreshButtonFor(view),
+  ];
+
+  Widget _searchHeader() => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
+    child: SizedBox(
+      height: PageHeader.phoneHeight,
+      child: Row(
+        children: [
+          Expanded(child: _search(focusNode: _searchField, autofocus: true)),
+          FocusRing(
+            radius: 20,
+            child: IconButton(
+              tooltip: tr('退出搜索'),
+              onPressed: _stopSearch,
+              icon: const Icon(Icons.close_rounded),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 
   void _keepFocus(FocusNode target) =>
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -77,14 +191,9 @@ class _FollowPageState extends State<FollowPage> {
         }
       });
 
-  void _startEditing() {
-    setState(() => _selection = {});
-    _keepFocus(widget.entryFocus);
-  }
-
   void _finishEditing() {
     setState(() => _selection = null);
-    _keepFocus(_editButton);
+    _keepFocus(widget.entryFocus);
   }
 
   void _toggle(String id) => setState(() {
@@ -208,9 +317,14 @@ class _FollowPageState extends State<FollowPage> {
         }),
       );
       return PopScope(
-        canPop: _selection == null,
+        canPop: _selection == null && !_searching,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) _finishEditing();
+          if (didPop) return;
+          if (_selection != null) {
+            _finishEditing();
+          } else if (_searching) {
+            _stopSearch();
+          }
         },
         child: switch (AppScope.formFactorOf(context)) {
           FormFactor.phone => _phone(context, view),
@@ -223,10 +337,11 @@ class _FollowPageState extends State<FollowPage> {
 
   Set<String> _ids(_View view) => {for (final drama in view.shown) drama.id};
 
-  Widget _search({FocusNode? focusNode}) => SearchField(
+  Widget _search({FocusNode? focusNode, bool autofocus = false}) => SearchField(
     hint: tr('搜索追剧'),
     controller: _query,
     focusNode: focusNode,
+    autofocus: autofocus,
     onSubmitted: (_) {},
     letterKeyboard: widget.store.televisionKeyboard,
     matches: (query) async => {
@@ -260,7 +375,7 @@ class _FollowPageState extends State<FollowPage> {
       ? view.follows.isNotEmpty
       : view.follows.any((drama) => drama.source == view.source);
 
-  Widget? _refreshButtonFor(_View view, {bool icon = true}) {
+  Widget? _refreshButtonFor(_View view) {
     final updater = widget.updater;
     if (updater == null || !updater.supportsRefresh) return null;
     if (updater.manualRefreshing) {
@@ -270,31 +385,29 @@ class _FollowPageState extends State<FollowPage> {
           : tr('检查中');
       return FocusRing(
         radius: 20,
-        child: TextButton.icon(
+        child: IconButton(
           focusNode: _refreshButton,
+          tooltip: label,
           onPressed: updater.cancelRefresh,
           icon: const SizedBox.square(
             dimension: 14,
             child: CircularProgressIndicator(strokeWidth: 2),
           ),
-          label: Text(label),
         ),
       );
     }
-    return _textButton(
-      tr('刷新'),
-      _hasRefreshTargets(view) ? () => _refresh(view.source) : null,
-      icon: icon ? Icons.refresh_rounded : null,
-      focusNode: _refreshButton,
+    return FocusRing(
+      radius: 20,
+      child: IconButton(
+        focusNode: _refreshButton,
+        tooltip: tr('刷新'),
+        onPressed: _hasRefreshTargets(view)
+            ? () => _refresh(view.source)
+            : null,
+        icon: const Icon(Icons.refresh_rounded),
+      ),
     );
   }
-
-  Widget _editButtonFor(_View view, {bool icon = true}) => _textButton(
-    tr('编辑'),
-    view.shown.isEmpty ? null : _startEditing,
-    icon: icon ? Icons.check_box_outlined : null,
-    focusNode: _editButton,
-  );
 
   Widget _selectAll(_View view) {
     final all = _ids(view);
@@ -373,22 +486,24 @@ class _FollowPageState extends State<FollowPage> {
     final headerPrefs = widget.store.headerPreferences;
     final frosted = headerPrefs.style == HeaderStyle.frostedGradient;
     final titleHeader = FadeSwitcher(
-      child: selection == null
+      child: selection != null
           ? PageHeader(
-              key: const ValueKey(false),
-              title: tr('追剧'),
-              actions: [
-                ?_refreshButtonFor(view, icon: false),
-                _editButtonFor(view, icon: false),
-              ],
-            )
-          : PageHeader(
-              key: const ValueKey(true),
+              key: const ValueKey('follow-selection'),
               title: tr('已选择 {0} 部', [selection.length]),
               actions: [
                 _selectAll(view),
                 _textButton(tr('完成'), _finishEditing),
               ],
+            )
+          : _searching
+          ? KeyedSubtree(
+              key: const ValueKey('follow-search'),
+              child: _searchHeader(),
+            )
+          : PageHeader(
+              key: const ValueKey('follow-browse'),
+              title: tr('追剧'),
+              actions: _phoneBrowseActions(view),
             ),
     );
     final Widget body;
@@ -407,13 +522,7 @@ class _FollowPageState extends State<FollowPage> {
               inset: 16,
               top: headerExtent,
               pullEdgeOffset: headerExtent,
-              header: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: _search(),
-                ),
-                ?_sources(view, inset: 16, scroll: true),
-              ],
+              header: [?_activeSourceChip(view)],
             ),
             Positioned(
               top: 0,
@@ -435,14 +544,7 @@ class _FollowPageState extends State<FollowPage> {
           context,
           view,
           inset: 16,
-          header: [
-            titleHeader,
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: _search(),
-            ),
-            ?_sources(view, inset: 16, scroll: true),
-          ],
+          header: [titleHeader, ?_activeSourceChip(view)],
         ),
       );
     }
@@ -487,7 +589,6 @@ class _FollowPageState extends State<FollowPage> {
                                 child: _search(),
                               ),
                               ?_refreshButtonFor(view),
-                              _editButtonFor(view),
                             ],
                           ),
                         )
@@ -568,7 +669,6 @@ class _FollowPageState extends State<FollowPage> {
                               ),
                               const Spacer(),
                               ?_refreshButtonFor(view),
-                              _editButtonFor(view),
                             ]
                           : [
                               Expanded(
@@ -593,15 +693,15 @@ class _FollowPageState extends State<FollowPage> {
   (int, double, double) _grid(BuildContext context, double width) {
     switch (AppScope.formFactorOf(context)) {
       case FormFactor.phone:
-        return (3, 10, 20);
+        return (3, 8, 8);
       case FormFactor.television:
         return (6, 20, 24);
       case FormFactor.pad || FormFactor.window:
         final desktop = AppScope.formFactorOf(context) == FormFactor.window;
         final minimum = desktop ? 140.0 : 120.0;
-        final gap = desktop ? 18.0 : 16.0;
+        final gap = 16.0;
         final columns = ((width + gap) / (minimum + gap)).floor().clamp(1, 99);
-        return (columns, gap, desktop ? 22 : 20);
+        return (columns, gap, 8);
     }
   }
 
@@ -671,7 +771,7 @@ class _FollowPageState extends State<FollowPage> {
             for (final (label, dramas) in sections) ...[
               if (label != null)
                 SliverPadding(
-                  padding: EdgeInsets.fromLTRB(inset + 4, 12, inset, 10),
+                  padding: EdgeInsets.fromLTRB(inset + 4, 2, inset, 2),
                   sliver: SliverToBoxAdapter(
                     child: Semantics(
                       header: true,
@@ -682,7 +782,7 @@ class _FollowPageState extends State<FollowPage> {
                             TextSpan(
                               text: '  ${dramas.length}',
                               style: TextStyle(
-                                fontSize: 14,
+                                fontSize: 13,
                                 fontWeight: FontWeight.w500,
                                 color: Theme.of(
                                   context,
@@ -692,7 +792,7 @@ class _FollowPageState extends State<FollowPage> {
                           ],
                         ),
                         style: const TextStyle(
-                          fontSize: 18,
+                          fontSize: 16,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -702,7 +802,7 @@ class _FollowPageState extends State<FollowPage> {
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(
                   inset,
-                  label == null ? 12 : 0,
+                  label == null ? 4 : 0,
                   inset,
                   0,
                 ),
@@ -711,7 +811,11 @@ class _FollowPageState extends State<FollowPage> {
                     crossAxisCount: columns,
                     crossAxisSpacing: gap,
                     mainAxisSpacing: runGap,
-                    mainAxisExtent: ProgressPoster.extentFor(context, tile),
+                    mainAxisExtent: ProgressPoster.extentFor(
+                      context,
+                      tile,
+                      overlayCaption: true,
+                    ),
                   ),
                   itemCount: dramas.length,
                   itemBuilder: (context, index) {
@@ -770,8 +874,10 @@ class _FollowPageState extends State<FollowPage> {
     final total = drama.episodes;
     final status = watch == null ? null : watchPosterProgress(watch, total);
     final String caption;
+    final String overlayCaption;
     if (watch == null) {
       caption = total > 0 ? tr('未观看 · 共 {0} 集', [total]) : tr('未观看');
+      overlayCaption = total > 0 ? tr('共 {0} 集', [total]) : tr('未观看');
     } else {
       final long = tr('看到第 {0} 集 / 共 {1} 集', [watch.episode, total]);
       caption =
@@ -779,6 +885,7 @@ class _FollowPageState extends State<FollowPage> {
           (total > 0 && _fits(context, long, width)
               ? long
               : tr('看到第 {0} 集', [watch.episode]));
+      overlayCaption = status?.caption ?? tr('看到第 {0} 集', [watch.episode]);
     }
     return ProgressPoster(
       drama: drama,
@@ -786,6 +893,7 @@ class _FollowPageState extends State<FollowPage> {
       focusNode: focusNode,
       progress: status?.progress ?? 0,
       caption: caption,
+      overlayCaption: overlayCaption,
       tag: SourceSite.byId(drama.source).name,
       badge: state?.updateBadge,
       selected: selection?.contains(drama.id),

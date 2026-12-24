@@ -21,17 +21,8 @@ const (
 )
 
 var (
-	// 模块商店索引地址，按顺序回落。第一个直连，后面是 jsDelivr 与各代理镜像。
-	moduleIndexAddresses = []string{
-		"https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
-		"https://cdn.jsdelivr.net/gh/guoapp-modules/index@main/index.json",
-		"https://fastly.jsdelivr.net/gh/guoapp-modules/index@main/index.json",
-		"https://testingcf.jsdelivr.net/gh/guoapp-modules/index@main/index.json",
-		"https://gh-proxy.org/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
-		"https://gh-proxy.com/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
-		"https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
-		"https://ghfast.top/https://raw.githubusercontent.com/guoapp-modules/index/main/index.json",
-	}
+	// 默认不内置任何在线仓库，由用户自行添加。保留此变量供测试覆盖。
+	moduleIndexAddresses = []string{}
 	// 模块文件的下载地址模板，按顺序回落。
 	// 与 moduleIndexAddresses 保持同一批镜像：只靠直连在国内基本装不上。
 	moduleFileAddresses = []string{
@@ -133,6 +124,9 @@ func (engine *nativeEngine) moduleIndex(ctx context.Context, mirrorURL ...string
 	if custom != "" {
 		addresses = expandIndexAddresses(custom)
 	}
+	if len(addresses) == 0 {
+		return nil, 0, errors.New("未配置模块仓库，请先添加仓库地址")
+	}
 	var failures []string
 	for mirror, address := range addresses {
 		raw, err := engine.fetchModuleResource(ctx, address, moduleIndexBytes)
@@ -228,6 +222,10 @@ func (engine *nativeEngine) moduleStore(ctx context.Context, mirrorURL ...string
 	if custom != "" {
 		return engine.mergedModuleStore(ctx, custom)
 	}
+	if len(moduleIndexAddresses) == 0 {
+		// 没有默认仓库：只返回内置模块（当前构建为空）。
+		return map[string]any{"items": bundledIndexEntries()}, nil
+	}
 	entries, _, err := engine.moduleIndex(ctx, mirrorURL...)
 	bundled := bundledIndexEntries()
 	if err != nil && len(bundled) == 0 {
@@ -245,7 +243,11 @@ func (engine *nativeEngine) moduleStore(ctx context.Context, mirrorURL ...string
 // 同 id 以自定义仓库为准；任一方失败都不影响另一方。
 func (engine *nativeEngine) mergedModuleStore(ctx context.Context, custom string) (map[string]any, error) {
 	customEntries, _, customErr := engine.moduleIndex(ctx, custom)
-	officialEntries, _, officialErr := engine.moduleIndex(ctx)
+	var officialEntries []moduleIndexEntry
+	var officialErr error
+	if len(moduleIndexAddresses) > 0 {
+		officialEntries, _, officialErr = engine.moduleIndex(ctx)
+	}
 
 	merged := make([]moduleIndexEntry, 0, len(customEntries)+len(officialEntries))
 	seen := make(map[string]bool, len(customEntries))
@@ -264,15 +266,17 @@ func (engine *nativeEngine) mergedModuleStore(ctx context.Context, custom string
 	items := append(bundled, merged...)
 	result := map[string]any{"items": items}
 
-	// 两边都失败才报错；只挂一边时给出提示但仍然可用
+	// 有自定义仓库失败且没有其他可用来源时报错；只挂一边时给出提示但仍然可用。
 	switch {
-	case customErr != nil && officialErr != nil:
-		if len(bundled) == 0 {
+	case customErr != nil:
+		if len(officialEntries) == 0 && len(bundled) == 0 {
 			return nil, customErr
 		}
-		result["warning"] = "自定义仓库与官方索引都读取失败：" + customErr.Error()
-	case customErr != nil:
-		result["warning"] = "自定义仓库读取失败，已回退官方索引：" + customErr.Error()
+		if len(officialEntries) > 0 {
+			result["warning"] = "自定义仓库读取失败，已回退官方索引：" + customErr.Error()
+		} else {
+			result["warning"] = "自定义仓库读取失败：" + customErr.Error()
+		}
 	case officialErr != nil:
 		result["warning"] = "官方索引读取失败，仅显示自定义仓库：" + officialErr.Error()
 	}

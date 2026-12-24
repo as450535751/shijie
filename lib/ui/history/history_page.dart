@@ -11,6 +11,7 @@ import '../detail/detail_page.dart';
 import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
+import '../widgets/choice_panel.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/drama_tile.dart';
 import '../widgets/focus_ring.dart';
@@ -40,10 +41,10 @@ class HistoryPage extends StatefulWidget {
 class _HistoryPageState extends State<HistoryPage> {
   final _query = TextEditingController();
   final _firstPoster = FocusNode();
-  final _editButton = FocusNode();
   final _searchField = FocusNode();
   final _entered = <Object>{};
   var _source = '';
+  var _searching = false;
   Set<String>? _selection;
 
   @override
@@ -56,7 +57,6 @@ class _HistoryPageState extends State<HistoryPage> {
   void dispose() {
     _query.dispose();
     _firstPoster.dispose();
-    _editButton.dispose();
     _searchField.dispose();
     super.dispose();
   }
@@ -74,14 +74,139 @@ class _HistoryPageState extends State<HistoryPage> {
         }
       });
 
-  void _startEditing() {
-    setState(() => _selection = {});
-    _keepFocus(_firstPoster);
+  void _startSearch() {
+    setState(() => _searching = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchField.requestFocus();
+    });
   }
+
+  void _stopSearch() {
+    _searchField.unfocus();
+    _query.clear();
+    if (mounted) setState(() => _searching = false);
+  }
+
+  Future<void> _pickSource(_View view) async {
+    if (view.sources.length < 2) return;
+    ScrollChromeLock.acquire();
+    try {
+      final picked = await showChoicePanel<String>(
+        context: context,
+        title: tr('筛选来源'),
+        options: [
+          ChoiceOption('', tr('全部')),
+          for (final site in view.sources) ChoiceOption(site.id, site.name),
+        ],
+        selected: view.source,
+        grid: ChoiceGrid.sources,
+        compact: true,
+      );
+      if (!mounted || picked == null) return;
+      setState(() => _source = picked);
+    } finally {
+      ScrollChromeLock.release();
+    }
+  }
+
+  String _sourceName(_View view) {
+    for (final site in view.sources) {
+      if (site.id == view.source) return site.name;
+    }
+    return '';
+  }
+
+  Widget? _activeSourceChip(_View view) {
+    final name = _sourceName(view);
+    if (name.isEmpty) return null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: InputChip(
+          label: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+          onDeleted: () => setState(() => _source = ''),
+          deleteButtonTooltipMessage: tr('清除筛选'),
+        ),
+      ),
+    );
+  }
+
+  Widget _searchButton() => FocusRing(
+    radius: 20,
+    child: IconButton(
+      tooltip: tr('搜索'),
+      onPressed: _startSearch,
+      icon: const Icon(Icons.search_rounded),
+    ),
+  );
+
+  Widget? _filterButton(_View view) {
+    if (view.sources.length < 2) return null;
+    final active = view.source.isNotEmpty;
+    return FocusRing(
+      radius: 20,
+      child: IconButton(
+        tooltip: tr('筛选来源'),
+        onPressed: () => _pickSource(view),
+        icon: Icon(
+          active ? Icons.filter_alt_rounded : Icons.filter_alt_outlined,
+        ),
+        color: active ? Theme.of(context).colorScheme.primary : null,
+      ),
+    );
+  }
+
+  List<Widget> _phoneBrowseActions(_View view) => [
+    _searchButton(),
+    ?_filterButton(view),
+    _wideGridButton(),
+  ];
+
+  Widget _wideGridButton() {
+    return FocusRing(
+      radius: 20,
+      child: IconButton(
+        tooltip: tr('宽图布局'),
+        icon: const Icon(Icons.grid_view_rounded, size: 22),
+        onPressed: () async {
+          final next = !widget.store.historyWideLayout;
+          await saveSetting(
+            context,
+            () => widget.store.setHistoryWideLayout(next),
+          );
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  Widget _searchHeader() => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 8, 0),
+    child: SizedBox(
+      height: PageHeader.phoneHeight,
+      child: Row(
+        children: [
+          Expanded(child: _search(focusNode: _searchField, autofocus: true)),
+          FocusRing(
+            radius: 20,
+            child: IconButton(
+              tooltip: tr('退出搜索'),
+              onPressed: _stopSearch,
+              icon: const Icon(Icons.close_rounded),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 
   void _finishEditing() {
     setState(() => _selection = null);
-    _keepFocus(_editButton);
+    _keepFocus(_firstPoster, _searchField);
   }
 
   void _toggle(String id) => setState(() {
@@ -155,9 +280,14 @@ class _HistoryPageState extends State<HistoryPage> {
         }),
       );
       return PopScope(
-        canPop: _selection == null,
+        canPop: _selection == null && !_searching,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) _finishEditing();
+          if (didPop) return;
+          if (_selection != null) {
+            _finishEditing();
+          } else if (_searching) {
+            _stopSearch();
+          }
         },
         child: switch (AppScope.formFactorOf(context)) {
           FormFactor.phone => _phone(context, view),
@@ -172,10 +302,15 @@ class _HistoryPageState extends State<HistoryPage> {
     for (final entry in view.shown) entry.drama.id,
   };
 
-  Widget _search({double height = 40, FocusNode? focusNode}) => SearchField(
+  Widget _search({
+    double height = 40,
+    FocusNode? focusNode,
+    bool autofocus = false,
+  }) => SearchField(
     hint: tr('搜索观看记录'),
     controller: _query,
     focusNode: focusNode,
+    autofocus: autofocus,
     height: height,
     onSubmitted: (_) {},
     letterKeyboard: widget.store.televisionKeyboard,
@@ -205,20 +340,6 @@ class _HistoryPageState extends State<HistoryPage> {
             label: Text(label),
           ),
   );
-
-  List<Widget> _browseActions(_View view, {bool icons = true}) => [
-    _textButton(
-      tr('编辑'),
-      view.shown.isEmpty ? null : _startEditing,
-      icon: icons ? Icons.check_box_outlined : null,
-      focusNode: _editButton,
-    ),
-    _textButton(
-      tr('清空'),
-      view.shown.isEmpty ? null : () => _remove(_ids(view), clear: true),
-      icon: icons ? Icons.delete_outline_rounded : null,
-    ),
-  ];
 
   Widget _selectAll(_View view) {
     final all = _ids(view);
@@ -280,7 +401,7 @@ class _HistoryPageState extends State<HistoryPage> {
           mainAxisSize: MainAxisSize.min,
           spacing: spacing,
           children: view.selection == null
-              ? [search, ..._browseActions(view)]
+              ? [search, _wideGridButton()]
               : _editActions(view),
         ),
       );
@@ -326,53 +447,68 @@ class _HistoryPageState extends State<HistoryPage> {
       surfaceTintColor: transparent ? Colors.transparent : null,
       elevation: transparent ? 0 : null,
       scrolledUnderElevation: transparent ? 0 : null,
-      leading: selection == null
-          ? null
-          : IconButton(
+      titleSpacing: _searching ? 0 : null,
+      leading: selection != null
+          ? IconButton(
               tooltip: tr('退出编辑'),
               onPressed: _finishEditing,
               icon: const Icon(Icons.close_rounded),
+            )
+          : _searching
+          ? IconButton(
+              tooltip: tr('退出搜索'),
+              onPressed: _stopSearch,
+              icon: const Icon(Icons.close_rounded),
+            )
+          : null,
+      title: _searching
+          ? _search(focusNode: _searchField, autofocus: true)
+          : FadeSwitcher(
+              duration: Motion.short,
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(
+                key: ValueKey(selection == null),
+                selection == null
+                    ? tr('观看记录')
+                    : tr('已选择 {0} 部', [selection.length]),
+              ),
             ),
-      title: FadeSwitcher(
-        duration: Motion.short,
-        alignment: AlignmentDirectional.centerStart,
-        child: Text(
-          key: ValueKey(selection == null),
-          selection == null
-              ? tr('观看记录')
-              : tr('已选择 {0} 部', [selection.length]),
-        ),
-      ),
       actions: [
-        FadeSwitcher(
-          duration: Motion.short,
-          alignment: AlignmentDirectional.centerEnd,
-          child: Row(
-            key: ValueKey(selection == null),
-            mainAxisSize: MainAxisSize.min,
-            children: selection == null
-                ? _browseActions(view, icons: false)
-                : [_selectAll(view)],
+        if (!_searching)
+          FadeSwitcher(
+            duration: Motion.short,
+            alignment: AlignmentDirectional.centerEnd,
+            child: Row(
+              key: ValueKey(selection == null),
+              mainAxisSize: MainAxisSize.min,
+              children: selection == null
+                  ? _phoneBrowseActions(view)
+                  : [_selectAll(view)],
+            ),
           ),
-        ),
         const SizedBox(width: 8),
       ],
     );
     final titleHeader = root
         ? FadeSwitcher(
-            child: selection == null
+            child: selection != null
                 ? PageHeader(
-                    key: const ValueKey(false),
-                    title: tr('观看记录'),
-                    actions: _browseActions(view, icons: false),
-                  )
-                : PageHeader(
-                    key: const ValueKey(true),
+                    key: const ValueKey('history-selection'),
                     title: tr('已选择 {0} 部', [selection.length]),
                     actions: [
                       _selectAll(view),
                       _textButton(tr('完成'), _finishEditing),
                     ],
+                  )
+                : _searching
+                ? KeyedSubtree(
+                    key: const ValueKey('history-search'),
+                    child: _searchHeader(),
+                  )
+                : PageHeader(
+                    key: const ValueKey('history-browse'),
+                    title: tr('观看记录'),
+                    actions: _phoneBrowseActions(view),
                   ),
           )
         : null;
@@ -398,13 +534,7 @@ class _HistoryPageState extends State<HistoryPage> {
               view,
               inset: 16,
               top: headerExtent,
-              header: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(16, root ? 0 : 4, 16, 8),
-                  child: _search(),
-                ),
-                ?_sources(view, inset: 16, scroll: true),
-              ],
+              header: [?_activeSourceChip(view)],
             ),
             Positioned(
               top: 0,
@@ -427,14 +557,7 @@ class _HistoryPageState extends State<HistoryPage> {
           context,
           view,
           inset: 16,
-          header: [
-            ?titleHeader,
-            Padding(
-              padding: EdgeInsets.fromLTRB(16, root ? 0 : 4, 16, 8),
-              child: _search(),
-            ),
-            ?_sources(view, inset: 16, scroll: true),
-          ],
+          header: [?titleHeader, ?_activeSourceChip(view)],
         ),
       );
     }
@@ -539,17 +662,31 @@ class _HistoryPageState extends State<HistoryPage> {
   );
 
   (int, double, double) _grid(BuildContext context, double width) {
-    switch (AppScope.formFactorOf(context)) {
+    final form = AppScope.formFactorOf(context);
+    if (widget.store.historyWideLayout) {
+      final (spacing, runSpacing) = switch (form) {
+        FormFactor.phone => (6.0, 6.0),
+        FormFactor.television => (20.0, 12.0),
+        FormFactor.window => (18.0, 12.0),
+        FormFactor.pad => (18.0, 10.0),
+      };
+      final columns = switch (form) {
+        FormFactor.phone => 2,
+        _ => ((width + spacing) / (220 + spacing)).floor().clamp(2, 6),
+      };
+      return (columns, spacing, runSpacing);
+    }
+    switch (form) {
       case FormFactor.phone:
-        return (3, 10, 20);
+        return (3, 8, 8);
       case FormFactor.television:
         return (6, 20, 24);
       case FormFactor.pad || FormFactor.window:
         final desktop = AppScope.formFactorOf(context) == FormFactor.window;
         final minimum = desktop ? 140.0 : 120.0;
-        final gap = desktop ? 18.0 : 16.0;
+        final gap = 16.0;
         final columns = ((width + gap) / (minimum + gap)).floor().clamp(1, 99);
-        return (columns, gap, desktop ? 22 : 20);
+        return (columns, gap, 8);
     }
   }
 
@@ -564,6 +701,7 @@ class _HistoryPageState extends State<HistoryPage> {
       final width = constraints.maxWidth - inset * 2;
       final (columns, gap, runGap) = _grid(context, width);
       final tile = (width - gap * (columns - 1)) / columns;
+      final wideCovers = widget.store.historyWideLayout;
       final now = DateTime.now();
       final periods = <WatchPeriod, List<WatchEntry>>{};
       for (final entry in view.shown) {
@@ -602,14 +740,14 @@ class _HistoryPageState extends State<HistoryPage> {
             for (final MapEntry(key: period, value: entries)
                 in periods.entries) ...[
               SliverPadding(
-                padding: EdgeInsets.fromLTRB(inset + 4, 12, inset, 10),
+                padding: EdgeInsets.fromLTRB(inset + 4, 2, inset, 2),
                 sliver: SliverToBoxAdapter(
                   child: Semantics(
                     header: true,
                     child: Text(
                       period.label,
                       style: const TextStyle(
-                        fontSize: 18,
+                        fontSize: 16,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -623,7 +761,14 @@ class _HistoryPageState extends State<HistoryPage> {
                     crossAxisCount: columns,
                     crossAxisSpacing: gap,
                     mainAxisSpacing: runGap,
-                    mainAxisExtent: ProgressPoster.extentFor(context, tile),
+                    mainAxisExtent: ProgressPoster.extentFor(
+                      context,
+                      tile,
+                      overlayCaption: true,
+                      coverAspect: wideCovers
+                          ? listCoverAspect
+                          : defaultCoverAspect,
+                    ),
                   ),
                   itemCount: entries.length,
                   itemBuilder: (context, index) {
@@ -674,16 +819,20 @@ class _HistoryPageState extends State<HistoryPage> {
     final total = drama.episodes;
     final status = watchPosterProgress(entry, total);
     final long = tr('看到第 {0} 集 / 共 {1} 集', [entry.episode, total]);
+    final short = tr('看到第 {0} 集', [entry.episode]);
+    final caption =
+        status.caption ??
+        (total > 0 && _fits(context, long, width) ? long : short);
     return ProgressPoster(
       drama: drama,
       width: width,
       focusNode: focusNode,
       progress: status.progress,
-      caption:
-          status.caption ??
-          (total > 0 && _fits(context, long, width)
-              ? long
-              : tr('看到第 {0} 集', [entry.episode])),
+      caption: caption,
+      overlayCaption: status.caption ?? short,
+      coverAspect: widget.store.historyWideLayout
+          ? listCoverAspect
+          : defaultCoverAspect,
       tag: SourceSite.byId(drama.source).name,
       selected: selection?.contains(drama.id),
       onTap: selection == null

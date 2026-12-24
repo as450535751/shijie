@@ -27,6 +27,11 @@ const nativeCoverMaxBytes = 20 << 20
 const nativeCoverCacheBytes = 256 << 20
 const nativeCoverCacheEntries = 2000
 const nativeCoverTTL = 30 * 24 * time.Hour
+const nativeCoverFailureCooldown = time.Minute
+
+var nativeCoverDownloadTimeout = 40 * time.Second
+
+var errCoverUnavailableCooldown = errors.New("海报加载失败，稍后自动重试")
 
 var errInvalidLegacyCover = errors.New("海报解码失败：站源未返回有效海报")
 
@@ -85,6 +90,7 @@ type nativeCoverCache struct {
 	thumbSlots  chan struct{}
 	repairSlots chan struct{}
 	repairs     map[string]*nativeCoverRepair
+	failed      map[string]time.Time
 	size        int64
 	limit       int64
 }
@@ -95,6 +101,7 @@ func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverC
 		entries: map[string]nativeCoverEntry{}, pending: map[string]*nativeCoverCall{},
 		slots: make(chan struct{}, 4), thumbSlots: make(chan struct{}, 2), limit: nativeCoverCacheBytes,
 		repairSlots: make(chan struct{}, 1), repairs: map[string]*nativeCoverRepair{},
+		failed: map[string]time.Time{},
 	}
 	files, _ := os.ReadDir(cache.directory)
 	for _, file := range files {
@@ -199,6 +206,12 @@ func (cache *nativeCoverCache) loadImage(ctx context.Context, request coverFetch
 			_ = os.Remove(path + ".thumb")
 		}
 	}
+	if !force {
+		if until, found := cache.failed[key]; found && time.Now().Before(until) {
+			cache.mu.Unlock()
+			return "", errCoverUnavailableCooldown
+		}
+	}
 	call := cache.pending[key]
 	if call == nil {
 		if len(cache.pending) >= 256 {
@@ -217,7 +230,13 @@ func (cache *nativeCoverCache) loadImage(ctx context.Context, request coverFetch
 				return path, nil
 			}
 		}
-		work, cancel := context.WithTimeout(withProxySource(context.Background(), request.source), 25*time.Second)
+		var work context.Context
+		var cancel context.CancelFunc
+		if stale {
+			work, cancel = context.WithTimeout(withProxySource(context.Background(), request.source), nativeCoverDownloadTimeout)
+		} else {
+			work, cancel = context.WithCancel(withProxySource(context.Background(), request.source))
+		}
 		call = &nativeCoverCall{done: make(chan struct{}), cancel: cancel, background: stale}
 		cache.pending[key] = call
 		go cache.fetch(work, key, request, call)
@@ -260,7 +279,9 @@ func (cache *nativeCoverCache) fetch(ctx context.Context, key string, request co
 	} else {
 		select {
 		case cache.slots <- struct{}{}:
-			downloaded, err = cache.download(ctx, request, validators)
+			downloadCtx, cancelDownload := context.WithTimeout(ctx, nativeCoverDownloadTimeout)
+			defer cancelDownload()
+			downloaded, err = cache.download(downloadCtx, request, validators)
 			<-cache.slots
 		case <-ctx.Done():
 			err = ctx.Err()
@@ -317,6 +338,12 @@ func (cache *nativeCoverCache) fetch(ctx context.Context, key string, request co
 			cache.entries[key] = entry
 		}
 	}
+	if err == nil {
+		delete(cache.failed, key)
+	} else if !errors.Is(err, context.Canceled) {
+		pruneNativeCoverFailures(cache, now)
+		cache.failed[key] = now.Add(nativeCoverFailureCooldown)
+	}
 	call.err = err
 	if err != nil && !errors.Is(err, context.Canceled) {
 		code := sourceErrorCode(err)
@@ -329,6 +356,17 @@ func (cache *nativeCoverCache) fetch(ctx context.Context, key string, request co
 		cache.downloader.recordDiagnostic(diagnosticEvent{
 			Event: "cover_failed", Source: request.source, DramaID: request.dramaID, Code: code, Message: err.Error(),
 		})
+	}
+}
+
+func pruneNativeCoverFailures(cache *nativeCoverCache, now time.Time) {
+	if len(cache.failed) < 512 {
+		return
+	}
+	for key, until := range cache.failed {
+		if !now.Before(until) {
+			delete(cache.failed, key)
+		}
 	}
 }
 

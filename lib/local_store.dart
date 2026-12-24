@@ -444,9 +444,10 @@ class LocalStore extends ChangeNotifier {
 
   bool allowsSource(String source) =>
       !locked &&
-      SourceSite.isAvailable(source) &&
-      profile.allows(source) &&
-      sourceEnabled(source);
+      (source == linkSourceId ||
+          SourceSite.isAvailable(source) &&
+              profile.allows(source) &&
+              sourceEnabled(source));
   List<SourceSite> get sources =>
       SourceSite.values.where((site) => allowsSource(site.id)).toList();
   Iterable<SourceSite> get catalogSources => sources.where(showInCatalog);
@@ -874,6 +875,7 @@ class LocalStore extends ChangeNotifier {
   bool get mineHistory => _flag('mineHistory', false);
   bool get exploreBanner => _flag('exploreBanner', true);
   bool get searchWideLayout => _flag('searchWideLayout', false);
+  bool get historyWideLayout => _flag('historyWideLayout', false);
 
   bool hideExploreGridSubtitle(String source) {
     final hidden = _map(_settings['sourceGridSubtitleHidden']);
@@ -1199,6 +1201,8 @@ class LocalStore extends ChangeNotifier {
   Future<void> setExploreBanner(bool value) => _setting('exploreBanner', value);
   Future<void> setSearchWideLayout(bool value) =>
       _setting('searchWideLayout', value);
+  Future<void> setHistoryWideLayout(bool value) =>
+      _setting('historyWideLayout', value);
   Future<void> setHideExploreGridSubtitle(String source, bool value) {
     final epoch = _epoch;
     return _queue(() async {
@@ -1379,7 +1383,11 @@ class LocalStore extends ChangeNotifier {
   Future<void> toggleFavorite(Drama drama) {
     final epoch = _epoch;
     return _queue(() async {
-      if (!allowsSource(drama.source) || epoch != _epoch) return;
+      if (drama.source == linkSourceId ||
+          !allowsSource(drama.source) ||
+          epoch != _epoch) {
+        return;
+      }
       await _changeFavorite(
         drama,
         following: !_favorites.containsKey(drama.id),
@@ -1394,6 +1402,7 @@ class LocalStore extends ChangeNotifier {
     Duration watched = Duration.zero,
   }) => _queue(() async {
     if (epoch != _epoch ||
+        drama.source == linkSourceId ||
         !allowsSource(drama.source) ||
         _favorites.containsKey(drama.id) ||
         _syncMeta.favoriteDeletedAt.containsKey(drama.id)) {
@@ -1654,7 +1663,11 @@ class LocalStore extends ChangeNotifier {
   Future<void> saveWatch(WatchEntry entry, {bool quiet = false}) {
     final epoch = _epoch;
     return _queue(() async {
-      if (!allowsSource(entry.drama.source) || epoch != _epoch) return;
+      if (entry.drama.source == linkSourceId ||
+          !allowsSource(entry.drama.source) ||
+          epoch != _epoch) {
+        return;
+      }
       final id = entry.drama.id;
       final latest = _history.values.firstOrNull;
       final previous = _history[id];

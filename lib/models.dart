@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'app_language.dart';
 
 const hongguoSourceId = 'hongguo';
+const linkSourceId = 'link';
+const linkUserAgent =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 bool validSourceId(String id) => RegExp(r'^[a-z0-9_-]{1,64}$').hasMatch(id);
 
@@ -32,6 +35,8 @@ class SourceSite {
     this.seasons = false,
     this.adult = false,
     this.vipPrompt = true,
+    this.hosts = const [],
+    this.baseUrl = '',
   });
   factory SourceSite.fromJson(Map<String, dynamic> json) => SourceSite(
     json['id'] as String? ?? '',
@@ -64,6 +69,11 @@ class SourceSite {
     seasons: json['seasons'] == true,
     adult: json['adult'] == true,
     vipPrompt: json['vipPrompt'] != false,
+    hosts: List.unmodifiable([
+      for (final raw in json['hosts'] as List? ?? const [])
+        if (raw is String && raw.isNotEmpty) raw,
+    ]),
+    baseUrl: json['baseUrl'] as String? ?? '',
   );
   final String id;
   final String name;
@@ -92,6 +102,27 @@ class SourceSite {
   final bool seasons;
   final bool adult;
   final bool vipPrompt;
+  final List<String> hosts;
+  final String baseUrl;
+
+  /// 链接主机是否落在模块声明的站点标识内（支持 `*.example.com` 通配）。
+  bool matchesHost(String host) {
+    final target = host.toLowerCase().trim();
+    if (target.isEmpty) return false;
+    bool hit(String pattern) {
+      final value = pattern.toLowerCase().trim();
+      if (value.isEmpty) return false;
+      if (value.startsWith('*.')) {
+        final base = value.substring(2);
+        return target == base || target.endsWith('.$base');
+      }
+      return target == value;
+    }
+
+    if (hosts.any(hit)) return true;
+    final base = Uri.tryParse(baseUrl)?.host ?? '';
+    return base.isNotEmpty && hit(base);
+  }
   bool get liveOnly => group.trim().toLowerCase() == 'live';
   bool get onlineSearch => pagedSearch;
   String get groupId => group.isEmpty ? id : group;
@@ -127,14 +158,21 @@ class SourceSite {
 
   static List<SourceSite> get allValues => _all;
   static List<SourceSite> get values => _available;
-  static bool isAvailable(String id) => _available.any((site) => site.id == id);
-  static bool isKnown(String id) => _all.any((site) => site.id == id);
+  static bool isAvailable(String id) =>
+      id == linkSourceId || _available.any((site) => site.id == id);
+  static bool isKnown(String id) =>
+      id == linkSourceId || _all.any((site) => site.id == id);
   static bool isAdult(String id) =>
       _all.any((site) => site.id == id && site.adult);
-  static SourceSite byId(String id) => _all.firstWhere(
-    (site) => site.id == id,
-    orElse: () => SourceSite(id, id, '', available: false),
-  );
+  static SourceSite byId(String id) {
+    if (id == linkSourceId) {
+      return SourceSite(linkSourceId, tr('链接'), '', available: true);
+    }
+    return _all.firstWhere(
+      (site) => site.id == id,
+      orElse: () => SourceSite(id, id, '', available: false),
+    );
+  }
 }
 
 class SourceGroup {
@@ -748,6 +786,54 @@ class CommentPage {
     hasMore: json['hasMore'] == true,
     nextCursor: json['nextCursor'] as String? ?? '',
     total: (json['total'] as num?)?.toInt() ?? 0,
+  );
+}
+
+class LinkMediaInfo {
+  const LinkMediaInfo({
+    required this.url,
+    this.title = '',
+    this.fileName = '',
+    this.ext = '',
+    this.kind = '',
+    this.referer = '',
+    this.userAgent = '',
+    this.page = '',
+    this.size = 0,
+    this.live = false,
+  });
+  final String url;
+  final String title;
+  final String fileName;
+  final String ext;
+  final String kind;
+  final String referer;
+  final String userAgent;
+  final String page;
+  final int size;
+  final bool live;
+  bool get isHls => kind == 'hls' || ext == 'm3u8';
+  bool get isAudio => const {
+    'mp3',
+    'm4a',
+    'aac',
+    'flac',
+    'wav',
+    'opus',
+    'ogg',
+  }.contains(ext.toLowerCase());
+  String get kindLabel => tr(isAudio ? '音频文件' : isHls ? 'HLS 流' : '媒体文件');
+  factory LinkMediaInfo.fromJson(Map<String, dynamic> json) => LinkMediaInfo(
+    url: json['url'] as String? ?? '',
+    title: json['title'] as String? ?? '',
+    fileName: json['fileName'] as String? ?? '',
+    ext: json['ext'] as String? ?? '',
+    kind: json['kind'] as String? ?? '',
+    referer: json['referer'] as String? ?? '',
+    userAgent: json['userAgent'] as String? ?? '',
+    page: json['page'] as String? ?? '',
+    size: intValue(json['size']),
+    live: json['live'] == true,
   );
 }
 

@@ -103,7 +103,7 @@ func (manager *nativeDownloads) outputPathLocked(record nativeDownloadRecord) (s
 	}
 	prefix := ""
 	if record.Folder != "" {
-		prefix = record.Drama.Source + "/"
+		prefix = strings.SplitN(record.Folder, "/", 2)[0] + "/"
 	}
 	base := nativeDownloadFolderName(record.Drama.Title)
 	folder := base
@@ -216,7 +216,11 @@ func (manager *nativeDownloads) finishConversion(id, result string, durationMS i
 		return manager.saveLocked()
 	}
 	target := manager.outputFile(output)
-	info, err := os.Stat(temporary)
+	source := temporary
+	if _, statErr := os.Stat(temporary); os.IsNotExist(statErr) && record.File == "media.mp4" {
+		source = filepath.Join(directory, record.File)
+	}
+	info, err := os.Stat(source)
 	if err == nil && (!info.Mode().IsRegular() || info.Size() <= 0) {
 		err = errors.New("empty conversion")
 	}
@@ -232,7 +236,7 @@ func (manager *nativeDownloads) finishConversion(id, result string, durationMS i
 		err = os.MkdirAll(filepath.Dir(target), 0700)
 	}
 	if err == nil {
-		err = os.Rename(temporary, target)
+		err = linkMoveFile(source, target)
 	}
 	if err != nil {
 		_ = os.Remove(temporary)

@@ -446,6 +446,9 @@ abstract class AppRepository {
     int quality = 0,
   }) async => throw AppFailure(tr('当前环境不支持下载'));
   Future<void> controlDownloads(String command, {String id = ''}) async {}
+  Future<List<LinkMediaInfo>> probeLink(String url) async =>
+      throw AppFailure(tr('当前环境不支持链接下载'));
+  Future<int> startLinkDownload(LinkMediaInfo media) async => 0;
   Future<DownloadConversion> beginConversion(String id) async =>
       throw AppFailure(tr('当前环境不支持处理下载'));
   Future<void> finishConversion(
@@ -2460,6 +2463,37 @@ class NativeRepository extends AppRepository {
       'jobId': id,
     });
     notifyDownloadsChanged();
+  }
+
+  @override
+  Future<List<LinkMediaInfo>> probeLink(String url) async {
+    final result = await _call({
+      'action': 'linkDownload',
+      'command': 'probe',
+      'url': url,
+    });
+    return [
+      for (final raw in result['candidates'] as List? ?? const [])
+        if (raw is Map)
+          LinkMediaInfo.fromJson(Map<String, dynamic>.from(raw)),
+    ].where((media) => media.url.isNotEmpty).toList();
+  }
+
+  @override
+  Future<int> startLinkDownload(LinkMediaInfo media) async {
+    _downloadPermission();
+    await BackgroundDownloads.ensureStarted();
+    final result = await _call({
+      'action': 'linkDownload',
+      'command': 'start',
+      'url': media.url,
+      'referer': media.referer,
+      'title': media.title,
+      'fileName': media.fileName,
+      'kind': media.kind,
+    });
+    notifyDownloadsChanged();
+    return intValue(result['added']);
   }
 
   @override

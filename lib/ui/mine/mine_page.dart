@@ -12,6 +12,7 @@ import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../downloads/downloads_page.dart';
 import '../history/history_page.dart';
+import '../link/link_parse_page.dart';
 import '../live/live_page.dart';
 import '../modules/modules_page.dart';
 import '../netdisk/netdisk_page.dart';
@@ -97,6 +98,9 @@ class MinePage extends StatelessWidget {
   void _openLive(BuildContext context) =>
       openPage<void>(context, (_) => LivePage(store: store));
 
+  void _openLinkParse(BuildContext context) =>
+      openPage<void>(context, (_) => LinkParsePage(store: store));
+
   bool get _liveAvailable => store.sources.any((site) => site.live);
 
   List<Widget> _liveAction(BuildContext context) => [
@@ -106,6 +110,15 @@ class MinePage extends StatelessWidget {
         icon: const Icon(Icons.live_tv_rounded),
         onPressed: () => _openLive(context),
       ),
+  ];
+
+  List<Widget> _headerActions(BuildContext context) => [
+    IconButton(
+      tooltip: tr('解析'),
+      icon: const Icon(Icons.travel_explore_rounded),
+      onPressed: () => _openLinkParse(context),
+    ),
+    ..._liveAction(context),
   ];
 
   Widget _entries(BuildContext context) => Column(
@@ -182,7 +195,7 @@ class MinePage extends StatelessWidget {
     return ListView(
       padding: EdgeInsets.only(bottom: 24 + ShellBars.bottomInsetOf(context)),
       children: [
-        PageHeader(title: '我的', actions: _liveAction(context)),
+        PageHeader(title: '我的', actions: _headerActions(context)),
         if (_showRecent) ...[
           SectionHeader(
             title: '最近观看',
@@ -254,7 +267,7 @@ class MinePage extends StatelessWidget {
         return ListView(
           padding: const EdgeInsets.only(bottom: 32),
           children: [
-            PageHeader(title: tr('我的'), actions: _liveAction(context)),
+            PageHeader(title: tr('我的'), actions: _headerActions(context)),
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
               child: split
@@ -380,6 +393,14 @@ class MinePage extends StatelessWidget {
                           onTap: () => _openModules(context),
                         ),
                       ),
+                    Expanded(
+                      child: _TelevisionEntry(
+                        icon: Icons.travel_explore_rounded,
+                        title: tr('解析'),
+                        subtitle: tr('播放或下载分享链接'),
+                        onTap: () => _openLinkParse(context),
+                      ),
+                    ),
                     Expanded(
                       child: _TelevisionEntry(
                         icon: Icons.settings_outlined,

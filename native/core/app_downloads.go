@@ -34,25 +34,26 @@ type nativeDownloadEpisode struct {
 }
 
 type nativeDownloadJob struct {
-	ID            string       `json:"id"`
-	Drama         LibraryDrama `json:"drama"`
-	Chapter       Chapter      `json:"chapter"`
-	Index         int          `json:"index"`
-	Quality       int          `json:"quality"`
-	ActualQuality int          `json:"actualQuality"`
-	State         string       `json:"state"`
-	Archived      bool         `json:"archived,omitempty"`
-	Folder        string       `json:"folder,omitempty"`
-	Bytes         int64        `json:"bytes"`
-	Total         int64        `json:"total"`
-	Progress      float64      `json:"progress"`
-	Error         string       `json:"error,omitempty"`
-	Created       int64        `json:"created"`
-	Revision      int64        `json:"revision,omitempty"`
-	DurationMS    int64        `json:"durationMs,omitempty"`
-	DanmakuCached bool         `json:"danmakuCached,omitempty"`
-	DanmakuCount  int          `json:"danmakuCount,omitempty"`
-	CanRestart    bool         `json:"canRestart,omitempty"`
+	ID            string           `json:"id"`
+	Drama         LibraryDrama     `json:"drama"`
+	Chapter       Chapter          `json:"chapter"`
+	Index         int              `json:"index"`
+	Quality       int              `json:"quality"`
+	ActualQuality int              `json:"actualQuality"`
+	State         string           `json:"state"`
+	Archived      bool             `json:"archived,omitempty"`
+	Folder        string           `json:"folder,omitempty"`
+	Bytes         int64            `json:"bytes"`
+	Total         int64            `json:"total"`
+	Progress      float64          `json:"progress"`
+	Error         string           `json:"error,omitempty"`
+	Created       int64            `json:"created"`
+	Revision      int64            `json:"revision,omitempty"`
+	DurationMS    int64            `json:"durationMs,omitempty"`
+	DanmakuCached bool             `json:"danmakuCached,omitempty"`
+	DanmakuCount  int              `json:"danmakuCount,omitempty"`
+	CanRestart    bool             `json:"canRestart,omitempty"`
+	Link          *nativeLinkMedia `json:"link,omitempty"`
 	cachedMedia   *ProviderMedia
 	cacheIdentity string
 }
@@ -994,6 +995,9 @@ func (manager *nativeDownloads) run(ctx context.Context, job nativeDownloadJob) 
 }
 
 func (manager *nativeDownloads) transfer(ctx context.Context, job nativeDownloadJob) (nativeDownloadResult, error) {
+	if job.Link != nil {
+		return manager.transferMedia(ctx, job, job.Link.media())
+	}
 	var failure error
 	if job.cachedMedia != nil {
 		result, err := manager.transferMedia(ctx, job, *job.cachedMedia)
@@ -1045,14 +1049,14 @@ func (manager *nativeDownloads) recordSnapshot(drama string, index int) (nativeD
 }
 
 func (manager *nativeDownloads) localPlan(drama string, index int) (nativePlan, bool, error) {
-	if !nativeDramaAvailable(LibraryDrama{ID: drama}) {
-		return nativePlan{}, false, errNativeBuildSource
-	}
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	record := manager.jobs[nativeDownloadID(drama, index)]
 	if record == nil || record.Origin == nativePlaybackCacheOrigin {
 		return nativePlan{}, false, nil
+	}
+	if record.Link == nil && !nativeDramaAvailable(LibraryDrama{ID: drama}) {
+		return nativePlan{}, false, errNativeBuildSource
 	}
 	if !nativeDownloadAvailable(record.nativeDownloadJob) {
 		return nativePlan{}, false, errNativeBuildSource

@@ -73,6 +73,7 @@ class FollowPill extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: store,
     builder: (context, _) {
+      if (drama.source == linkSourceId) return const SizedBox.shrink();
       final followed = store.isFavorite(drama.id);
       final corner = radius ?? height / 2;
       return FocusRing(
@@ -148,6 +149,7 @@ class FollowIcon extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: store,
     builder: (context, _) {
+      if (drama.source == linkSourceId) return const SizedBox.shrink();
       final followed = store.isFavorite(drama.id);
       return Semantics(
         label: followed ? tr('已追剧，轻点取消') : tr('追剧'),

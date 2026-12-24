@@ -134,6 +134,10 @@ type nativeInput struct {
 	Device    string            `json:"device"`
 	File      string            `json:"file"`
 	URL       string            `json:"url"`
+	Referer   string            `json:"referer"`
+	Title     string            `json:"title"`
+	FileName  string            `json:"fileName"`
+	Kind      string            `json:"kind"`
 	Token     string            `json:"token"`
 	Code      string            `json:"code"`
 	Manifest  string            `json:"manifest"`
@@ -177,50 +181,50 @@ type nativeSearchEntry struct {
 
 type nativeEngine struct {
 	// mirrorURL 是自定义模块仓库的索引地址，空表示用内置索引。
-	mirrorMu            sync.Mutex
-	mirrorURL           string
-	settingsMu          sync.Mutex
-	settings            nativeResourceSettings
-	readMu              sync.Mutex
-	reads               map[string]nativeReadRequest
-	readCount           int
-	work                map[string]bool
-	downloads           *nativeDownloads
-	downloader          *Downloader
-	health              moduleHealthStore
-	directory           string
-	cacheDirectory      string
-	defaultDownloads    string
-	mu                  sync.Mutex
-	installIDMu         sync.Mutex
-	catalogs            map[string][]LibraryDrama
-	catalogIndex        map[string]map[string]int
-	searchCacheMu       sync.RWMutex
-	searchCache         map[string]nativeSearchEntry
-	catalogStates       map[string]nativeCatalogState
-	numberedCatalogs    map[nativeNumberedCatalogKey]nativeNumberedCatalogEntry
-	categoryOptions     map[string][]Category
-	categoryVersions    map[string]string
-	providerStates      map[string]json.RawMessage
-	providerStatesSaved []byte
-	recommendations     map[string]nativeRecommendationState
+	mirrorMu              sync.Mutex
+	mirrorURL             string
+	settingsMu            sync.Mutex
+	settings              nativeResourceSettings
+	readMu                sync.Mutex
+	reads                 map[string]nativeReadRequest
+	readCount             int
+	work                  map[string]bool
+	downloads             *nativeDownloads
+	downloader            *Downloader
+	health                moduleHealthStore
+	directory             string
+	cacheDirectory        string
+	defaultDownloads      string
+	mu                    sync.Mutex
+	installIDMu           sync.Mutex
+	catalogs              map[string][]LibraryDrama
+	catalogIndex          map[string]map[string]int
+	searchCacheMu         sync.RWMutex
+	searchCache           map[string]nativeSearchEntry
+	catalogStates         map[string]nativeCatalogState
+	numberedCatalogs      map[nativeNumberedCatalogKey]nativeNumberedCatalogEntry
+	categoryOptions       map[string][]Category
+	categoryVersions      map[string]string
+	providerStates        map[string]json.RawMessage
+	providerStatesSaved   []byte
+	recommendations       map[string]nativeRecommendationState
 	catalogSaveError      error
 	catalogSaveErrVersion uint64
 	catalogDiskVersion    uint64
 	catalogWrittenVersion uint64
 	catalogWriteMu        sync.Mutex
-	covers              *nativeCoverCache
-	stream              *nativeStreamServer
-	cast                nativeCast
-	playbacks           map[string]nativePlaybackChoice
-	playbackRanges      sync.Map
-	playbackRangeHolds  sync.Map
-	playbackCacheMu     sync.Mutex
-	playbackMu          sync.Mutex
-	playbackSequence    int64
-	playbackCancel      context.CancelFunc
-	sourceCatalogMu     sync.Mutex
-	sourceCatalogs      map[string]chan struct{}
+	covers                *nativeCoverCache
+	stream                *nativeStreamServer
+	cast                  nativeCast
+	playbacks             map[string]nativePlaybackChoice
+	playbackRanges        sync.Map
+	playbackRangeHolds    sync.Map
+	playbackCacheMu       sync.Mutex
+	playbackMu            sync.Mutex
+	playbackSequence      int64
+	playbackCancel        context.CancelFunc
+	sourceCatalogMu       sync.Mutex
+	sourceCatalogs        map[string]chan struct{}
 }
 
 var nativeState struct {
@@ -665,6 +669,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return map[string]int{"added": added}, err
 	case "controlDownloads":
 		return true, engine.downloads.control(input.JobID, input.Command)
+	case "linkDownload":
+		return engine.nativeLinkDownload(ctx, input)
 	case "beginConversion":
 		return engine.downloads.beginConversion(input.JobID)
 	case "finishConversion":
@@ -1199,6 +1205,17 @@ func (engine *nativeEngine) nativeSearchElsewhere(ctx context.Context, title, sk
 }
 
 func (engine *nativeEngine) nativeResolve(ctx context.Context, input nativeInput) (nativePlan, error) {
+	if nativeLinkDrama(input.Drama) {
+		if engine.downloads != nil {
+			if plan, found, err := engine.downloads.localPlan(input.Drama.ID, input.Index); found || err != nil {
+				if err == nil {
+					plan = engine.attachLocalPlayback(ctx, plan, input.Drama.ID, input.Index)
+				}
+				return plan, err
+			}
+		}
+		return nativePlan{}, errors.New("本地视频不可用，请重新下载")
+	}
 	if _, _, valid := SplitProviderDramaID(input.Drama.ID); !valid {
 		return nativePlan{}, errors.New("剧集信息无效")
 	}

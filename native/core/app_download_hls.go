@@ -99,8 +99,33 @@ func nativeHLSSelect(lines []string, quality int) ([]string, int, bool) {
 }
 
 func nativeDownloadAssetName(address, extension string) string {
-	digest := sha256.Sum256([]byte(address))
+	digest := sha256.Sum256([]byte(nativeDownloadURLKey(address)))
 	return hex.EncodeToString(digest[:16]) + extension
+}
+
+func nativeDownloadURLKey(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	query := parsed.Query()
+	for name := range query {
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "x-amz-") || strings.HasPrefix(lower, "q-") {
+			query.Del(name)
+			continue
+		}
+		switch lower {
+		case "auth_key", "authkey", "token", "expires", "expire", "expiry", "exp",
+			"sign", "signature", "sig", "policy", "key-pair-id",
+			"hdnts", "hdntl", "txsecret", "txtime", "wssecret", "wstime",
+			"ossaccesskeyid", "__token__":
+			query.Del(name)
+		}
+	}
+	parsed.RawQuery = query.Encode()
+	parsed.Fragment = ""
+	return parsed.String()
 }
 
 type nativeDownloadBundle struct {

@@ -2,6 +2,7 @@ package core
 
 import (
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,6 +29,7 @@ type huangguoBrowserTransport struct {
 	provider  func(string) (Provider, bool)
 	insecure  bool
 	record    func(diagnosticEvent)
+	ech       *echTransport
 	mu        sync.Mutex
 	clients   map[string]browserHTTPClient
 	newClient func(string, bool) (browserHTTPClient, error)
@@ -38,6 +40,12 @@ func newHuangguoBrowserTransport(base http.RoundTripper, downloader *Downloader)
 		base: base, router: downloader.proxyRouter, baseURL: downloader.providerBaseURL,
 		provider: downloader.provider, insecure: downloader.cfg.InsecureTLS, record: downloader.recordDiagnostic,
 		clients: make(map[string]browserHTTPClient),
+	}
+	if cdn, ok := base.(*cdnTransport); ok && cdn.resolver != nil {
+		transport.ech = newECHTransport(cdn.resolver, downloader.cfg.InsecureTLS)
+		if cdn.base != nil && cdn.base.TLSClientConfig != nil {
+			transport.ech.rootCAs = cdn.base.TLSClientConfig.RootCAs
+		}
 	}
 	transport.newClient = transport.createClient
 	return transport
@@ -197,15 +205,92 @@ func huangguoBrowserHeaders(request *http.Request) fhttp.Header {
 func standardBrowserHeaders(headers fhttp.Header) http.Header {
 	result := make(http.Header, len(headers))
 	for key, values := range headers {
+		if key == fhttp.HeaderOrderKey || key == fhttp.PHeaderOrderKey {
+			continue
+		}
 		result[http.CanonicalHeaderKey(key)] = append([]string(nil), values...)
 	}
 	return result
 }
 
+func (transport *huangguoBrowserTransport) echPreferred(request *http.Request) bool {
+	return transport.ech != nil && request != nil && request.URL != nil && request.URL.Scheme == "https" &&
+		transport.ech.isPreferred(request.URL.Hostname())
+}
+
+func (transport *huangguoBrowserTransport) echAllowed(request *http.Request) bool {
+	if transport.ech == nil || request == nil || request.URL == nil || request.URL.Scheme != "https" ||
+		!isPublicDNSName(request.URL.Hostname()) || !canRetryWithoutBody(request) {
+		return false
+	}
+	if transport.router != nil {
+		proxy, err := transport.router.proxy(request)
+		if err != nil || proxy != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (transport *huangguoBrowserTransport) tryECH(request *http.Request, headers fhttp.Header, source string, fallback bool) (*http.Response, bool) {
+	if !transport.echAllowed(request) {
+		return nil, false
+	}
+	if fallback {
+		if !transport.ech.allowFallback(request.URL.Hostname()) {
+			return nil, false
+		}
+	}
+	retry := request.Clone(request.Context())
+	if headers != nil {
+		retry.Header = standardBrowserHeaders(headers)
+	} else {
+		retry.Header = request.Header.Clone()
+	}
+	response, err := transport.ech.RoundTrip(retry)
+	if err == nil && response != nil {
+		response.Request = request
+		wasPreferred := transport.ech.isPreferred(request.URL.Hostname())
+		transport.ech.markPreferred(request.URL.Hostname())
+		if transport.record != nil && !wasPreferred {
+			transport.record(diagnosticEvent{Event: "network.ech_request", Level: "info", Source: source,
+				Host: request.URL.Hostname(), Client: echClientLabel, Protocol: response.Proto,
+				HTTPStatus: response.StatusCode, CFRay: Truncate(response.Header.Get("Cf-Ray"), 128),
+				ResponseType: Truncate(response.Header.Get("Content-Type"), 128), Message: "ECH 握手成功，连接已恢复"})
+		}
+		return response, true
+	}
+	if fallback {
+		transport.ech.markFallback(request.URL.Hostname())
+	}
+	if err != nil && !errors.Is(err, errECHUnavailable) && transport.record != nil && request.Context().Err() == nil {
+		transport.record(diagnosticEvent{Event: "network.ech_request", Level: "warning", Source: source,
+			Host: request.URL.Hostname(), Client: echClientLabel, Message: "ECH 连接失败：" + Truncate(err.Error(), 120)})
+	}
+	return nil, false
+}
+
 func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	source, manifestHost := transport.route(request)
 	if source == "" {
-		return transport.base.RoundTrip(request)
+		if transport.echPreferred(request) {
+			if response, ok := transport.tryECH(request, nil, "", false); ok {
+				return response, nil
+			}
+			if transport.echAllowed(request) {
+				transport.ech.clearPreferred(request.URL.Hostname())
+			}
+		}
+		response, err := transport.base.RoundTrip(request)
+		if err != nil && transport.echAllowed(request) && shouldRetryWithECH(err) {
+			if retried, ok := transport.tryECH(request, nil, "", true); ok {
+				if response != nil && response.Body != nil {
+					response.Body.Close()
+				}
+				return retried, nil
+			}
+		}
+		return response, err
 	}
 	credentials, _ := request.Context().Value(MediaCredentialsKey{}).(*MediaCredentials)
 	preserveHeaders := manifestHost || credentials != nil
@@ -213,10 +298,6 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 		if _, hostErr := normalizeDynamicHost(request.URL.Hostname()); hostErr != nil {
 			return nil, hostErr
 		}
-	}
-	client, err := transport.client(request, preserveHeaders || moduleSessionFromContext(request.Context()) != nil)
-	if err != nil {
-		return nil, fmt.Errorf("浏览器指纹客户端初始化失败：%w", PublicError(err))
 	}
 	upstream, err := fhttp.NewRequestWithContext(request.Context(), request.Method, request.URL.String(), request.Body)
 	if err != nil {
@@ -232,10 +313,27 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 	upstream.Host = request.Host
 	upstream.ContentLength = request.ContentLength
 	upstream.GetBody = request.GetBody
+	if transport.echPreferred(request) {
+		if response, ok := transport.tryECH(request, upstream.Header, source, false); ok {
+			return response, nil
+		}
+		if transport.echAllowed(request) {
+			transport.ech.clearPreferred(request.URL.Hostname())
+		}
+	}
+	client, err := transport.client(request, preserveHeaders || moduleSessionFromContext(request.Context()) != nil)
+	if err != nil {
+		return nil, fmt.Errorf("浏览器指纹客户端初始化失败：%w", PublicError(err))
+	}
 	response, err := client.Do(upstream)
 	if err != nil {
 		if response != nil && response.Body != nil {
 			response.Body.Close()
+		}
+		if transport.echAllowed(request) && shouldRetryWithECH(err) {
+			if retried, ok := transport.tryECH(request, upstream.Header, source, true); ok {
+				return retried, nil
+			}
 		}
 		if transport.record != nil {
 			failure := classifyTransportFailure(err)
@@ -279,6 +377,7 @@ func (transport *huangguoBrowserTransport) closeIdlePool() {
 	for _, client := range clients {
 		client.CloseIdleConnections()
 	}
+	transport.ech.CloseIdleConnections()
 	if soft, ok := transport.base.(interface{ closeIdleConnectionsOnly() }); ok {
 		soft.closeIdleConnectionsOnly()
 		return
@@ -295,6 +394,7 @@ func (transport *huangguoBrowserTransport) CloseIdleConnections() {
 		delete(transport.clients, key)
 	}
 	transport.mu.Unlock()
+	transport.ech.CloseIdleConnections()
 	if closer, ok := transport.base.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
 	}

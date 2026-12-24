@@ -7,6 +7,8 @@ type nativeSourceInfo struct {
 	Group            string              `json:"group"`
 	GroupName        string              `json:"groupName"`
 	EntryName        string              `json:"entryName"`
+	Hosts            []string            `json:"hosts,omitempty"`
+	BaseURL          string              `json:"baseUrl,omitempty"`
 	CustomAction     *CustomActionButton `json:"customAction,omitempty"`
 	Available        bool                `json:"available"`
 	Search           bool                `json:"search"`
@@ -38,6 +40,7 @@ func (engine *nativeEngine) sourceList() []nativeSourceInfo {
 		info := nativeSourceInfo{
 			ID: id, Name: descriptor.Name, Description: descriptor.Description,
 			Group: descriptor.Group, GroupName: descriptor.GroupName, EntryName: descriptor.EntryName,
+			Hosts: append([]string(nil), descriptor.Hosts...), BaseURL: descriptor.BaseURL,
 			Available: nativeSourceAvailable(id), VIPPrompt: !descriptor.SkipVIPPrompt, Adult: descriptor.Adult,
 		}
 		_, search := providerAs[Searcher](p)

@@ -848,37 +848,37 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             mainAxisSize: MainAxisSize.min,
             children: [
               Transform.translate(
-                offset: const Offset(0, 7),
+                offset: const Offset(0, 5),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   child: SizedBox(
-                    height: 20,
+                    height: 12,
                     child: _progress(context, thumb: 6, active: visible),
                   ),
                 ),
               ),
               SizedBox(
-                height: 44,
+                height: 36,
                 child: Row(
                   children: [
-                    _playButton(size: 40, iconSize: 26),
+                    _playButton(size: 36, iconSize: 22),
                     const SizedBox(width: 4),
                     _clock(13, active: visible),
                     const Spacer(),
                     if (session.danmakuSupported) ...[
-                      _danmakuButton(context),
+                      _danmakuButton(context, size: 36),
                       _icon(
                         Icons.tune_rounded,
                         tr('弹幕设置'),
                         () => unawaited(_openDanmakuSettings()),
-                        size: 40,
+                        size: 36,
                       ),
                     ],
                     _icon(
                       Icons.fullscreen_rounded,
                       tr('全屏'),
                       widget.onFullscreen ?? () => _rotate(false),
-                      size: 40,
+                      size: 36,
                     ),
                   ],
                 ),
@@ -906,7 +906,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     const shadow = [Shadow(color: Color(0x66000000), blurRadius: 2)];
     final ready = session.ready;
     final transport = [
-      _playButton(size: 48, iconSize: 30),
+      _playButton(size: 40, iconSize: 26),
       const SizedBox(width: 4),
       _icon(
         Icons.skip_previous_rounded,
@@ -919,6 +919,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             ? () => unawaited(session.previous())
             : null,
         iconSize: 28,
+        size: 40,
       ),
       _icon(
         Icons.skip_next_rounded,
@@ -929,11 +930,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             ? () => unawaited(session.next())
             : null,
         iconSize: 28,
+        size: 40,
       ),
       _icon(
         session.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
         session.muted ? '取消静音' : '静音',
         session.toggleMute,
+        size: 40,
       ),
     ];
     return Stack(
@@ -1024,15 +1027,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                   ],
                 ),
               ),
-              FollowIcon(
-                store: widget.store,
-                drama: session.detail.drama,
-                color: Colors.white,
-                activeColor: Theme.of(context).colorScheme.primaryFixedDim,
-                size: 22,
-                extent: 44,
-              ),
-              const SizedBox(width: 8),
               if (!compact && preferences.showNetworkSpeed) ...[
                 NetworkSpeedText(
                   session: session,
@@ -1048,6 +1042,15 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
               _FullSystemStatus(
                 active: visible,
                 showClock: preferences.showClock,
+              ),
+              const SizedBox(width: 4),
+              FollowIcon(
+                store: widget.store,
+                drama: session.detail.drama,
+                color: Colors.white,
+                activeColor: Theme.of(context).colorScheme.primaryFixedDim,
+                size: 22,
+                extent: 44,
               ),
               const SizedBox(width: 4),
               if (session.danmakuSupported) ...[
@@ -1076,8 +1079,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         Positioned(
           left: left + 8,
           right: right + 8,
-          bottom: bottom + (compact ? 96 : 52),
-          height: 28,
+          bottom: bottom + (compact ? 80 : 40),
+          height: compact ? 16 : 20,
           child: _progress(context, thumb: 8, active: visible),
         ),
         if (compact &&
@@ -1095,8 +1098,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           Positioned(
             left: left,
             right: right,
-            bottom: bottom + 48,
-            height: 48,
+            bottom: bottom + 40,
+            height: 40,
             child: Row(
               children: [
                 ...transport,
@@ -1116,7 +1119,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           left: left,
           right: right,
           bottom: bottom,
-          height: compact ? 48 : 52,
+          height: 40,
           child: Row(
             mainAxisAlignment: compact
                 ? MainAxisAlignment.spaceBetween
@@ -1135,14 +1138,17 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                       : Icons.queue_play_next_rounded,
                   tr(exploration.following ? '继续观看' : '返回探索'),
                   onFollow,
+                  size: 40,
                 ),
-              _icon(
-                Icons.playlist_play_rounded,
-                tr('选集'),
-                () => _openPanel(_Panel.episodes),
-                iconSize: 28,
-              ),
-              if (session.qualities.isNotEmpty)
+              if (session.detail.episodes.length > 1)
+                _icon(
+                  Icons.playlist_play_rounded,
+                  tr('选集'),
+                  () => _openPanel(_Panel.episodes),
+                  iconSize: 28,
+                  size: 40,
+                ),
+              if (session.qualities.length > 1)
                 CompositedTransformTarget(
                   link: _links[_Panel.quality]!,
                   child: _textButton(
@@ -1171,6 +1177,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                   color: session.videoFit == VideoFit.auto
                       ? null
                       : Theme.of(context).colorScheme.primary,
+                  size: 40,
                 ),
               ),
               _icon(
@@ -1179,6 +1186,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                     : Icons.screen_rotation_alt_rounded,
                 tr(exploration == null ? '退出全屏' : '切换竖屏'),
                 exploration?.onOrientation ?? () => _rotate(true),
+                size: 40,
               ),
             ],
           ),
@@ -1220,14 +1228,14 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         },
       );
 
-  Widget _danmakuButton(BuildContext context) {
+  Widget _danmakuButton(BuildContext context, {double size = 40}) {
     final enabled = _session.danmakuEnabled;
     return _icon(
       enabled ? Icons.subtitles_rounded : Icons.subtitles_off_rounded,
       enabled ? tr('关闭弹幕') : tr('打开弹幕'),
       () => _change(_session.toggleDanmaku),
       color: enabled ? Theme.of(context).colorScheme.primary : null,
-      size: 40,
+      size: size,
     );
   }
 
@@ -1264,6 +1272,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
       style: TextButton.styleFrom(
         fixedSize: const Size.fromHeight(40),
         padding: const EdgeInsets.symmetric(horizontal: 12),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         foregroundColor: Colors.white,
         disabledForegroundColor: Colors.white.withValues(alpha: .6),
         textStyle: TextStyle(
@@ -2066,41 +2075,16 @@ class _FullSystemStatusState extends State<_FullSystemStatus> {
   }
 
   Widget _batteryMark(({int level, bool charging}) battery) {
-    const levels = [
-      Icons.battery_0_bar_rounded,
-      Icons.battery_1_bar_rounded,
-      Icons.battery_2_bar_rounded,
-      Icons.battery_3_bar_rounded,
-      Icons.battery_4_bar_rounded,
-      Icons.battery_5_bar_rounded,
-      Icons.battery_6_bar_rounded,
-      Icons.battery_full_rounded,
-    ];
     final level = battery.level.clamp(0, 100);
     return Semantics(
       label: tr('电量 {0}%', [level]),
       excludeSemantics: true,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 2,
-        children: [
-          Icon(
-            battery.charging
-                ? Icons.battery_charging_full_rounded
-                : levels[(level * 7 / 100).round()],
-            size: 18,
-            color: Colors.white,
-          ),
-          Text(
-            '$level%',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              fontFeatures: [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
+      child: SizedBox(
+        width: 26,
+        height: 13,
+        child: CustomPaint(
+          painter: _BatteryPainter(level: level, charging: battery.charging),
+        ),
       ),
     );
   }
@@ -2112,10 +2096,6 @@ class _FullSystemStatusState extends State<_FullSystemStatus> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (battery != null) ...[
-          _batteryMark(battery),
-          const SizedBox(width: 12),
-        ],
         if (widget.showClock)
           Text(
             '${_two(_now.hour)}:${_two(_now.minute)}',
@@ -2126,9 +2106,83 @@ class _FullSystemStatusState extends State<_FullSystemStatus> {
               fontFeatures: [FontFeature.tabularFigures()],
             ),
           ),
+        if (widget.showClock && battery != null) const SizedBox(width: 10),
+        if (battery != null) _batteryMark(battery),
       ],
     );
   }
+}
+
+class _BatteryPainter extends CustomPainter {
+  const _BatteryPainter({required this.level, required this.charging});
+
+  final int level;
+  final bool charging;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final stroke = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    final fill = Paint()..color = Colors.white;
+    final body = RRect.fromRectAndRadius(
+      Rect.fromLTWH(0.7, 0.7, size.width - 4.8, size.height - 1.4),
+      const Radius.circular(3),
+    );
+    canvas.drawRRect(body, stroke);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(size.width - 3.7, size.height / 2 - 2.2, 3.0, 4.4),
+        const Radius.circular(1.2),
+      ),
+      fill,
+    );
+    final inner = Rect.fromLTWH(
+      1.8,
+      1.8,
+      size.width - 4.8 - 2.2,
+      size.height - 3.6,
+    );
+    if (level > 0) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(
+            inner.left,
+            inner.top,
+            inner.width * level / 100,
+            inner.height,
+          ),
+          const Radius.circular(1.2),
+        ),
+        fill,
+      );
+    }
+    if (charging) {
+      final centerX = (size.width - 4.8 + 0.7) / 2;
+      final centerY = size.height / 2;
+      final bolt = Path()
+        ..moveTo(centerX - 3.4, centerY + 0.1)
+        ..lineTo(centerX - 0.7, centerY - 2.7)
+        ..lineTo(centerX - 0.2, centerY - 0.5)
+        ..lineTo(centerX + 3.4, centerY - 0.1)
+        ..lineTo(centerX + 0.7, centerY + 2.7)
+        ..lineTo(centerX + 0.2, centerY + 0.5)
+        ..close();
+      canvas.drawPath(bolt, Paint()..color = const Color(0xFFFFC400));
+      canvas.drawPath(
+        bolt,
+        Paint()
+          ..color = const Color(0xFF8A5A00)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.6,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _BatteryPainter oldDelegate) =>
+      oldDelegate.level != level || oldDelegate.charging != charging;
 }
 
 class _Shade extends StatelessWidget {

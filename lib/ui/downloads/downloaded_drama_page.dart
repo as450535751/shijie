@@ -569,7 +569,8 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
           ? AppBar(
               title: Text(drama.title),
               actions: [
-                _textButton(tr('详情'), () => _openDetail(drama)),
+                if (drama.source != linkSourceId)
+                  _textButton(tr('详情'), () => _openDetail(drama)),
                 _editButton(item, icon: false),
                 const SizedBox(width: 8),
               ],
@@ -582,7 +583,8 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
               ),
               title: Text(tr('已选择 {0} 集', [selection.length])),
               actions: [
-                _fillButton(drama, icon: false),
+                if (drama.source != linkSourceId)
+                  _fillButton(drama, icon: false),
                 _selectAll(item, selection),
                 const SizedBox(width: 8),
               ],
@@ -705,7 +707,8 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                               mainAxisSize: MainAxisSize.min,
                               spacing: 8,
                               children: [
-                                _fillButton(drama),
+                                if (drama.source != linkSourceId)
+                                  _fillButton(drama),
                                 _selectAll(item, selection),
                                 _mergeButton(item, selection),
                                 if (SourceSite.byId(item.drama.source).danmaku)
@@ -724,11 +727,12 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
                               mainAxisSize: MainAxisSize.min,
                               spacing: 8,
                               children: [
-                                _textButton(
-                                  tr('详情'),
-                                  () => _openDetail(drama),
-                                  icon: Icons.info_outline_rounded,
-                                ),
+                                if (drama.source != linkSourceId)
+                                  _textButton(
+                                    tr('详情'),
+                                    () => _openDetail(drama),
+                                    icon: Icons.info_outline_rounded,
+                                  ),
                                 _editButton(item),
                               ],
                             ),

@@ -162,7 +162,7 @@ class _DownloadsPageState extends State<DownloadsPage>
 
   _View _viewFor(int index) {
     final jobs = widget.downloads.jobs;
-    final sources = index == 2
+    final sources = index >= 2
         ? const <SourceSite>[]
         : downloadSources(
             index == 0
@@ -202,6 +202,7 @@ class _DownloadsPageState extends State<DownloadsPage>
   Widget _page(BuildContext context, int index, _View view) => switch (index) {
     0 => _pendingList(context, view),
     1 => _downloadedGrid(context, view),
+    2 => _mergeList(context),
     _ => _mergeList(context),
   };
 

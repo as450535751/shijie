@@ -19,9 +19,9 @@
 - 界面在 `lib/`，原生能力在 `native/core/`（Go），两者通过 `lib/core_bridge.dart`
   的 FFI 桥接通信。新增原生能力时，`AppRepository` 抽象类要带默认实现，
   这样测试替身不必同步修改。
-- 站源是运行时加载的 JS 模块（`native/core/module_*.go`），放在 `modules/<标识>/`，
-  构建时由 `scripts/build_native.py` 复制进 `native/core/bundled/` 再 `go:embed` 打进核心。
-  该目录不入库。
+- 站源是运行时加载的 JS 模块（`native/core/module_*.go`），默认不随包内置；
+  需要内置时用 `scripts/build_native.py --bundle modules/<标识>` 显式复制进
+  `native/core/bundled/` 再 `go:embed` 打进核心。该目录不入库。
 - 分集标题里 ` · `（空格 + U+00B7 + 空格）是线路分隔符，App 靠它把分集拆成线路分组。
 
 ## 站源模块约定

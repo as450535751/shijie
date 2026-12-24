@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,6 +24,54 @@ var (
 	errNativeDownloadMediaChanged = errors.New("下载地址或媒体内容已变化，原有下载已保留")
 	errNativeDownloadIncomplete   = fmt.Errorf("媒体文件未接收完整，点击继续下载：%w", io.ErrUnexpectedEOF)
 )
+
+const nativeDownloadSniffSize = 512
+
+func nativeDownloadDirectMediaPath(raw string) bool {
+	switch strings.ToLower(path.Ext(raw)) {
+	case ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".flv", ".wmv",
+		".ts", ".m2ts", ".mpg", ".mpeg", ".3gp", ".m4s":
+		return true
+	}
+	return false
+}
+
+func (manager *nativeDownloads) sniffDownloadPlaylist(ctx context.Context, media ProviderMedia) (ProviderMedia, bool) {
+	if manager.engine == nil || manager.engine.downloader == nil || manager.engine.downloader.client == nil {
+		return media, false
+	}
+	requestCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, media.URL, nil)
+	if err != nil {
+		return media, false
+	}
+	request.Header.Set("User-Agent", UserAgent)
+	request.Header.Set("Referer", media.Referer)
+	request.Header.Set("Accept-Encoding", "identity")
+	request.Header.Set("Range", fmt.Sprintf("bytes=0-%d", nativeDownloadSniffSize-1))
+	client := *manager.engine.downloader.client
+	client.Timeout = 0
+	timeout := time.AfterFunc(30*time.Second, cancel)
+	response, err := manager.engine.downloader.doMediaRequestWithClient(request, &client)
+	timeout.Stop()
+	if err != nil {
+		return media, false
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
+		return media, false
+	}
+	if encoding := response.Header.Get("Content-Encoding"); encoding != "" && !strings.EqualFold(encoding, "identity") {
+		return media, false
+	}
+	contentType := strings.ToLower(response.Header.Get("Content-Type"))
+	body, _ := io.ReadAll(io.LimitReader(response.Body, nativeDownloadSniffSize))
+	if !strings.Contains(contentType, "mpegurl") && !strings.HasPrefix(nativeHLSText(body), "#EXTM3U") {
+		return media, false
+	}
+	return media, true
+}
 
 type nativeDownloadFileState struct {
 	URL       string `json:"url"`
@@ -64,6 +113,9 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 		return nativeDownloadResult{}, errors.New("下载地址无效")
 	}
 	hls := media.Playlist != "" || strings.HasSuffix(strings.ToLower(parsed.Path), ".m3u8")
+	if !hls && !nativeDownloadDirectMediaPath(parsed.Path) {
+		media, hls = manager.sniffDownloadPlaylist(ctx, media)
+	}
 	entry := "media.mp4"
 	if hls {
 		bundle, err = manager.downloadBundle(ctx, media, job.Quality)
@@ -75,17 +127,21 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 		bundle.assets = []nativeDownloadAsset{{address: media.URL, name: entry}}
 	}
 	directory := manager.jobDirectory(job)
-	identity := entry + "\x00" + media.URL + "\x00" + hex.EncodeToString(media.CENCKey) + "\x00" + strconv.Itoa(bundle.quality)
+	mediaURLKey := media.URL
+	if hls {
+		mediaURLKey = nativeDownloadURLKey(media.URL)
+	}
+	identity := entry + "\x00" + mediaURLKey + "\x00" + hex.EncodeToString(media.CENCKey) + "\x00" + strconv.Itoa(bundle.quality)
 	if hls {
 		for _, asset := range bundle.assets {
-			identity += "\x00" + asset.address + "\x00" + string(asset.data)
+			identity += "\x00" + nativeDownloadURLKey(asset.address) + "\x00" + string(asset.data)
 		}
 		encoded, _ := json.Marshal(bundle.playlists)
 		identity += "\x00" + string(encoded)
 	}
 	fingerprint := sha256.Sum256([]byte(identity))
 	fingerprintHex := hex.EncodeToString(fingerprint[:])
-	sourceIdentity := entry + "\x00" + media.URL + "\x00" +
+	sourceIdentity := entry + "\x00" + mediaURLKey + "\x00" +
 		hex.EncodeToString(media.CENCKey) + "\x00" +
 		hex.EncodeToString(media.HLSKey) + "\x00" +
 		strconv.Itoa(bundle.quality)
@@ -110,6 +166,12 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 			if info.Size() > 0 {
 				knownSource, _ := os.ReadFile(sourceMarker)
 				if len(knownSource) == 0 || string(knownSource) != sourceHex {
+					if nativeDownloadPlaylistText(filepath.Join(directory, "media.mp4")) {
+						if err := os.RemoveAll(directory); err != nil {
+							return nativeDownloadResult{}, errors.New("无法替换旧的下载文件")
+						}
+						break
+					}
 					return nativeDownloadResult{}, errNativeDownloadMediaChanged
 				}
 				if err := os.RemoveAll(directory); err != nil {
@@ -212,6 +274,7 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 				state = &nativeDownloadAssetProgress{URL: asset.address}
 				progress.Assets[asset.name] = state
 			}
+			state.URL = asset.address
 			cached := state.Complete && state.Received > 0
 			if cached {
 				if info, statErr := os.Stat(target); statErr != nil || info.Size() != state.Received || info.Size() <= 0 {
@@ -449,7 +512,7 @@ func nativeDownloadChunkCount(total, chunkSize int64) int {
 func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, address, referer, target string, progress nativeDownloadProgress, requireStrongValidator bool, onProgress func(int64, int64)) (int64, error) {
 	name := filepath.Base(target)
 	asset := progress.Assets[name]
-	if asset == nil || asset.URL != address {
+	if asset == nil || nativeDownloadURLKey(asset.URL) != nativeDownloadURLKey(address) {
 		asset = &nativeDownloadAssetProgress{URL: address}
 		progress.Assets[name] = asset
 	}
@@ -540,7 +603,8 @@ func (manager *nativeDownloads) downloadFileChunked(ctx context.Context, address
 		metadata := nativeDownloadFileState{URL: address, Validator: validator, Total: total, Chunk: index}
 		var old nativeDownloadFileState
 		data, readErr := os.ReadFile(part + ".json")
-		validMetadata := readErr == nil && json.Unmarshal(data, &old) == nil && old.URL == address && old.Chunk == index
+		validMetadata := readErr == nil && json.Unmarshal(data, &old) == nil &&
+			nativeDownloadURLKey(old.URL) == nativeDownloadURLKey(address) && old.Chunk == index
 		var offset int64
 		if info, statErr := os.Stat(part); validMetadata && statErr == nil && info.Size() > 0 {
 			if old.Validator != validator || old.Total != total {
@@ -784,7 +848,7 @@ func (manager *nativeDownloads) downloadFile(ctx context.Context, address, refer
 	if data, err := os.ReadFile(target + ".json"); err == nil {
 		_ = json.Unmarshal(data, &metadata)
 	}
-	if metadata.URL != address {
+	if nativeDownloadURLKey(metadata.URL) != nativeDownloadURLKey(address) {
 		metadata = nativeDownloadFileState{}
 	}
 	if metadata.Complete {

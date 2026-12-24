@@ -31,7 +31,7 @@ Go 核心产物不入库（`android/app/src/main/jniLibs/`、`windows/runner/*.d
 | `lib/` | Flutter 界面与状态；`core_bridge.dart` 是与 Go 的 FFI 契约 |
 | `native/core/` | Go 原生核心：站源调度、播放、下载、网盘、订阅 |
 | `native/bridge/` | c-shared 入口，导出 `DuanjuRequest` / `DuanjuFree` |
-| `modules/` | JS 站源模块，构建时复制进 `native/core/bundled/` |
+| `modules/` | JS 站源模块样例；默认不内置，需显式 `--bundle` |
 | `packages/` | 本地 patch 过的第三方 package（`dependency_overrides`） |
 | `scripts/` | 构建与打包脚本 |
 

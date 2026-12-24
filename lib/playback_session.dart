@@ -725,7 +725,9 @@ class PlaybackSession extends ChangeNotifier {
 
   bool get local => _plan?.local == true;
   bool get canCachePlayback =>
-      store.canDownload && store.allowsSource(detail.drama.source);
+      store.canDownload &&
+      detail.drama.source != linkSourceId &&
+      store.allowsSource(detail.drama.source);
   List<int> get qualities => _plan?.qualities ?? const [];
   bool get danmakuSupported => SourceSite.byId(detail.drama.source).danmaku;
   bool get danmakuEnabled => _danmakuEnabled;
@@ -3525,6 +3527,10 @@ class PlaybackSession extends ChangeNotifier {
     final exiting = _exitProgress;
     if (exiting != null) return exiting;
     final previous = _progressWrite;
+    if (detail.drama.source == linkSourceId) {
+      await previous?.done;
+      return;
+    }
     if (!_engaged || _openedIndex < 0 || store.profileEpoch != _epoch) {
       await previous?.done;
       return;

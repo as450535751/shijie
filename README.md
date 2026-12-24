@@ -15,7 +15,7 @@ lib/              Flutter 界面与状态
 native/           Go 原生核心
   core/           站源调度、播放、下载、网盘、订阅
   bridge/         c-shared 入口
-modules/          JS 站源模块（构建时复制进 native/core/bundled/）
+modules/          JS 站源模块样例（默认不内置，可用 --bundle 显式打包）
 scripts/          构建脚本
 packages/         本地 patch 的第三方 package
 android/ ios/ macos/ windows/   各平台工程
@@ -38,7 +38,9 @@ python scripts/build_native.py --platform android --abi arm64-v8a
 flutter build apk --release --target-platform android-arm64
 ```
 
-`scripts/build_native.py` 会先把 `modules/` 下的站源模块复制到
+默认不内置任何站源模块，也不预置在线模块仓库：应用安装后为空壳，由用户在
+「我的 › 模块」里自行添加仓库或本地安装模块。如需随包内置，构建时显式指定
+`--bundle <模块目录>` 或 `BUNDLED_MODULES=<模块目录>`，脚本会复制到
 `native/core/bundled/`，再由 Go 的 `go:embed` 打进核心。该目录不入库。
 
 常用辅助参数：
@@ -51,8 +53,8 @@ flutter build apk --release --target-platform android-arm64
 
 ## 站源模块
 
-模块是运行时加载的 JS（两个文件：`manifest.json` + `main.js`），放进
-`modules/<标识>/` 后重新执行 `build_native.py` 即随包内置。
+模块是运行时加载的 JS（两个文件：`manifest.json` + `main.js`）。默认不随包
+内置；需要在构建时用 `--bundle modules/<标识>` 或 `BUNDLED_MODULES` 显式指定。
 
 模块可声明 `customAction`，在长按站源时挂一个自定义面板（换源、设置等），
 契约见 `modules/` 内已有实现。
