@@ -54,6 +54,14 @@ class AppBuild:
 app = AppBuild()
 
 
+def _default_module_packages():
+    directory = ROOT.parent.parent / '影视模块' / '我的源' / '短剧'
+    matches = sorted(directory.glob('hongguo-*.zip'))
+    if len(matches) != 1:
+        raise SystemExit(f'{directory} 必须有且只有一个 hongguo 模块 ZIP')
+    yield matches[0], 'hongguo'
+
+
 def _stage_module(source, staging, expected_id=None):
     try:
         if source.is_file():
@@ -91,11 +99,7 @@ def prepare_bundled_modules(extra=(), bundled=True):
         return
     configured = [x.strip() for x in os.environ.get('BUNDLED_MODULES', '').split(',') if x.strip()]
     items = [*configured, *[x.strip() for x in extra if x.strip()]]
-    if not items:
-        (BUNDLED_DIRECTORY / '.gitkeep').write_text('', encoding='utf-8')
-        print('不内置模块：跳过模块打包', flush=True)
-        return
-    packages = [(ROOT / item, None) for item in items]
+    packages = [(ROOT / item, None) for item in items] if items else _default_module_packages()
     with tempfile.TemporaryDirectory(prefix='shijie-bundled-') as directory:
         staging = Path(directory)
         manifests = [_stage_module(source, staging, expected_id) for source, expected_id in packages]

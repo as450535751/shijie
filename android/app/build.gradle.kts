@@ -20,6 +20,7 @@ if (releaseKey.exists()) {
     ).forEach { (key, name) -> System.getenv(name)?.let { releaseProperties[key] = it } }
 }
 val hasReleaseKey = releaseProperties.getProperty("storeFile") != null
+val minVersionCode = (project.findProperty("app.minVersionCode") as String?)?.toIntOrNull() ?: 1
 
 android {
     namespace = "com.shijie.player"
@@ -35,7 +36,7 @@ android {
         applicationId = appPackageName
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
-        versionCode = flutter.versionCode
+        versionCode = maxOf(flutter.versionCode, minVersionCode)
         versionName = flutter.versionName
         ndk {
             abiFilters.clear()

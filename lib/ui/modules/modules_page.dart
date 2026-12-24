@@ -72,7 +72,7 @@ List<SourceModule> _arranged(List<SourceModule> modules, List<String> order) {
   return [for (final id in order) ?byId.remove(id), ...byId.values];
 }
 
-List<String> get _tabLabels => [tr('已安装'), tr('模块仓库'), tr('安装模块')];
+List<String> get _tabLabels => [tr('已安装'), tr('模块仓库'), tr('内置模块'), tr('安装模块')];
 
 typedef _RepositoryEntry = ({String mirror, ModuleIndexEntry entry});
 typedef _RepositoryIndex = ({ModuleStore? store, String? error});
@@ -113,7 +113,8 @@ class _ModulesPageState extends State<ModulesPage>
   bool _selectCatalog = false;
   final _checkedCatalog = <String, _RepositoryEntry>{};
 
-  Iterable<String> get _mirrors => {..._customMirrors};
+  List<String> get _catalogMirrors => _customMirrors;
+  Iterable<String> get _mirrors => {..._catalogMirrors, ''};
   final _groupsScope = FocusScopeNode(
     debugLabel: 'modules-groups',
     traversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
@@ -126,8 +127,11 @@ class _ModulesPageState extends State<ModulesPage>
   var _detailFocused = false;
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
-  final _catalogControllers = {1: TextEditingController()};
-  final _catalogQueries = {1: ''};
+  final _catalogControllers = {
+    1: TextEditingController(),
+    2: TextEditingController(),
+  };
+  final _catalogQueries = {1: '', 2: ''};
   var _query = '';
   var _filter = _ModuleFilter.all;
   var _sort = _ModuleSort.manual;
@@ -1314,7 +1318,6 @@ class _ModulesPageState extends State<ModulesPage>
     for (final mirror in _mirrors) {
       for (final entry
           in _indexes[mirror]?.store?.entries ?? const <ModuleIndexEntry>[]) {
-        if (entry.bundled) continue;
         final current = latest[entry.id];
         if (current == null ||
             isNewerModuleVersion(entry.version, current.entry.version)) {
@@ -1449,7 +1452,7 @@ class _ModulesPageState extends State<ModulesPage>
     if (all.isEmpty) {
       return _list([
         ...header,
-        const _Note('还没有安装模块。可在「模块仓库」或「安装模块」中添加。'),
+        const _Note('还没有安装模块。可在「模块仓库」「内置模块」或「安装模块」中添加。'),
       ]);
     }
     final list = visible.isEmpty
@@ -1482,10 +1485,10 @@ class _ModulesPageState extends State<ModulesPage>
     );
   }
 
-  List<ModuleIndexEntry> _catalogEntries(String mirror) => [
+  List<ModuleIndexEntry> _catalogEntries(String mirror, bool bundled) => [
     for (final entry
         in _indexes[mirror]?.store?.entries ?? const <ModuleIndexEntry>[])
-      if (!entry.bundled) entry,
+      if (entry.bundled == bundled) entry,
   ];
 
   Widget _repositoryHeader(String mirror, bool collapsed) => GroupCard(
@@ -1514,11 +1517,11 @@ class _ModulesPageState extends State<ModulesPage>
     ],
   );
 
-  Widget _catalogTab() {
+  Widget _catalogTab({required bool bundled}) {
     final enabled = _canInstall;
     final installed = {for (final module in _modules ?? const []) module.id};
     final missing = _missingSources(_store, _repository);
-    const tab = 1;
+    final tab = bundled ? 2 : 1;
     final query = (_catalogQueries[tab] ?? '').trim().toLowerCase();
     final selecting = _selectCatalog && _store.profile.admin;
     final selected = <_RepositoryEntry>[];
@@ -1553,14 +1556,16 @@ class _ModulesPageState extends State<ModulesPage>
         onSubmitted: (_) {},
       ),
     ];
-    if (_customMirrors.isEmpty) {
+    if (!bundled && _customMirrors.isEmpty) {
       content.add(const _Note('还没有添加仓库。点击右上角「添加仓库」填写索引地址。'));
     }
-    for (final mirror in _customMirrors) {
-      final collapsed = _collapsedMirrors.contains(mirror);
-      content.add(_repositoryHeader(mirror, collapsed));
+    for (final mirror in bundled ? const [''] : _catalogMirrors) {
+      final collapsed = !bundled && _collapsedMirrors.contains(mirror);
+      if (!bundled) {
+        content.add(_repositoryHeader(mirror, collapsed));
+      }
       final index = _indexes[mirror];
-      final listed = _catalogEntries(mirror);
+      final listed = _catalogEntries(mirror, bundled);
       final entries = [
         for (final entry in listed)
           if (!installed.contains(entry.id)) entry,
@@ -1579,7 +1584,7 @@ class _ModulesPageState extends State<ModulesPage>
       final matches = items
           .where((item) => _matchesEntry(item.entry, query))
           .toList();
-      final warning = index?.store?.warning ?? '';
+      final warning = bundled ? '' : index?.store?.warning ?? '';
       if (warning.isNotEmpty) content.add(_Note(warning));
       if (index?.error ?? _error case final error?) {
         content.add(_Note(error));
@@ -1587,10 +1592,10 @@ class _ModulesPageState extends State<ModulesPage>
         content.add(const _Loading());
       } else if (listed.isEmpty) {
         if (warning.isEmpty) {
-          content.add(const _Note('仓库里还没有模块。'));
+          content.add(_Note(bundled ? '这个安装包没有内置模块。' : '仓库里还没有模块。'));
         }
       } else if (items.isEmpty) {
-        content.add(const _Note('仓库里的模块都已安装。'));
+        content.add(_Note(bundled ? '内置模块都已安装。' : '仓库里的模块都已安装。'));
       } else if (matches.isEmpty) {
         content.add(const _Note('没有匹配的模块。'));
       } else {
@@ -1730,7 +1735,7 @@ class _ModulesPageState extends State<ModulesPage>
         )
       : null;
 
-  Widget? _localInstallButton() => _tabs.index == 2 && _store.profile.admin
+  Widget? _localInstallButton() => _tabs.index == 3 && _store.profile.admin
       ? PopupMenuButton<_LocalInstall>(
           icon: const Icon(Icons.create_new_folder_outlined),
           tooltip: tr('批量本地安装'),
@@ -1749,14 +1754,16 @@ class _ModulesPageState extends State<ModulesPage>
         )
       : null;
 
-  bool get _catalogTabActive => _tabs.index == 1;
+  bool get _catalogTabActive => _tabs.index == 1 || _tabs.index == 2;
 
   bool get _catalogHasEntries {
     if (_selectCatalog) return true;
     final installed = {for (final module in _modules ?? const []) module.id};
-    return _customMirrors.any(
+    final bundled = _tabs.index == 2;
+    return (bundled ? const [''] : _catalogMirrors).any(
       (mirror) => _catalogEntries(
         mirror,
+        bundled,
       ).any((entry) => !installed.contains(entry.id)),
     );
   }
@@ -1809,7 +1816,8 @@ class _ModulesPageState extends State<ModulesPage>
           controller: _tabs,
           children: [
             _installedTab(),
-            _catalogTab(),
+            _catalogTab(bundled: false),
+            _catalogTab(bundled: true),
             _manualTab(),
           ],
         ),
@@ -1819,7 +1827,8 @@ class _ModulesPageState extends State<ModulesPage>
 
   Widget _content() => switch (_tabs.index) {
     0 => _installedTab(),
-    1 => _catalogTab(),
+    1 => _catalogTab(bundled: false),
+    2 => _catalogTab(bundled: true),
     _ => _manualTab(),
   };
 

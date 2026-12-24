@@ -1515,8 +1515,6 @@ const englishTexts = <String, String>{
       'This module cannot recognize the link. Use the results above.',
   '模块仓库': 'Module repositories',
   '安装模块': 'Install module',
-  '还没有安装模块。可在「模块仓库」或「安装模块」中添加。':
-      'No modules installed yet. Add one from Module repositories or Install module.',
   '还没有添加仓库。点击右上角「添加仓库」填写索引地址。':
       'No repository added yet. Tap Add repository at the top right to enter an index URL.',
 };

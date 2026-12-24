@@ -6,7 +6,7 @@
 - 界面改动不写单元测试，在提交说明里写清在哪个平台、哪个页面验证过。
 - 不新增解释性代码注释，靠命名和模块边界表达意图。
 - 不要提交 `android/app/src/main/jniLibs` 里的核心库，也不要提交
-  `native/core/bundled/`（仅显式 `--bundle` 时生成）。
+  `native/core/bundled/`（构建时自动生成）。
 
 ## 代码检查
 
