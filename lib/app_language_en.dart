@@ -1511,8 +1511,14 @@ const englishTexts = <String, String>{
   '该链接来自已安装的站源，可直接打开模块剧集详情。':
       'This link belongs to an installed source. Open its drama detail page.',
   '打开剧集详情': 'Open drama detail',
-  '该模块无法识别此链接，请使用上方解析结果':
-      'This module cannot recognize the link. Use the results above.',
+  '该模块无法识别此链接，请使用下方解析结果。':
+      'This module cannot recognize the link. Use the results below.',
+  '该模块无法识别此链接，请稍后重试。':
+      'This module cannot recognize the link. Please try again later.',
+  '快手': 'Kuaishou',
+  '西瓜视频': 'Xigua Video',
+  '皮皮虾': 'Pipixia',
+  '视频号': 'WeChat Channels',
   '模块仓库': 'Module repositories',
   '安装模块': 'Install module',
   '还没有添加仓库。点击右上角「添加仓库」填写索引地址。':

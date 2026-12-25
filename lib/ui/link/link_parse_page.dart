@@ -24,7 +24,11 @@ class _LinkParsePageState extends State<LinkParsePage> {
   static const _supportedSites = [
     'B 站',
     '抖音',
+    '快手',
     '小红书',
+    '西瓜视频',
+    '皮皮虾',
+    '视频号',
     '腾讯视频',
     'AcFun',
     '微博',
@@ -179,6 +183,13 @@ class _LinkParsePageState extends State<LinkParsePage> {
     return (uri?.host ?? '').toLowerCase();
   }
 
+  String _inputURL() {
+    final match = RegExp(
+      r'https?://[^\s"<>，。；！？、【】《》]+',
+    ).firstMatch(_probed);
+    return match?.group(0) ?? '';
+  }
+
   String _pageURL() {
     for (final media in _candidates) {
       if (media.page.isNotEmpty) return media.page;
@@ -191,43 +202,136 @@ class _LinkParsePageState extends State<LinkParsePage> {
   }
 
   List<SourceSite> _matchedSources() {
-    final host = _hostOf(_pageURL());
+    final host = _hostOf(_probed);
     if (host.isEmpty) return const [];
     return [
       for (final site in SourceSite.values)
         if (!site.live &&
-            site.matchesHost(host) &&
+            site.matchesEntryHost(host) &&
             widget.store.allowsSource(site.id))
           site,
     ];
   }
 
+  static const _moduleIDReserved = {
+    'index.php', 'vod', 'voddetail', 'vodplay', 'vodtype', 'vodsearch', 'detail',
+    'play', 'video', 'videos', 'v', 'p', 'd', 's', 'html', 'htm', 'php', 'watch',
+    'view_video', 'view', 'post', 'article', 'movie', 'anime', 'archives', 'show',
+    'list', 'search', 'page', 'id', 'ids', 'sid', 'nid', 'type', 'cn', 'zh', 'en',
+    'enter', 'theme', 'category', 'categories', 'genres', 'genre', 'tags',
+    'artists', 'new-releases', 'player', 'index', 'api', 'info', 'xiangqing',
+    'vos', 'bangumi', 'content', 'ep', 'episode', 'short-drama', 'live', 'web',
+    'pages', 'finder-preview', 'sph', 'share', 'download', 'mobile', 'm',
+  };
+
   List<String> _moduleIDCandidates(String address) {
     final ids = <String>[];
     void add(String? value) {
       final text = value?.trim() ?? '';
-      if (text.isNotEmpty && !ids.contains(text)) ids.add(text);
+      if (text.isEmpty || text.length > 64) return;
+      if (_moduleIDReserved.contains(text.toLowerCase())) return;
+      if (ids.contains(text)) return;
+      ids.add(text);
     }
 
     final uri = Uri.tryParse(address);
     if (uri == null) return ids;
     final target = uri.path + (uri.fragment.isEmpty ? '' : '#${uri.fragment}');
+
+    final pair = RegExp(
+      r'/detail/([a-z0-9]+)/([a-z0-9]+)\.html',
+      caseSensitive: false,
+    ).firstMatch(target);
+    if (pair != null &&
+        !_moduleIDReserved.contains(pair.group(1)!.toLowerCase())) {
+      add('${pair.group(1)}|${pair.group(2)}');
+    }
+
+    final content = RegExp(
+      r'/zh/([A-Za-z0-9-]+_content)/(\d+)/([^/]+)\.html',
+      caseSensitive: false,
+    ).firstMatch(target);
+    if (content != null) {
+      add('${content.group(1)}|${content.group(2)}|${content.group(3)}');
+    }
+
     for (final pattern in [
       RegExp(r'/vod/(?:detail|play)/id/(\d+)', caseSensitive: false),
+      RegExp(r'/vod(?:detail|play)/(\d+)', caseSensitive: false),
       RegExp(r'/v/(\d+)\.html', caseSensitive: false),
       RegExp(r'/detail/(\d+)', caseSensitive: false),
-      RegExp(r'/play/(\d+)-\d+-\d+', caseSensitive: false),
+      RegExp(r'/(?:play|p)/(\d+)-\d+-\d+', caseSensitive: false),
+      RegExp(r'/d-(\d+)\.html', caseSensitive: false),
       RegExp(r'/content/(\d+)', caseSensitive: false),
       RegExp(r'/bangumi/play/ep(\d+)', caseSensitive: false),
+      RegExp(r'/video/(?:[a-z]+/)?(\d+)', caseSensitive: false),
+      RegExp(r'/videos/([0-9A-Za-z_-]{2,64})', caseSensitive: false),
+      RegExp(r'/archives/(\d+)', caseSensitive: false),
+      RegExp(r'/anime/([0-9A-Za-z_-]{2,64})', caseSensitive: false),
+      RegExp(r'/vos/(\d+)', caseSensitive: false),
+      RegExp(r'/xiangqing/(\d+)', caseSensitive: false),
+      RegExp(r'/(\d+)-\d+-\d+\.html', caseSensitive: false),
     ]) {
       add(pattern.firstMatch(target)?.group(1));
     }
-    final queryId = uri.queryParameters['id'];
-    if (queryId != null && RegExp(r'^\d+$').hasMatch(queryId)) add(queryId);
+
+    final query = uri.queryParameters;
+    final source = query['source'];
+    final queryID = query['id'];
+    if (source != null && queryID != null) add('$source|$queryID');
+    final aid = query['aid'];
+    final idsParam = query['ids'];
+    if (aid != null && idsParam != null) {
+      add('$aid:$idsParam:${query['t'] ?? '0'}');
+    }
+    final channel = query['u'];
+    final key = query['k'];
+    if (channel != null && key != null) add('$channel|$key');
+    for (final name in [
+      'id',
+      'vid',
+      'video_id',
+      'videoId',
+      'uid',
+      'series_id',
+      'seriesId',
+      'short_id',
+      'shortId',
+      'code',
+      'play_id',
+      'viewkey',
+      'v',
+    ]) {
+      final value = query[name];
+      if (value != null && RegExp(r'^[0-9A-Za-z_-]{1,64}$').hasMatch(value)) {
+        add(value);
+      }
+    }
+
     final bvid = RegExp(r'BV[0-9A-Za-z]{10}').firstMatch(address);
     if (bvid != null) add(bvid.group(0));
-    return ids;
+
+    if (ids.isEmpty) {
+      for (final segment in uri.pathSegments) {
+        final value = _stripPageExtension(segment);
+        if (value.length < 2 || value.length > 64) continue;
+        if (RegExp(r'^\d{2,}$').hasMatch(value)) {
+          add(value);
+          continue;
+        }
+        final prefixed = RegExp(r'^[A-Za-z]-(\d{2,})$').firstMatch(value);
+        if (prefixed != null) {
+          add(prefixed.group(1));
+          continue;
+        }
+        if (RegExp(r'^(?=.*\d)[0-9A-Za-z_-]{3,}$').hasMatch(value)) add(value);
+      }
+    }
+    return ids.take(6).toList();
   }
+
+  String _stripPageExtension(String segment) =>
+      segment.replaceAll(RegExp(r'\.(html?|php)$', caseSensitive: false), '');
 
   List<String> _moduleSearchQueries(String title) {
     final queries = <String>[];
@@ -254,7 +358,8 @@ class _LinkParsePageState extends State<LinkParsePage> {
     if (_opening != null || _busy) return;
     final repository = AppScope.of(context).repository;
     final store = widget.store;
-    final page = _pageURL();
+    final input = _inputURL();
+    final page = input.isNotEmpty ? input : _pageURL();
     final title = _candidates.isNotEmpty ? _candidates.first.title : '';
     setState(() {
       _opening = site.id;
@@ -297,14 +402,27 @@ class _LinkParsePageState extends State<LinkParsePage> {
         } catch (_) {}
       }
       if (!mounted) return;
-      setState(() => _error = tr('该模块无法识别此链接，请使用上方解析结果'));
+      setState(
+        () => _error = tr(
+          _candidates.isEmpty
+              ? '该模块无法识别此链接，请稍后重试。'
+              : '该模块无法识别此链接，请使用下方解析结果。',
+        ),
+      );
     } finally {
       if (mounted) setState(() => _opening = null);
     }
   }
 
   String _sourceLabel(LinkMediaInfo media) {
-    final host = _hostOf(media.page.isNotEmpty ? media.page : media.url);
+    final original = RegExp(
+      r'https?://[^\s"<>，。；！？、【】《》]+',
+    ).firstMatch(_probed)?.group(0);
+    final host = _hostOf(
+      original != null && original.isNotEmpty
+          ? original
+          : (media.page.isNotEmpty ? media.page : media.url),
+    );
     if (host.contains('bilibili') || host.contains('b23.tv')) return tr('B 站');
     if (host.contains('douyin') || host.contains('iesdouyin')) return tr('抖音');
     if (host.contains('xiaohongshu') ||
@@ -315,6 +433,12 @@ class _LinkParsePageState extends State<LinkParsePage> {
     if (host.contains('qq.com') && host.contains('v.')) return tr('腾讯视频');
     if (host.contains('acfun')) return tr('AcFun');
     if (host.contains('weibo')) return tr('微博');
+    if (host.contains('kuaishou') || host.contains('chenzhongtech')) {
+      return tr('快手');
+    }
+    if (host.contains('ixigua')) return tr('西瓜视频');
+    if (host.contains('pipix')) return tr('皮皮虾');
+    if (host.contains('weixin.qq.com')) return tr('视频号');
     if (host.contains('music.163')) return tr('网易云');
     if (host.contains('y.qq.com')) return tr('QQ 音乐');
     if (host.contains('kuwo')) return tr('酷我');

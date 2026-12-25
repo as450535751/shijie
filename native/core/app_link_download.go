@@ -250,6 +250,9 @@ func linkContentTotal(response *http.Response) int64 {
 func linkBodyKind(probe *nativeLinkProbe) string {
 	head := bytes.TrimPrefix(probe.Head, []byte("\xef\xbb\xbf"))
 	trimmed := bytes.TrimLeft(head, " \t\r\n")
+	if strings.HasPrefix(probe.ContentType, "image/") || linkLooksLikeImage(trimmed) {
+		return "image"
+	}
 	if bytes.HasPrefix(trimmed, []byte("#EXTM3U")) {
 		return "hls"
 	}
@@ -272,6 +275,40 @@ func linkBodyKind(probe *nativeLinkProbe) string {
 		return "file"
 	}
 	return "unknown"
+}
+
+func linkLooksLikeImage(head []byte) bool {
+	if len(head) >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF {
+		return true
+	}
+	if bytes.HasPrefix(head, []byte("\x89PNG\r\n\x1a\n")) {
+		return true
+	}
+	if bytes.HasPrefix(head, []byte("GIF87a")) || bytes.HasPrefix(head, []byte("GIF89a")) {
+		return true
+	}
+	if len(head) >= 12 && bytes.HasPrefix(head, []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WEBP")) {
+		return true
+	}
+	if bytes.HasPrefix(head, []byte("BM")) {
+		return true
+	}
+	if len(head) >= 12 && bytes.Equal(head[4:8], []byte("ftyp")) {
+		return bytes.Equal(head[8:12], []byte("avif")) || bytes.Equal(head[8:12], []byte("avis"))
+	}
+	return false
+}
+
+func linkLooksLikeImageURL(reference string) bool {
+	parsed, err := url.Parse(reference)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(path.Ext(parsed.Path)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".ico", ".avif", ".heic", ".tiff", ".jfif":
+		return true
+	}
+	return false
 }
 
 func linkLooksLikeHTML(head []byte) bool {
@@ -594,7 +631,7 @@ func linkCollectMaccms(body []byte, page *nativeLinkPage, base string) {
 func (page *nativeLinkPage) addJSONLD(payload any, base string) {
 	switch value := payload.(type) {
 	case map[string]any:
-		if raw, ok := value["contentUrl"].(string); ok {
+		if raw, ok := value["contentUrl"].(string); ok && linkJSONLDIsVideo(value["@type"]) {
 			page.add(linkResolveReference(base, raw), true)
 		}
 		for _, key := range []string{"@graph", "video", "subjectOf", "associatedMedia"} {
@@ -609,6 +646,28 @@ func (page *nativeLinkPage) addJSONLD(payload any, base string) {
 	}
 }
 
+func linkJSONLDIsVideo(raw any) bool {
+	switch kind := raw.(type) {
+	case string:
+		return linkJSONLDVideoType(kind)
+	case []any:
+		for _, item := range kind {
+			if linkJSONLDVideoType(linkText(item, "")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func linkJSONLDVideoType(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "videoobject", "movie", "clip", "mediaobject", "tvclip", "episode", "video":
+		return true
+	}
+	return false
+}
+
 func resolveLinkCandidates(ctx context.Context, client *http.Client, raw string) ([]nativeLinkCandidate, error) {
 	address, err := normalizeLinkURL(raw)
 	if err != nil {
@@ -621,6 +680,11 @@ func resolveLinkCandidates(ctx context.Context, client *http.Client, raw string)
 		if len(candidates) > 0 {
 			return candidates, nil
 		}
+	}
+	if candidates, _, platformErr := resolveLinkPlatform(ctx, client, address); platformErr != nil {
+		return nil, platformErr
+	} else if len(candidates) > 0 {
+		return candidates, nil
 	}
 	probe, err := fetchLinkProbe(ctx, client, address, "", nativeLinkProbeBytes)
 	if err != nil {
@@ -639,6 +703,8 @@ func resolveLinkCandidates(ctx context.Context, client *http.Client, raw string)
 		return []nativeLinkCandidate{candidate}, nil
 	case "dash":
 		return nil, errors.New("暂不支持 DASH 清单，请提供 mp4 或 m3u8 链接")
+	case "image":
+		return nil, errors.New("链接是图片，不是可下载的媒体文件")
 	case "html":
 		return resolveLinkPageCandidates(ctx, client, probe)
 	default:

@@ -123,6 +123,21 @@ class SourceSite {
     final base = Uri.tryParse(baseUrl)?.host ?? '';
     return base.isNotEmpty && hit(base);
   }
+
+  /// 只按入口主机判断链接归属，忽略模块作为网络白名单声明的通配域。
+  bool matchesEntryHost(String host) {
+    final target = host.toLowerCase().trim();
+    if (target.isEmpty) return false;
+    bool hit(String pattern) {
+      final value = pattern.toLowerCase().trim();
+      if (value.isEmpty || value.startsWith('*.')) return false;
+      return target == value;
+    }
+
+    if (hosts.any(hit)) return true;
+    final base = Uri.tryParse(baseUrl)?.host ?? '';
+    return base.isNotEmpty && hit(base);
+  }
   bool get liveOnly => group.trim().toLowerCase() == 'live';
   bool get onlineSearch => pagedSearch;
   String get groupId => group.isEmpty ? id : group;

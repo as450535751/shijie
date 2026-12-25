@@ -635,3 +635,60 @@ func TestLinkCollectMaccmsEncodings(t *testing.T) {
 		t.Fatalf("base64 encrypt=2 -> %v", page.ordered)
 	}
 }
+
+func TestLinkBodyKindRejectsImage(t *testing.T) {
+	probe := &nativeLinkProbe{
+		ContentType: "image/jpeg",
+		Head:        []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10},
+	}
+	if linkBodyKind(probe) != "image" {
+		t.Fatalf("kind = %q", linkBodyKind(probe))
+	}
+	probe = &nativeLinkProbe{ContentType: "application/octet-stream", Head: []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")}
+	if linkBodyKind(probe) != "image" {
+		t.Fatalf("kind = %q", linkBodyKind(probe))
+	}
+}
+
+func TestLinkJSONLDSkipsImageObject(t *testing.T) {
+	page := newNativeLinkPage()
+	page.addJSONLD(map[string]any{
+		"@graph": []any{
+			map[string]any{"@type": "ImageObject", "contentUrl": "https://example.com/cover.jpg"},
+			map[string]any{"@type": "VideoObject", "contentUrl": "https://example.com/video.mp4"},
+		},
+	}, "https://example.com/page")
+	if len(page.ordered) != 1 || page.ordered[0] != "https://example.com/video.mp4" {
+		t.Fatalf("ordered = %v", page.ordered)
+	}
+}
+
+func TestResolveLinkCandidatesRejectsImage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write([]byte("\xff\xd8\xff\xe0\x00\x10JFIF"))
+	}))
+	defer server.Close()
+	_, err := resolveLinkCandidates(context.Background(), server.Client(), server.URL+"/cover.jpg")
+	if err == nil || !strings.Contains(err.Error(), "图片") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLinkKuaishouPhotoParsing(t *testing.T) {
+	body := []byte(`<html><body><script>window.INIT_STATE={"a.1":{"photo":{"caption":"示例标题","userName":"作者","photoType":"VIDEO","mainMvUrls":[{"cdn":"a","url":"https://cdn.example.com/a.mp4?k=1"},{"url":"https://cdn.example.com/cover.jpg"}],"photoUrls":[{"url":"https://cdn.example.com/cover.jpg"}]}}}</script></body></html>`)
+	photo, ok := linkKuaishouPhoto(body)
+	if !ok {
+		t.Fatal("photo not found")
+	}
+	urls := linkKuaishouVideoURLs(photo)
+	if len(urls) != 1 || urls[0] != "https://cdn.example.com/a.mp4?k=1" {
+		t.Fatalf("urls = %v", urls)
+	}
+	if linkKuaishouPhotoID("https://www.kuaishou.com/short-video/3xsfcruexpujsek") != "3xsfcruexpujsek" {
+		t.Fatal("photo id parse failed")
+	}
+	if linkKuaishouPhotoID("https://v.m.chenzhongtech.com/fw/photo/3xsfcruexpujsek") != "3xsfcruexpujsek" {
+		t.Fatal("photo id parse failed")
+	}
+}
