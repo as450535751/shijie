@@ -210,6 +210,14 @@ class AppearanceSettings extends StatelessWidget {
             const Divider(indent: 16, endIndent: 16),
             if (!AppScope.of(context).television) ...[
               SwitchTile(
+                title: tr('在主页底栏显示追剧'),
+                subtitle: tr('在底栏显示独立的追剧入口'),
+                value: store.followTab,
+                onChanged: (value) =>
+                    saveSetting(context, () => store.setFollowTab(value)),
+              ),
+              const Divider(indent: 16, endIndent: 16),
+              SwitchTile(
                 title: tr('在主页底栏显示历史'),
                 subtitle: tr('在底栏显示独立的历史入口'),
                 value: store.historyTab,
@@ -223,6 +231,14 @@ class AppearanceSettings extends StatelessWidget {
                 value: store.parseTab,
                 onChanged: (value) =>
                     saveSetting(context, () => store.setParseTab(value)),
+              ),
+              const Divider(indent: 16, endIndent: 16),
+              SwitchTile(
+                title: tr('在主页底栏显示直播'),
+                subtitle: tr('在底栏显示独立的直播入口'),
+                value: store.liveTab,
+                onChanged: (value) =>
+                    saveSetting(context, () => store.setLiveTab(value)),
               ),
               const Divider(indent: 16, endIndent: 16),
               SwitchTile(
@@ -424,11 +440,18 @@ class _DockSectionState extends State<_DockSection> {
         selectedIcon: const Icon(Icons.explore),
         label: tr('发现'),
       ),
-      NavigationDestination(
-        icon: const Icon(Icons.bookmark_border_rounded),
-        selectedIcon: const Icon(Icons.bookmark_rounded),
-        label: tr('追剧'),
-      ),
+      if (widget.store.followTab)
+        NavigationDestination(
+          icon: const Icon(Icons.bookmark_border_rounded),
+          selectedIcon: const Icon(Icons.bookmark_rounded),
+          label: tr('追剧'),
+        ),
+      if (widget.store.explorationPreferences.enabled)
+        NavigationDestination(
+          icon: const Icon(Icons.auto_awesome_outlined),
+          selectedIcon: const Icon(Icons.auto_awesome_rounded),
+          label: tr('探索'),
+        ),
       if (widget.store.historyTab)
         NavigationDestination(
           icon: const Icon(Icons.history_rounded),
@@ -440,6 +463,12 @@ class _DockSectionState extends State<_DockSection> {
           icon: const Icon(Icons.link_outlined),
           selectedIcon: const Icon(Icons.link_rounded),
           label: tr('解析'),
+        ),
+      if (widget.store.liveTab)
+        NavigationDestination(
+          icon: const Icon(Icons.live_tv_rounded),
+          selectedIcon: const Icon(Icons.live_tv_rounded),
+          label: tr('直播'),
         ),
       NavigationDestination(
         icon: const Icon(Icons.person_outline_rounded),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
@@ -9,15 +11,18 @@ import '../../merge_queue.dart';
 import '../../models.dart';
 import '../../source_modules.dart';
 import '../app_scope.dart';
+import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/drama_tile.dart';
 import '../widgets/focus_ring.dart';
+import '../widgets/search_field.dart';
 import '../widgets/motion/motion_widgets.dart';
 import '../widgets/status_view.dart';
 import 'download_actions.dart';
+import 'export_tab.dart';
 import 'downloaded_drama_page.dart';
 import 'merge_actions.dart';
 
@@ -48,9 +53,12 @@ class DownloadsPage extends StatefulWidget {
 
 class _DownloadsPageState extends State<DownloadsPage>
     with SingleTickerProviderStateMixin {
-  late final _tabs = TabController(length: 3, vsync: this)
+  late final _tabs = TabController(length: 4, vsync: this)
     ..addListener(_tabChanged);
-  final _sources = ['', '', ''];
+  final _sources = ['', '', '', ''];
+  final _query = TextEditingController();
+  final _searchField = FocusNode();
+  bool _searching = false;
   Set<String>? _selection;
   bool _busy = false;
   final _enteredJobs = <Object>{};
@@ -77,8 +85,23 @@ class _DownloadsPageState extends State<DownloadsPage>
   @override
   void dispose() {
     widget.downloads.unwatch();
+    _query.dispose();
+    _searchField.dispose();
     _tabs.dispose();
     super.dispose();
+  }
+
+  void _startSearch() {
+    setState(() => _searching = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchField.requestFocus();
+    });
+  }
+
+  void _stopSearch() {
+    _searchField.unfocus();
+    _query.clear();
+    if (mounted) setState(() => _searching = false);
   }
 
   void _tabChanged() {
@@ -162,6 +185,9 @@ class _DownloadsPageState extends State<DownloadsPage>
 
   _View _viewFor(int index) {
     final jobs = widget.downloads.jobs;
+    final query = _query.text.trim().toLowerCase();
+    bool matches(String title) =>
+        query.isEmpty || title.toLowerCase().contains(query);
     final sources = index >= 2
         ? const <SourceSite>[]
         : downloadSources(
@@ -178,11 +204,11 @@ class _DownloadsPageState extends State<DownloadsPage>
     bool shown(Drama drama) => source.isEmpty || drama.source == source;
     final pending = [
       for (final job in pendingDownloads(jobs))
-        if (shown(job.drama)) job,
+        if (shown(job.drama) && matches(job.drama.title)) job,
     ];
     final downloaded = [
       for (final drama in downloadedDramas(jobs))
-        if (shown(drama.drama)) drama,
+        if (shown(drama.drama) && matches(drama.drama.title)) drama,
     ];
     return (
       pending: pending,
@@ -203,6 +229,13 @@ class _DownloadsPageState extends State<DownloadsPage>
     0 => _pendingList(context, view),
     1 => _downloadedGrid(context, view),
     2 => _mergeList(context),
+    3 => ExportTab(
+      key: const ValueKey('download-export'),
+      store: widget.store,
+      downloads: widget.downloads,
+      merges: widget.merges,
+      query: _query.text,
+    ),
     _ => _mergeList(context),
   };
 
@@ -214,6 +247,7 @@ class _DownloadsPageState extends State<DownloadsPage>
       widget.converter,
       widget.merges,
       _tabs,
+      _query,
     ]),
     builder: (context, _) {
       final index = _tabs.index;
@@ -299,6 +333,40 @@ class _DownloadsPageState extends State<DownloadsPage>
       onPressed: _editable(view) ? () => setState(() => _selection = {}) : null,
       icon: const Icon(Icons.edit_outlined),
     ),
+  );
+
+  Widget _searchButton() => FocusRing(
+    radius: 20,
+    child: IconButton(
+      tooltip: tr('搜索下载记录'),
+      onPressed: _startSearch,
+      icon: const Icon(Icons.search_rounded),
+    ),
+  );
+
+  Widget _layoutButton() => FocusRing(
+    radius: 20,
+    child: IconButton(
+      tooltip: tr('宽图布局'),
+      icon: const Icon(Icons.grid_view_rounded, size: 22),
+      onPressed: () async {
+        final next = !widget.store.downloadWideLayout;
+        await saveSetting(
+          context,
+          () => widget.store.setDownloadWideLayout(next),
+        );
+        if (mounted) setState(() {});
+      },
+    ),
+  );
+
+  Widget _searchFieldWidget({bool autofocus = false}) => SearchField(
+    hint: tr('搜索下载记录'),
+    controller: _query,
+    focusNode: _searchField,
+    autofocus: autofocus,
+    onSubmitted: (_) {},
+    letterKeyboard: widget.store.televisionKeyboard,
   );
 
   Widget? _sourceFilter(_View view) {
@@ -467,6 +535,7 @@ class _DownloadsPageState extends State<DownloadsPage>
                 ? tr('合并')
                 : tr('合并 {0}', [widget.merges.active]),
           ),
+          Tab(text: tr('导出')),
         ],
       ),
     );
@@ -477,10 +546,24 @@ class _DownloadsPageState extends State<DownloadsPage>
     return Scaffold(
       appBar: selection == null
           ? AppBar(
-              title: Text(tr('下载')),
+              titleSpacing: _searching ? 0 : null,
+              leading: _searching
+                  ? IconButton(
+                      tooltip: tr('退出搜索'),
+                      onPressed: _stopSearch,
+                      icon: const Icon(Icons.close_rounded),
+                    )
+                  : null,
+              title: _searching
+                  ? _searchFieldWidget(autofocus: true)
+                  : Text(tr('下载')),
               actions: [
-                ?_sourceFilter(view),
-                if (_pendingTab && view.pending.isNotEmpty) ...[
+                if (!_searching) ...[
+                  _searchButton(),
+                  _layoutButton(),
+                  ?_sourceFilter(view),
+                ],
+                if (!_searching && _pendingTab && view.pending.isNotEmpty) ...[
                   IconButton(
                     tooltip: tr('全部暂停'),
                     onPressed: view.pending.any((job) => job.active) && !_busy
@@ -504,9 +587,11 @@ class _DownloadsPageState extends State<DownloadsPage>
                   ),
                   _editButton(view),
                 ],
-                if (_downloadedTab && view.downloaded.isNotEmpty)
+                if (!_searching &&
+                    _downloadedTab &&
+                    view.downloaded.isNotEmpty)
                   _editButton(view),
-                if (_mergeTab) _clearMerges(icon: false),
+                if (!_searching && _mergeTab) _clearMerges(icon: false),
                 const SizedBox(width: 8),
               ],
               bottom: PreferredSize(
@@ -593,8 +678,21 @@ class _DownloadsPageState extends State<DownloadsPage>
                       ),
                     ),
                   ),
-                  if (view.selection == null) ?_sourceFilter(view),
-                  if (view.selection != null || _editable(view) || _mergeTab)
+                  if (view.selection == null && !_searching) ...[
+                    _searchButton(),
+                    _layoutButton(),
+                    ?_sourceFilter(view),
+                  ],
+                  if (view.selection == null && _searching)
+                    SizedBox(
+                      width: (MediaQuery.sizeOf(context).width - 400).clamp(
+                        160.0,
+                        280.0,
+                      ),
+                      child: _searchFieldWidget(autofocus: true),
+                    ),
+                  if (view.selection != null ||
+                      (!_searching && (_editable(view) || _mergeTab)))
                     FadeSwitcher(
                       duration: Motion.short,
                       alignment: AlignmentDirectional.centerEnd,
@@ -723,7 +821,12 @@ class _DownloadsPageState extends State<DownloadsPage>
   );
 
   Widget _mergeList(BuildContext context) {
-    final tasks = widget.merges.tasks.reversed.toList();
+    final query = _query.text.trim().toLowerCase();
+    final tasks = [
+      for (final task in widget.merges.tasks.reversed)
+        if (query.isEmpty || task.drama.title.toLowerCase().contains(query))
+          task,
+    ];
     if (tasks.isEmpty) {
       return StatusView(
         title: tr('没有合并任务'),
@@ -747,9 +850,12 @@ class _DownloadsPageState extends State<DownloadsPage>
   }
 
   (int, double, double) _grid(BuildContext context, double width) {
-    if (AppScope.formFactorOf(context) == FormFactor.phone) return (3, 10, 20);
+    final wide = widget.store.downloadWideLayout;
+    if (AppScope.formFactorOf(context) == FormFactor.phone) {
+      return wide ? (2, 12, 24) : (3, 10, 20);
+    }
     final desktop = AppScope.formFactorOf(context) == FormFactor.window;
-    final minimum = desktop ? 140.0 : 120.0;
+    final minimum = wide ? (desktop ? 220.0 : 200.0) : (desktop ? 140.0 : 120.0);
     final gap = desktop ? 18.0 : 16.0;
     final columns = ((width + gap) / (minimum + gap)).floor().clamp(1, 99);
     return (columns, gap, desktop ? 22 : 20);

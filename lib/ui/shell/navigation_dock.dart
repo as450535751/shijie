@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -298,6 +300,7 @@ class _NavigationDockState extends State<NavigationDock>
     final padding = widget.preview
         ? EdgeInsets.zero
         : MediaQuery.paddingOf(context);
+    final sideGap = count > 5 ? 12.0 : NavigationDock._floatingSideGap;
     final barHeight = NavigationDock._barHeight(context);
     final Listenable? translation = widget.preview
         ? Scrollable.maybeOf(context, axis: Axis.vertical)?.position
@@ -332,6 +335,7 @@ class _NavigationDockState extends State<NavigationDock>
                           item: item,
                           active: _highlighted == index,
                           selected: widget.selectedIndex == index,
+                          compact: pitch < 60,
                           onTap: () => widget.onSelected(index),
                         ),
                       ),
@@ -346,21 +350,33 @@ class _NavigationDockState extends State<NavigationDock>
 
     return MediaQuery.withClampedTextScaling(
       maxScaleFactor: 1.3,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          NavigationDock._floatingSideGap + padding.left,
-          DockGlass.bleed,
-          NavigationDock._floatingSideGap + padding.right,
-          NavigationDock._bottomGap + padding.bottom,
-        ),
-        child: Center(
-          heightFactor: 1,
-          child: SizedBox(
-            width: count * NavigationDock._floatingItemWidth + 2 * _inset,
-            height: barHeight,
-            child: dockBox,
-          ),
-        ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final available =
+              constraints.maxWidth - 2 * sideGap - padding.horizontal;
+          final itemWidth = math
+              .min(
+                NavigationDock._floatingItemWidth,
+                (available - 2 * _inset) / count,
+              )
+              .clamp(44.0, NavigationDock._floatingItemWidth);
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              sideGap + padding.left,
+              DockGlass.bleed,
+              sideGap + padding.right,
+              NavigationDock._bottomGap + padding.bottom,
+            ),
+            child: Center(
+              heightFactor: 1,
+              child: SizedBox(
+                width: itemWidth * count + 2 * _inset,
+                height: barHeight,
+                child: dockBox,
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -372,11 +388,13 @@ class _DockButton extends StatefulWidget {
     required this.item,
     required this.active,
     required this.selected,
+    required this.compact,
     required this.onTap,
   });
   final NavigationDestination item;
   final bool active;
   final bool selected;
+  final bool compact;
   final VoidCallback onTap;
 
   @override
@@ -413,7 +431,7 @@ class _DockButtonState extends State<_DockButton> {
         },
         child: AnimatedContainer(
           duration: duration,
-          margin: const EdgeInsets.all(4),
+          margin: EdgeInsets.all(widget.compact ? 2 : 4),
           decoration: ShapeDecoration(
             color: _hover && !widget.active
                 ? colors.onSurface.withValues(alpha: .06)
@@ -426,13 +444,13 @@ class _DockButtonState extends State<_DockButton> {
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
-            spacing: 2,
+            spacing: widget.compact ? 1 : 2,
             children: [
               TweenAnimationBuilder<Color?>(
                 duration: duration,
                 tween: ColorTween(end: color),
                 builder: (context, value, child) => IconTheme(
-                  data: IconThemeData(color: value, size: 24),
+                  data: IconThemeData(color: value, size: widget.compact ? 20 : 24),
                   child: child!,
                 ),
                 child: widget.active
@@ -444,6 +462,7 @@ class _DockButtonState extends State<_DockButton> {
                   duration: duration,
                   curve: PageMotion.nonlinearCurve,
                   style: Theme.of(context).textTheme.labelSmall!.copyWith(
+                    fontSize: widget.compact ? 10 : null,
                     color: color,
                     fontWeight: widget.active
                         ? FontWeight.w600

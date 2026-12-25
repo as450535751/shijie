@@ -45,7 +45,7 @@ Future<void> exportDownload(
     if (directory == null || !path.isAbsolute(directory)) {
       throw AppFailure(tr('没有选择保存位置'));
     }
-    await _copyDownloadToDirectory(plan.url, directory, name);
+    await copyExportFile(plan.url, directory, name);
     return;
   }
   await AppDevice.exportVideo(plan.url, safeFileName(job.drama.title), name);
@@ -63,7 +63,7 @@ final _windowsDeviceName = RegExp(
   caseSensitive: false,
 );
 
-Future<void> _copyDownloadToDirectory(
+Future<void> copyExportFile(
   String source,
   String directory,
   String name,

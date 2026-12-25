@@ -18,6 +18,7 @@ import '../explore/explore_page.dart';
 import '../explore/source_actions.dart';
 import '../follow/follow_page.dart';
 import '../history/history_page.dart';
+import '../live/live_page.dart';
 import '../link/link_parse_page.dart';
 import '../mine/mine_page.dart';
 import '../player/docked_playback_bar.dart';
@@ -37,6 +38,7 @@ enum AppTab {
   exploration('探索', Icons.auto_awesome_outlined, Icons.auto_awesome_rounded),
   history('历史', Icons.history_rounded, Icons.history_rounded),
   resolve('解析', Icons.link_outlined, Icons.link_rounded),
+  live('直播', Icons.live_tv_rounded, Icons.live_tv_rounded),
   mine('我的', Icons.person_outline_rounded, Icons.person_rounded);
 
   const AppTab(this._label, this.icon, this.selectedIcon);
@@ -175,7 +177,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   final _barsShown = ValueNotifier(true);
   final _scrollClock = Stopwatch()..start();
   var _scrollVelocity = VelocityTracker.withKind(PointerDeviceKind.touch);
-  late var _tab = widget.store.canBrowse ? AppTab.explore : AppTab.follow;
+  late var _tab = widget.store.canBrowse
+      ? AppTab.explore
+      : widget.store.followTab
+      ? AppTab.follow
+      : AppTab.mine;
   var _headerFocused = false;
   var _explorationReturnTab = AppTab.explore;
   late bool _startupExplorationPending;
@@ -233,7 +239,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       widget.store.historyTab && !AppScope.of(context).television,
     AppTab.resolve =>
       widget.store.parseTab && !AppScope.of(context).television,
-    AppTab.follow || AppTab.mine => true,
+    AppTab.follow => widget.store.followTab,
+    AppTab.live => widget.store.liveTab && !AppScope.of(context).television,
+    AppTab.mine => true,
   };
 
   @override
@@ -444,6 +452,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     ),
     AppTab.history => HistoryPage(store: widget.store, root: true),
     AppTab.resolve => LinkParsePage(store: widget.store),
+    AppTab.live => LivePage(store: widget.store),
     AppTab.exploration => ExplorationPage(
       key: _exploration,
       store: widget.store,
@@ -611,7 +620,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                           AppTab.explore ||
                           AppTab.exploration ||
                           AppTab.history ||
-                          AppTab.resolve => null,
+                          AppTab.resolve ||
+                          AppTab.live => null,
                         };
                         if (event is KeyUpEvent ||
                             event.logicalKey != LogicalKeyboardKey.arrowDown ||

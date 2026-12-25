@@ -49,9 +49,12 @@ const _backupFlags = {
   'deleteAfterAutoExport',
   'deleteAfterManualExport',
   'televisionKeyboard',
+  'followTab',
   'historyTab',
   'mineHistory',
   'parseTab',
+  'liveTab',
+  'downloadWideLayout',
   'exploreBanner',
   'pureBlack',
   'frostedSkin',
@@ -872,9 +875,12 @@ class LocalStore extends ChangeNotifier {
   }
 
   bool get televisionKeyboard => _flag('televisionKeyboard', false);
+  bool get followTab => _flag('followTab', true);
   bool get historyTab => _flag('historyTab', true);
   bool get mineHistory => _flag('mineHistory', false);
   bool get parseTab => _flag('parseTab', false);
+  bool get liveTab => _flag('liveTab', false);
+  bool get downloadWideLayout => _flag('downloadWideLayout', false);
   bool get exploreBanner => _flag('exploreBanner', true);
   bool get searchWideLayout => _flag('searchWideLayout', false);
   bool get historyWideLayout => _flag('historyWideLayout', false);
@@ -1198,9 +1204,13 @@ class LocalStore extends ChangeNotifier {
   );
   Future<void> setTelevisionKeyboard(bool value) =>
       _setting('televisionKeyboard', value);
+  Future<void> setFollowTab(bool value) => _setting('followTab', value);
   Future<void> setHistoryTab(bool value) => _setting('historyTab', value);
   Future<void> setMineHistory(bool value) => _setting('mineHistory', value);
   Future<void> setParseTab(bool value) => _setting('parseTab', value);
+  Future<void> setLiveTab(bool value) => _setting('liveTab', value);
+  Future<void> setDownloadWideLayout(bool value) =>
+      _setting('downloadWideLayout', value);
   Future<void> setExploreBanner(bool value) => _setting('exploreBanner', value);
   Future<void> setSearchWideLayout(bool value) =>
       _setting('searchWideLayout', value);
@@ -2123,7 +2133,11 @@ class LocalStore extends ChangeNotifier {
       'dock': dockPreferences.toJson(),
       'header': headerPreferences.toJson(),
       'exploreBanner': exploreBanner,
+      'followTab': followTab,
+      'historyTab': historyTab,
       'parseTab': parseTab,
+      'liveTab': liveTab,
+      'downloadWideLayout': downloadWideLayout,
       'blurCoversButton': blurCoversButton,
       'blurCoversLaunch': blurCoversLaunch,
       'blurAllCovers': blurAllCovers,

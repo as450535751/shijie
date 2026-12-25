@@ -687,39 +687,50 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun exportVideo(source: File, folder: String, name: String) {
-        val mime = if (name.endsWith(".mkv", ignoreCase = true)) "video/x-matroska" else "video/mp4"
+        val audio = name.endsWith(".mp3", ignoreCase = true) || name.endsWith(".m4a", ignoreCase = true)
+        val mime = when {
+            name.endsWith(".mkv", ignoreCase = true) -> "video/x-matroska"
+            name.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
+            audio -> "audio/mpeg"
+            else -> "video/mp4"
+        }
+        val root = if (audio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_MOVIES
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             @Suppress("DEPRECATION")
-            val movies = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-            val directory = File(movies, folder)
-            if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法创建 Movies/$folder")
+            val base = Environment.getExternalStoragePublicDirectory(root)
+            val directory = File(base, folder)
+            if (!directory.isDirectory && !directory.mkdirs()) throw IOException("无法创建 $root/$folder")
             val target = File(directory, name)
             source.copyTo(target, overwrite = true)
             MediaScannerConnection.scanFile(this, arrayOf(target.path), arrayOf(mime), null)
             return
         }
-        val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val relativePath = "${Environment.DIRECTORY_MOVIES}/$folder/"
+        val collection = if (audio) {
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else {
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        }
+        val relativePath = "$root/$folder/"
+        val idColumn = if (audio) MediaStore.Audio.Media._ID else MediaStore.Video.Media._ID
         val existing = contentResolver.query(
             collection,
-            arrayOf(MediaStore.Video.Media._ID),
-            "${MediaStore.Video.Media.RELATIVE_PATH}=? AND ${MediaStore.Video.Media.DISPLAY_NAME}=?",
+            arrayOf(idColumn),
+            "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?",
             arrayOf(relativePath, name),
-            null
         )?.use { cursor ->
             if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null
         }
         val uri = existing ?: contentResolver.insert(collection, ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.MIME_TYPE, mime)
-            put(MediaStore.Video.Media.RELATIVE_PATH, relativePath)
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }) ?: throw IOException("无法在 Movies 中创建文件")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }) ?: throw IOException("无法在 $root 中创建文件")
         try {
-            val output = contentResolver.openOutputStream(uri, "wt") ?: throw IOException("无法写入 Movies")
+            val output = contentResolver.openOutputStream(uri, "wt") ?: throw IOException("无法写入 $root")
             output.use { stream -> source.inputStream().use { it.copyTo(stream) } }
             contentResolver.update(uri, ContentValues().apply {
-                put(MediaStore.Video.Media.IS_PENDING, 0)
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
             }, null, null)
         } catch (e: Exception) {
             if (existing == null) runCatching { contentResolver.delete(uri, null, null) }

@@ -104,7 +104,7 @@ class MinePage extends StatelessWidget {
   bool get _liveAvailable => store.sources.any((site) => site.live);
 
   List<Widget> _liveAction(BuildContext context) => [
-    if (_liveAvailable)
+    if (_liveAvailable && !store.liveTab)
       IconButton(
         tooltip: tr('直播'),
         icon: const Icon(Icons.live_tv_rounded),
@@ -113,8 +113,9 @@ class MinePage extends StatelessWidget {
   ];
 
   List<Widget> _headerActions(BuildContext context) => [
-    IconButton(
-      tooltip: tr('解析'),
+    if (!store.parseTab)
+      IconButton(
+        tooltip: tr('解析'),
       icon: const Icon(Icons.travel_explore_rounded),
       onPressed: () => _openLinkParse(context),
     ),
@@ -393,14 +394,15 @@ class MinePage extends StatelessWidget {
                           onTap: () => _openModules(context),
                         ),
                       ),
-                    Expanded(
-                      child: _TelevisionEntry(
-                        icon: Icons.travel_explore_rounded,
-                        title: tr('解析'),
-                        subtitle: tr('播放或下载分享链接'),
-                        onTap: () => _openLinkParse(context),
+                    if (!store.parseTab)
+                      Expanded(
+                        child: _TelevisionEntry(
+                          icon: Icons.travel_explore_rounded,
+                          title: tr('解析'),
+                          subtitle: tr('播放或下载分享链接'),
+                          onTap: () => _openLinkParse(context),
+                        ),
                       ),
-                    ),
                     Expanded(
                       child: _TelevisionEntry(
                         icon: Icons.settings_outlined,
