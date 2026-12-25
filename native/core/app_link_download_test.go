@@ -692,3 +692,62 @@ func TestLinkKuaishouPhotoParsing(t *testing.T) {
 		t.Fatal("photo id parse failed")
 	}
 }
+
+func TestParseLinkPageEmbedsAndPlayers(t *testing.T) {
+	page := parseLinkPage([]byte(`<!doctype html><html><body>
+<amp-video src="https://cdn.example.com/amp.mp4"></amp-video>
+<video data-setup='{"sources":[{"src":"https://cdn.example.com/setup.mp4","type":"video/mp4"}]}'></video>
+<iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe>
+<embed src="https://player.vimeo.com/video/76979871">
+<script>videojs('player').src([{"src":"https://cdn.example.com/videojs.mp4","type":"video/mp4"}]);</script>
+<script>var flashvars = 'file=https://cdn.example.com/flash.mp4';</script>
+</body></html>`))
+	page.collectScripts("https://example.com/page")
+	if len(page.embeds) != 2 {
+		t.Fatalf("embeds = %v", page.embeds)
+	}
+	for _, want := range []string{
+		"https://cdn.example.com/amp.mp4",
+		"https://cdn.example.com/setup.mp4",
+		"https://cdn.example.com/videojs.mp4",
+		"https://cdn.example.com/flash.mp4",
+	} {
+		found := false
+		for _, item := range page.ordered {
+			if item == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing %q in %v", want, page.ordered)
+		}
+	}
+}
+
+func TestLinkChallengePage(t *testing.T) {
+	if !linkChallengePage([]byte(`<html><head><title>Just a moment...</title></head><body><script>window._cf_chl_opt={}</script></body></html>`)) {
+		t.Fatal("cloudflare challenge should be detected")
+	}
+	if !linkChallengePage([]byte(`<html><body>请完成人机验证后继续</body></html>`)) {
+		t.Fatal("chinese challenge should be detected")
+	}
+	if linkChallengePage([]byte(`<html><body><video src="/a.mp4"></video></body></html>`)) {
+		t.Fatal("normal page should not be a challenge")
+	}
+	if linkChallengePage([]byte(`{"code":0}`)) {
+		t.Fatal("json should not be a challenge")
+	}
+}
+
+func TestResolveLinkCandidatesChallengePage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head><title>Just a moment...</title></head><body><script>window._cf_chl_opt={}</script></body></html>`))
+	}))
+	defer server.Close()
+	if _, err := resolveLinkCandidates(context.Background(), server.Client(), server.URL+"/watch"); err == nil ||
+		!strings.Contains(err.Error(), "人机验证") {
+		t.Fatalf("err = %v", err)
+	}
+}

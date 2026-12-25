@@ -13,6 +13,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path"
@@ -44,7 +45,10 @@ const (
 
 var (
 	nativeLinkMediaURLPattern = regexp.MustCompile(`https?://[^\s"'<>\\()]+?\.(?:m3u8|mpd|mp4|m4v|webm|mkv|mov|flv|ts|m4s|mp3|m4a|aac|flac|wav|opus|ogg)(?:\?[^\s"'<>\\()]*)?`)
-	nativeLinkFileKeyPattern  = regexp.MustCompile(`(?i)["'](?:file|src|source|video_url|videoUrl|playUrl|play_addr)["']\s*:\s*["'](https?://[^"']+)["']`)
+	nativeLinkFileKeyPattern  = regexp.MustCompile(`(?i)["'](?:file|src|source|video_url|videoUrl|playUrl|play_addr|hls|hlsUrl|hls_url|m3u8|manifest|playlist|streamUrl|stream_url|dash|mp4)["']\s*:\s*["'](https?://[^"']+)["']`)
+	nativeLinkVideoJSRegex    = regexp.MustCompile(`(?s)\bvideojs\s*\(.+?\.src\s*\(\s*(\[.+?\]|\{.+?\})\s*\)\s*;`)
+	nativeLinkFlashvarsRegex  = regexp.MustCompile(`flashvars:\s*['"][^'"]*?file=(https?://[^'"&]+)`)
+	nativeLinkParamRegex      = regexp.MustCompile(`[^A-Za-z0-9](?:file|source)=(https?://[^'"&\s]+)`)
 	nativeLinkRefreshPattern  = regexp.MustCompile(`(?i)^\s*\d*\s*;\s*url\s*=\s*['"]?([^'";\s]+)`)
 	nativeLinkShareURLPattern = regexp.MustCompile(`https?://[^\s"'<>，。；！？、【】《》\x{4e00}-\x{9fff}]+`)
 )
@@ -437,12 +441,14 @@ func linkResolveReference(base, reference string) string {
 }
 
 type nativeLinkPage struct {
-	title   string
-	ordered []string
-	refresh string
-	ogType  string
-	scripts []nativeLinkScript
-	seen    map[string]bool
+	title     string
+	ordered   []string
+	embeds    []string
+	refresh   string
+	ogType    string
+	scripts   []nativeLinkScript
+	seen      map[string]bool
+	embedSeen map[string]bool
 }
 
 type nativeLinkScript struct {
@@ -451,7 +457,7 @@ type nativeLinkScript struct {
 }
 
 func newNativeLinkPage() *nativeLinkPage {
-	return &nativeLinkPage{seen: map[string]bool{}}
+	return &nativeLinkPage{seen: map[string]bool{}, embedSeen: map[string]bool{}}
 }
 
 func (page *nativeLinkPage) add(reference string, front bool) {
@@ -464,6 +470,48 @@ func (page *nativeLinkPage) add(reference string, front bool) {
 		return
 	}
 	page.ordered = append(page.ordered, reference)
+}
+
+func (page *nativeLinkPage) addEmbed(reference string) {
+	if reference == "" || page.embedSeen[reference] {
+		return
+	}
+	page.embedSeen[reference] = true
+	page.embeds = append(page.embeds, reference)
+}
+
+func (page *nativeLinkPage) addSetupSources(text string) {
+	var payload any
+	if json.Unmarshal([]byte(strings.TrimSpace(html.UnescapeString(text))), &payload) != nil {
+		return
+	}
+	page.collectSources(payload)
+}
+
+func (page *nativeLinkPage) collectSources(value any) {
+	switch node := value.(type) {
+	case map[string]any:
+		if raw, ok := node["src"].(string); ok && linkLooksLikeReference(raw) {
+			page.add(raw, true)
+		}
+		for _, key := range []string{"sources", "playlist", "file", "sourcesList"} {
+			if nested, ok := node[key]; ok {
+				page.collectSources(nested)
+			}
+		}
+	case []any:
+		for _, item := range node {
+			page.collectSources(item)
+		}
+	}
+}
+
+func linkLooksLikeReference(value string) bool {
+	value = strings.TrimSpace(value)
+	return strings.HasPrefix(value, "http://") ||
+		strings.HasPrefix(value, "https://") ||
+		strings.HasPrefix(value, "/") ||
+		strings.HasPrefix(value, "./")
 }
 
 func parseLinkPage(body []byte) *nativeLinkPage {
@@ -489,10 +537,23 @@ func parseLinkPage(body []byte) *nativeLinkPage {
 			switch name {
 			case "title":
 				inTitle = true
-			case "video", "audio", "source", "embed":
-				for _, key := range []string{"src", "data-src", "data-video-src", "data-source", "data-url"} {
+			case "video", "audio", "source", "amp-video", "amp-audio", "dl8-video", "dl8-live-video":
+				for _, key := range []string{
+					"src", "data-src", "data-video-src", "data-source", "data-url",
+					"data-m3u8", "data-hls", "data-mp4", "data-dash", "data-stream",
+				} {
 					if value := attributes[key]; value != "" {
 						page.add(value, true)
+						break
+					}
+				}
+				if setup := attributes["data-setup"]; setup != "" {
+					page.addSetupSources(setup)
+				}
+			case "embed", "iframe":
+				for _, key := range []string{"src", "data-src"} {
+					if value := attributes[key]; value != "" {
+						page.addEmbed(value)
 						break
 					}
 				}
@@ -562,13 +623,56 @@ func (page *nativeLinkPage) collectScripts(base string) {
 			continue
 		}
 		normalized := strings.ReplaceAll(text, `\/`, "/")
+		for _, match := range nativeLinkVideoJSRegex.FindAllStringSubmatch(text, -1) {
+			if len(match) > 1 {
+				page.addSetupSources(match[1])
+			}
+		}
 		for _, match := range nativeLinkFileKeyPattern.FindAllStringSubmatch(normalized, -1) {
 			page.add(linkResolveReference(base, match[1]), false)
 		}
 		for _, match := range nativeLinkMediaURLPattern.FindAllString(normalized, -1) {
 			page.add(linkResolveReference(base, match), false)
 		}
+		for _, match := range nativeLinkFlashvarsRegex.FindAllStringSubmatch(normalized, -1) {
+			if len(match) > 1 {
+				page.add(linkResolveReference(base, match[1]), false)
+			}
+		}
+		for _, match := range nativeLinkParamRegex.FindAllStringSubmatch(normalized, -1) {
+			if len(match) > 1 && linkMediaExtension(match[1]) != "" {
+				page.add(linkResolveReference(base, match[1]), false)
+			}
+		}
 	}
+}
+
+func linkChallengePage(body []byte) bool {
+	page := strings.ToLower(string(body[:min(len(body), 64<<10)]))
+	if !strings.HasPrefix(strings.TrimSpace(page), "<") {
+		return false
+	}
+	for _, marker := range []string{
+		"_cf_chl_opt", "<title>just a moment", "attention required! | cloudflare",
+		"cf-chl-bypass", "enable javascript and cookies to continue",
+		"datadome", "ddos-guard", "px-captcha", "verify you are human",
+		"人机验证", "访问验证",
+	} {
+		if strings.Contains(page, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func linkSessionClient(client *http.Client) *http.Client {
+	session := *client
+	if session.Jar == nil {
+		if jar, err := cookiejar.New(nil); err == nil {
+			session.Jar = jar
+		}
+	}
+	return &session
 }
 
 func linkCollectMaccms(body []byte, page *nativeLinkPage, base string) {
@@ -706,7 +810,15 @@ func resolveLinkCandidates(ctx context.Context, client *http.Client, raw string)
 	case "image":
 		return nil, errors.New("链接是图片，不是可下载的媒体文件")
 	case "html":
-		return resolveLinkPageCandidates(ctx, client, probe)
+		if linkChallengePage(probe.Body) {
+			session := linkSessionClient(client)
+			retry, retryErr := fetchLinkProbeUA(ctx, session, address, "", linkMobileUserAgent, nativeLinkPageLimit)
+			if retryErr != nil || linkBodyKind(retry) != "html" || linkChallengePage(retry.Body) {
+				return nil, errors.New("站点要求完成人机验证，请在浏览器完成验证后重试")
+			}
+			probe = retry
+		}
+		return resolveLinkPageCandidates(ctx, linkSessionClient(client), probe)
 	default:
 		if ext := linkMediaExtension(probe.FinalURL); nativeLinkMediaExtensions[ext] != "" {
 			candidate, ok := linkCandidateFromProbe(ctx, client, probe, "", "")
@@ -769,7 +881,33 @@ func resolveLinkPageCandidates(ctx context.Context, client *http.Client, probe *
 		}
 		candidates = append(candidates, candidate)
 	}
+	if len(page.embeds) > 0 {
+		embedCandidates := make([]nativeLinkCandidate, 0, 2)
+		for _, embed := range page.embeds {
+			target := linkResolveReference(probe.FinalURL, embed)
+			if target == "" {
+				continue
+			}
+			if found, handled, err := resolveLinkSite(ctx, client, target); handled && err == nil && len(found) > 0 {
+				embedCandidates = append(embedCandidates, found...)
+			} else if found, _, err := resolveLinkPlatform(ctx, client, target); err == nil && len(found) > 0 {
+				embedCandidates = append(embedCandidates, found...)
+			}
+			if len(embedCandidates) >= 2 {
+				break
+			}
+		}
+		if len(embedCandidates) > 0 {
+			candidates = append(embedCandidates, candidates...)
+		}
+	}
+	if len(candidates) > nativeLinkMaxCandidates {
+		candidates = candidates[:nativeLinkMaxCandidates]
+	}
 	if len(candidates) == 0 {
+		if linkChallengePage(probe.Body) {
+			return nil, errors.New("站点要求完成人机验证，请在浏览器完成验证后重试")
+		}
 		if fallback, err := resolveMaccmsAPI(ctx, client, probe.FinalURL, page.title); err == nil && len(fallback) > 0 {
 			return fallback, nil
 		}

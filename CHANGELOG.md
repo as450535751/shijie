@@ -4,6 +4,8 @@
 
 ## 1.0.0+1
 
+- 链接解析的通用规则补齐：识别 iframe/embed 内嵌站源并递归解析，支持 video.js、data-setup、flashvars、amp/dl8 媒体标签与更多直链字段（开发快照）。
+- 链接解析遇到 Cloudflare 等人机验证页时会换 UA 并带 Cookie 重试一次，仍被拦时给出明确提示（开发快照）。
 - 下载页右上角「编辑」改为图标按钮，站点筛选移到右上角筛选菜单（开发快照）。
 - 链接解析修复 Reddit：接口被拦时改走帖子页面并自动通过人机校验，取 v.redd.it 的 HLS 与直链（开发快照）。
 - 链接解析修复 YouTube：按 yt-dlp 的 Android / iOS 客户端参数请求，拿到直链 MP4 或 HLS 播放列表（开发快照）。
