@@ -154,7 +154,10 @@ class DramaFeed extends ChangeNotifier {
     final start = more ? _items.length : 0;
     if (!more) _pageStarts.clear();
     final pagination = page.pagination;
-    if ((cumulative && !_numberedView) || !more) {
+    if ((cumulative && !_numberedView) ||
+        page.cumulative ||
+        !more ||
+        requested == 1) {
       _items = page.items;
     } else {
       final known = {for (final item in _items) item.id};

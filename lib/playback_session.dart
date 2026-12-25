@@ -103,9 +103,28 @@ Tracks realTracks(Tracks tracks) => Tracks(
 
 final _diagnosticAddress = RegExp(r'[a-z]+://\S+', caseSensitive: false);
 
-String _diagnostic(Object error) {
-  final text = error.toString().replaceAll(_diagnosticAddress, '[地址]');
-  return text.length > 300 ? text.substring(0, 300) : text;
+final _diagnosticSecret = RegExp(
+  r'''\b(?:authorization|cookie|token|decryption[_-]?key|key)["']?\s*[:=].*''',
+  caseSensitive: false,
+);
+final _diagnosticPath = RegExp(
+  r'''(?:[a-zA-Z]:[\\/]|\\\\|(?:^|[\s'"(=])/)[^'"\r\n]*''',
+);
+
+String _diagnostic(Object error, {PlaybackPlan? plan, int limit = 300}) {
+  var text = error is FileSystemException
+      ? '${error.message} ${error.osError ?? ''}'.trim()
+      : error.toString();
+  text = text
+      .replaceAll(_diagnosticAddress, '[地址]')
+      .replaceAll(_diagnosticSecret, '[已隐藏]')
+      .replaceAll(_diagnosticPath, '[路径]');
+  if (plan != null) {
+    for (final value in [plan.decryptionKey, ...plan.headers.values]) {
+      if (value.isNotEmpty) text = text.replaceAll(value, '[已隐藏]');
+    }
+  }
+  return text.length > limit ? text.substring(0, limit) : text;
 }
 
 String _diagnosticPlaybackTarget(String? address) {
@@ -233,6 +252,7 @@ class PlaybackSession extends ChangeNotifier {
     this._createStandby,
     this._disposePlayer,
     this._nativeFallback,
+    this._hasVideoTexture,
     required int index,
     double position = 0,
     bool autoplay = true,
@@ -303,6 +323,67 @@ class PlaybackSession extends ChangeNotifier {
         preparedPlan: initialPlan,
       ),
     );
+  }
+
+  void _logOpenFailure(
+    String stage,
+    Object error,
+    StackTrace stack,
+    PlaybackPlan? plan,
+  ) {
+    final platform = player.platform;
+    final target = plan?.local == true
+        ? 'local_file'
+        : _diagnosticPlaybackTarget(
+            plan == null ? null : _mediaUrl(player, plan),
+          );
+    final frames = stack.toString().split('\n').take(10).join('\n');
+    final context = [
+      'stage=$stage',
+      'target=$target',
+      if (plan != null) '线路=${plan.routeIndex + 1}/${plan.routeCount}',
+      if (platform != null) 'backend=${platform.runtimeType}',
+      if (platform is NativePlayer) ...[
+        'player_init_done=${platform.completer.isCompleted}',
+        'video_attached=${platform.isVideoControllerAttached}',
+        'video_init_done=${platform.videoControllerCompleter.isCompleted}',
+        'texture=${_hasVideoTexture?.call(player) ?? 'unknown'}',
+      ],
+    ];
+    DiaryService.add(
+      '[Play] 无法播放：${context.join(' ')} '
+      '${error.runtimeType}: ${_diagnostic(error, plan: plan)}\n'
+      '${_diagnostic(frames, limit: 1500)}',
+    );
+    if (Platform.isWindows && stage == 'player.open' && !_tempChecked) {
+      _tempChecked = true;
+      unawaited(_checkTempDirectory());
+    }
+  }
+
+  Future<void> _checkTempDirectory() async {
+    var step = 'create';
+    try {
+      final directory = await Directory.systemTemp.createTemp('guoapp-');
+      try {
+        final file = File.fromUri(directory.uri.resolve('probe'));
+        step = 'write';
+        await file.writeAsString('ok');
+        step = 'read';
+        if (await file.readAsString() != 'ok') throw StateError('mismatch');
+        step = 'delete';
+      } finally {
+        await directory.delete(recursive: true);
+      }
+      if (_usable) DiaryService.add('[Play] Windows 临时目录读写正常');
+    } catch (error) {
+      if (_usable) {
+        DiaryService.add(
+          '[Play] Windows 临时目录检查失败 step=$step '
+          '${error.runtimeType}: ${_diagnostic(error)}',
+        );
+      }
+    }
   }
 
   void _bind() {
@@ -506,6 +587,8 @@ class PlaybackSession extends ChangeNotifier {
   final Future<void> Function(Player)? _disposePlayer;
   bool _followingPreopenForeground = true;
   final Player Function()? _nativeFallback;
+  final bool Function(Player)? _hasVideoTexture;
+  bool _tempChecked = false;
   bool _engineFellBack = false;
   late final DanmakuController danmaku;
   late final PlaybackLoader _loader;
@@ -1842,6 +1925,7 @@ class PlaybackSession extends ChangeNotifier {
     PlaybackPlan? prepared;
     PlaybackPlan? retained;
     var installed = false;
+    var stage = 'player.stop';
     try {
       await _serialize(() async {
         if (!_current(ticket)) return;
@@ -1868,6 +1952,7 @@ class PlaybackSession extends ChangeNotifier {
         }
       });
       if (!_current(ticket)) return;
+      stage = 'prepare';
       final candidate = warmed;
       if (candidate != null) {
         try {
@@ -1897,8 +1982,11 @@ class PlaybackSession extends ChangeNotifier {
           return;
         }
         if (plan.url.isEmpty) throw AppFailure(tr('站源未返回播放地址，请重试'));
+        stage = 'configure';
         await _configure(player, plan);
+        stage = 'cache';
         await _limitCache(player, !_engaged);
+        stage = 'audio';
         await _selectAudio(player, true);
         if (!_current(ticket)) {
           await _release(plan.session);
@@ -1919,18 +2007,19 @@ class PlaybackSession extends ChangeNotifier {
           }
         }
         _acceptErrors = true;
-        await player.open(
-          Media(
-            _mediaUrl(player, plan),
-            httpHeaders: plan.headers,
-            start: position > 0
-                ? Duration(milliseconds: (position * 1000).round())
-                : null,
-            extras: {'tag': 'ep:$index:${++_queueSequence}'},
-          ),
-          play: _foreground && _playIntent,
+        stage = 'media';
+        final media = Media(
+          _mediaUrl(player, plan),
+          httpHeaders: plan.headers,
+          start: position > 0
+              ? Duration(milliseconds: (position * 1000).round())
+              : null,
+          extras: {'tag': 'ep:$index:${++_queueSequence}'},
         );
+        stage = 'player.open';
+        await player.open(media, play: _foreground && _playIntent);
         if (!_current(ticket)) return;
+        stage = 'after_open';
         _openedIndex = index;
         _sampleWatchPosition(player.state.position, count: false);
         _health.reset();
@@ -1944,8 +2033,9 @@ class PlaybackSession extends ChangeNotifier {
         _syncPlaybackCache();
         unawaited(syncMuteState());
       });
-    } catch (error) {
+    } catch (error, stack) {
       if (_current(ticket)) {
+        _logOpenFailure(stage, error, stack, prepared);
         if (prepared != null && identical(_plan, prepared)) {
           _acceptErrors = true;
           if (_canFallbackEngine) {
@@ -1956,7 +2046,6 @@ class PlaybackSession extends ChangeNotifier {
         } else {
           if (prepared != null) await _release(prepared.session);
           if (_current(ticket)) {
-            DiaryService.add('[Play] 无法播放：${_diagnostic(error)}');
             // 解析就失败时先试换线路，换到了就不必报错
             if (await _switchRoute('resolve_failed')) return;
             if (!_current(ticket)) return;
@@ -2036,8 +2125,11 @@ class PlaybackSession extends ChangeNotifier {
       await stopping;
       await _selectAudio(next, true);
       if (_current(ticket) && _foreground && _playIntent) await next.play();
-    } catch (_) {
-      if (_current(ticket)) _queueRecovery('open_exception');
+    } catch (error, stack) {
+      if (_current(ticket)) {
+        _logOpenFailure('swap', error, stack, plan);
+        _queueRecovery('open_exception');
+      }
     }
   }
 
@@ -2683,9 +2775,10 @@ class PlaybackSession extends ChangeNotifier {
         danmaku.setPlan(plan);
         _syncDanmaku();
       }
-    } catch (_) {
+    } catch (error, stack) {
       failed = true;
       if (_current(ticket)) {
+        _logOpenFailure('engine_fallback', error, stack, plan);
         _acceptErrors = true;
         _syncHealthTimer();
         _queueRecovery('engine_fallback');
@@ -3450,7 +3543,8 @@ class PlaybackSession extends ChangeNotifier {
 
     final preferences = store.playbackPreferences;
     final threshold = preferences.autoFollowSeconds;
-    if (!preferences.autoFollow ||
+    if (preferences.incognito ||
+        !preferences.autoFollow ||
         threshold <= 0 ||
         _watchedDuration.inSeconds < threshold ||
         store.isFavorite(drama.id) ||
@@ -3485,13 +3579,16 @@ class PlaybackSession extends ChangeNotifier {
     if (!_finishedLastEpisode()) return;
     final dramaId = detail.drama.id;
     unawaited(
-      store.removeHistory({dramaId}).then((_) {
-        if (_closed) return;
-        _progressWrite = null;
-        _notify();
-      }).catchError((Object error) {
-        DiaryService.add('[Play] 清除看完记录失败：$error');
-      }),
+      store
+          .removeHistory({dramaId})
+          .then((_) {
+            if (_closed) return;
+            _progressWrite = null;
+            _notify();
+          })
+          .catchError((Object error) {
+            DiaryService.add('[Play] 清除看完记录失败：$error');
+          }),
     );
   }
 
@@ -3500,7 +3597,8 @@ class PlaybackSession extends ChangeNotifier {
     _sampleWatchPosition(position, count: true);
     final preferences = store.playbackPreferences;
     final drama = detail.drama;
-    if (!preferences.autoFollow ||
+    if (preferences.incognito ||
+        !preferences.autoFollow ||
         preferences.autoFollowEpisodes <= 0 ||
         store.isFavorite(drama.id)) {
       return;
@@ -3539,6 +3637,10 @@ class PlaybackSession extends ChangeNotifier {
     final preferences = store.playbackPreferences;
     final sameEpisode =
         _watchDramaId == detail.drama.id && identical(_watchEpisode, opened);
+    if (preferences.incognito) {
+      await previous?.done;
+      return;
+    }
     if (preferences.limitWatchHistory &&
         (!sameEpisode ||
             _watchedDuration.inSeconds <

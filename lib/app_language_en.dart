@@ -1205,6 +1205,8 @@ const englishTexts = <String, String>{
   '最多 {0} 个用户': 'Up to {0} users',
   '启动时需要登录': 'Require sign-in on launch',
   '无痕浏览': 'Incognito browsing',
+  '不保存观看记录和搜索记录，关闭后恢复':
+      'Does not save watch history or search history; restores when turned off',
   '不记录观看、搜索与缓存，退出后回到原站源':
       'Does not record watch history, searches or cache; returns to previous source on exit',
   '备份无痕浏览设置无效': 'Invalid incognito browsing setting in backup',

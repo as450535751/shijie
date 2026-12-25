@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../../app_language.dart';
 import '../app_scope.dart';
@@ -38,17 +39,53 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
   bool _sliding = false;
 
   @override
+  void initState() {
+    super.initState();
+    widget.pager?.addListener(_followPage);
+  }
+
+  @override
   void didUpdateWidget(covariant CategoryTabs<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.selected != widget.selected) {
+    if (oldWidget.pager != widget.pager) {
+      oldWidget.pager?.removeListener(_followPage);
+      widget.pager?.addListener(_followPage);
+    }
+    if (oldWidget.selected != widget.selected && widget.pager == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
     }
   }
 
   @override
   void dispose() {
+    widget.pager?.removeListener(_followPage);
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _followPage() {
+    final page = _pageOf(widget.pager);
+    if (page == null || widget.options.isEmpty || !_scroll.hasClients) return;
+    final position = _scroll.position;
+    if (!position.hasContentDimensions || position.maxScrollExtent <= 0) return;
+
+    double? offsetFor(int index) {
+      final tab = _keys[widget.options[index].value]?.currentContext
+          ?.findRenderObject();
+      if (tab is! RenderBox || !tab.hasSize) return null;
+      return RenderAbstractViewport.of(tab)
+          .getOffsetToReveal(tab, .5)
+          .offset
+          .clamp(position.minScrollExtent, position.maxScrollExtent);
+    }
+
+    final value = page.clamp(0.0, widget.options.length - 1.0);
+    final low = value.floor();
+    final from = offsetFor(low);
+    if (from == null) return;
+    final to = value == low ? from : offsetFor(low + 1) ?? from;
+    final offset = from + (to - from) * (value - low);
+    if ((position.pixels - offset).abs() > .01) _scroll.jumpTo(offset);
   }
 
   void _reveal() {
@@ -139,13 +176,16 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            for (final option in widget.options)
+                            for (final (index, option)
+                                in widget.options.indexed)
                               KeyedSubtree(
                                 key: _keys.putIfAbsent(
                                   option.value,
                                   GlobalKey.new,
                                 ),
                                 child: _Tab(
+                                  pager: widget.pager,
+                                  index: index,
                                   label: option.label,
                                   selected: option.value == widget.selected,
                                   fontSize: fontSize,
@@ -231,12 +271,16 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
 
 class _Tab extends StatelessWidget {
   const _Tab({
+    required this.pager,
+    required this.index,
     required this.label,
     required this.selected,
     required this.fontSize,
     required this.padding,
     required this.onTap,
   });
+  final PageController? pager;
+  final int index;
   final String label;
   final bool selected;
   final double fontSize;
@@ -246,6 +290,22 @@ class _Tab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    Widget title(BuildContext context, Widget? child) {
+      final page = _pageOf(pager);
+      final weight = page == null
+          ? (selected ? 1.0 : 0.0)
+          : (1.0 - (page - index).abs()).clamp(0.0, 1.0);
+      return Text(
+        label,
+        maxLines: 1,
+        style: TextStyle(
+          fontSize: fontSize,
+          fontWeight: weight > .5 ? FontWeight.w700 : FontWeight.w500,
+          color: Color.lerp(colors.onSurfaceVariant, colors.onSurface, weight),
+        ),
+      );
+    }
+
     return Semantics(
       selected: selected,
       child: FocusRing(
@@ -258,21 +318,9 @@ class _Tab extends StatelessWidget {
           child: Padding(
             padding: EdgeInsets.symmetric(horizontal: padding),
             child: Center(
-              child: TweenAnimationBuilder<Color?>(
-                tween: ColorTween(
-                  end: selected ? colors.onSurface : colors.onSurfaceVariant,
-                ),
-                duration: Motion.of(context, Motion.medium),
-                curve: Motion.standard,
-                builder: (context, color, _) => Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: fontSize,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: color,
-                  ),
-                ),
-              ),
+              child: pager == null
+                  ? title(context, null)
+                  : ListenableBuilder(listenable: pager!, builder: title),
             ),
           ),
         ),
@@ -280,6 +328,13 @@ class _Tab extends StatelessWidget {
     );
   }
 }
+
+double? _pageOf(PageController? pager) =>
+    pager != null &&
+        pager.positions.length == 1 &&
+        pager.position.hasContentDimensions
+    ? pager.page
+    : null;
 
 class _PagerIndicator extends CustomPainter {
   _PagerIndicator({

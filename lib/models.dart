@@ -526,6 +526,7 @@ class CatalogPagination {
 class CatalogPage {
   CatalogPage(
     this.items, {
+    this.cumulative = false,
     this.hasMore = false,
     this.warning = '',
     this.page = 1,
@@ -533,6 +534,7 @@ class CatalogPage {
     this.pagination,
   });
   final List<Drama> items;
+  final bool cumulative;
   final bool hasMore;
   final String warning;
   final int page;

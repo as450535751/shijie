@@ -556,8 +556,8 @@ class _ListCard extends StatelessWidget {
       child: InkWell(
         autofocus: autofocus,
         onTap: onTap,
-        onLongPress: onMore,
-        onSecondaryTap: onMore,
+        onLongPress: desktopPlatform ? null : onMore,
+        onSecondaryTap: desktopPlatform ? null : onMore,
         borderRadius: BorderRadius.circular(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -736,8 +736,8 @@ class _ListLeftCard extends StatelessWidget {
       child: InkWell(
         autofocus: autofocus,
         onTap: onTap,
-        onLongPress: onMore,
-        onSecondaryTap: onMore,
+        onLongPress: desktopPlatform ? null : onMore,
+        onSecondaryTap: desktopPlatform ? null : onMore,
         borderRadius: BorderRadius.circular(12),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -908,8 +908,8 @@ class _WideSideListCard extends StatelessWidget {
       child: InkWell(
         autofocus: autofocus,
         onTap: onTap,
-        onLongPress: onMore,
-        onSecondaryTap: onMore,
+        onLongPress: desktopPlatform ? null : onMore,
+        onSecondaryTap: desktopPlatform ? null : onMore,
         borderRadius: BorderRadius.circular(10),
         child: Row(
           children: [
@@ -1054,8 +1054,8 @@ class _TextOnlyCard extends StatelessWidget {
       child: InkWell(
         autofocus: autofocus,
         onTap: onTap,
-        onLongPress: onMore,
-        onSecondaryTap: onMore,
+        onLongPress: desktopPlatform ? null : onMore,
+        onSecondaryTap: desktopPlatform ? null : onMore,
         borderRadius: BorderRadius.circular(10),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 44),
@@ -1313,8 +1313,8 @@ class _WaterfallCard extends StatelessWidget {
       child: InkWell(
         autofocus: autofocus,
         onTap: onTap,
-        onLongPress: onMore,
-        onSecondaryTap: onMore,
+        onLongPress: desktopPlatform ? null : onMore,
+        onSecondaryTap: desktopPlatform ? null : onMore,
         borderRadius: BorderRadius.circular(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

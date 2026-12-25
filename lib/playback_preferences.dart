@@ -184,6 +184,7 @@ class PlaybackPreferences {
     this.autoFollow = false,
     this.autoFollowEpisodes = defaultAutoFollowEpisodes,
     this.autoFollowSeconds = defaultAutoFollowSeconds,
+    this.incognito = false,
     this.limitWatchHistory = true,
     this.minimumWatchHistorySeconds = defaultMinimumWatchHistorySeconds,
     this.clearHistoryOnFinished = false,
@@ -242,6 +243,7 @@ class PlaybackPreferences {
   final bool autoFollow;
   final int autoFollowEpisodes;
   final int autoFollowSeconds;
+  final bool incognito;
   final bool limitWatchHistory;
   final int minimumWatchHistorySeconds;
   final bool clearHistoryOnFinished;
@@ -319,6 +321,7 @@ class PlaybackPreferences {
     bool? autoFollow,
     int? autoFollowEpisodes,
     int? autoFollowSeconds,
+    bool? incognito,
     bool? limitWatchHistory,
     int? minimumWatchHistorySeconds,
     bool? clearHistoryOnFinished,
@@ -379,6 +382,7 @@ class PlaybackPreferences {
     autoFollow: autoFollow ?? this.autoFollow,
     autoFollowEpisodes: autoFollowEpisodes ?? this.autoFollowEpisodes,
     autoFollowSeconds: autoFollowSeconds ?? this.autoFollowSeconds,
+    incognito: incognito ?? this.incognito,
     limitWatchHistory: limitWatchHistory ?? this.limitWatchHistory,
     clearHistoryOnFinished:
         clearHistoryOnFinished ?? this.clearHistoryOnFinished,
@@ -443,6 +447,7 @@ class PlaybackPreferences {
     'autoFollow': autoFollow,
     'autoFollowEpisodes': autoFollowEpisodes,
     'autoFollowSeconds': autoFollowSeconds,
+    'incognito': incognito,
     'limitWatchHistory': limitWatchHistory,
     'minimumWatchHistorySeconds': minimumWatchHistorySeconds,
     'clearHistoryOnFinished': clearHistoryOnFinished,
@@ -534,6 +539,7 @@ class PlaybackPreferences {
         minimum: 0,
         maximum: maxWatchThresholdSeconds,
       ),
+      incognito: value['incognito'] == true,
       limitWatchHistory: value['limitWatchHistory'] != false,
       clearHistoryOnFinished: value['clearHistoryOnFinished'] == true,
       minimumWatchHistorySeconds: _watchThreshold(

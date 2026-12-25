@@ -196,7 +196,7 @@ class _SearchPageState extends State<SearchPage> {
     _suggestion++;
     _searchGen++;
     _cancelAggregate();
-    if (_tag.isEmpty) {
+    if (_tag.isEmpty && !widget.store.playbackPreferences.incognito) {
       unawaited(widget.store.rememberSearch(query).catchError((Object _) {}));
     }
     _results?.dispose();
@@ -242,11 +242,18 @@ class _SearchPageState extends State<SearchPage> {
     _results?.dispose();
     final catalog = _catalog;
     final tag = _tag;
-    final results = _results = DramaFeed(
+    late final DramaFeed results;
+    results = DramaFeed(
       load: (page, _) => tag.isEmpty
           ? catalog.search(query, page: page, category: category)
-          : catalog.searchTag(tag, page: page),
+          : catalog.searchTag(
+              tag,
+              page: page,
+              isCurrent: () =>
+                  mounted && _results == results && widget.store.canBrowse,
+            ),
     )..addListener(() => setState(() {}));
+    _results = results;
     unawaited(results.reload());
   }
 
@@ -751,7 +758,10 @@ class _SearchPageState extends State<SearchPage> {
         ),
         if (!_local && !_aggregate && !_groupMode && _tag.isNotEmpty)
           _tagFilter(context)
-        else if (!_local && !_aggregate && !_groupMode && _source.searchCategories.isNotEmpty)
+        else if (!_local &&
+            !_aggregate &&
+            !_groupMode &&
+            _source.searchCategories.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: SizedBox(
@@ -1005,9 +1015,9 @@ class _SearchPageState extends State<SearchPage> {
       key: ValueKey(('results', _submitted)),
       listenable: widget.store,
       builder: (context, _) => LayoutBuilder(
-        builder: (context, constraints) => AutoLoadMore(
-          feed: results,
-          child: CustomScrollView(
+        builder: (context, constraints) {
+          final manual = _tag.isNotEmpty && _catalog.tagSearchLimited;
+          final grid = CustomScrollView(
             slivers: [
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(
@@ -1033,11 +1043,21 @@ class _SearchPageState extends State<SearchPage> {
                   inset,
                   television ? 27 : 16,
                 ),
-                sliver: SliverToBoxAdapter(child: FeedFooter(feed: results)),
+                sliver: SliverToBoxAdapter(
+                  child: manual && results.canLoadMore
+                      ? Center(
+                          child: TextButton(
+                            onPressed: results.loadMore,
+                            child: Text(tr('继续查找')),
+                          ),
+                        )
+                      : FeedFooter(feed: results),
+                ),
               ),
             ],
-          ),
-        ),
+          );
+          return manual ? grid : AutoLoadMore(feed: results, child: grid);
+        },
       ),
     );
   }

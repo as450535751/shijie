@@ -5,6 +5,13 @@ import 'package:duanju_app/playback_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('incognito defaults off and round trips', () {
+    const defaults = PlaybackPreferences();
+    expect(defaults.incognito, isFalse);
+    final changed = defaults.copyWith(incognito: true);
+    expect(PlaybackPreferences.fromJson(changed.toJson()).incognito, isTrue);
+  });
+
   test('history limit defaults on and an explicit opt-out round trips', () {
     final old = PlaybackPreferences.fromJson(const {'speed': 1.5});
     expect(old.speed, 1.5);

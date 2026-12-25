@@ -37,6 +37,15 @@ class _SequentialRepository extends FakeRepository {
       );
 }
 
+class _TrackingRepository extends FakeRepository {
+  int recommendationCancels = 0;
+
+  @override
+  Future<void> cancelRecommendations() async {
+    recommendationCancels++;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -162,7 +171,24 @@ void main() {
         'hongguo|||1',
         'hongguo|short_play||1',
       ]);
-      expect(repository.catalogLanes, ['ahead', 'ahead']);
+      expect(repository.catalogLanes.toSet(), hasLength(2));
+      await explore.refresh();
+      expect(repository.catalogLanes.last, repository.catalogLanes.first);
+    },
+  );
+
+  test(
+    'only changing source cancels retained recommendations during navigation',
+    () async {
+      final repository = _TrackingRepository();
+      final explore = await _open(repository);
+      final before = repository.recommendationCancels;
+      explore.select('');
+      await pumpEventQueue();
+      expect(repository.recommendationCancels, before);
+      await explore.store.setSourceEnabled('hongguo', false);
+      await pumpEventQueue();
+      expect(repository.recommendationCancels, greaterThan(before));
     },
   );
 

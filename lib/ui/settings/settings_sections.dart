@@ -446,6 +446,14 @@ class SettingsSection extends StatelessWidget {
               ),
             ),
           SwitchTile(
+            title: tr('无痕浏览'),
+            subtitle: tr('不保存观看记录和搜索记录，关闭后恢复'),
+            value: preferences.incognito,
+            onChanged: (value) => savePreferences(
+              store.playbackPreferences.copyWith(incognito: value),
+            ),
+          ),
+          SwitchTile(
             title: tr('看完后清除观看记录'),
             subtitle: tr('播完最后一集后从观看记录中移除，追剧不受影响'),
             value: preferences.clearHistoryOnFinished,
