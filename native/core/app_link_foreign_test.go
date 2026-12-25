@@ -96,6 +96,7 @@ func TestLinkYoutubeCandidates(t *testing.T) {
 			"author": "Channel",
 		},
 		"streamingData": map[string]any{
+			"hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/video",
 			"formats": []any{
 				map[string]any{
 					"url":      "https://rr1.googlevideo.com/videoplayback?itag=18",
@@ -140,6 +141,38 @@ func TestLinkYoutubeCandidates(t *testing.T) {
 	}
 }
 
+func TestLinkYoutubeHLSFallback(t *testing.T) {
+	payload := map[string]any{
+		"playabilityStatus": map[string]any{"status": "OK"},
+		"videoDetails": map[string]any{
+			"title":  "HLS Video",
+			"author": "Channel",
+		},
+		"streamingData": map[string]any{
+			"hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/video",
+			"adaptiveFormats": []any{
+				map[string]any{"signatureCipher": "s=abc", "mimeType": "video/mp4"},
+			},
+		},
+	}
+	candidates, reason := linkYoutubeCandidates(
+		context.Background(), linkForeignTestClient(), payload,
+		"dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+	)
+	if reason != "" {
+		t.Fatalf("reason = %q", reason)
+	}
+	if len(candidates) != 1 || candidates[0].Ext != "m3u8" {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if !strings.Contains(candidates[0].URL, "hls_variant") {
+		t.Fatalf("url = %q", candidates[0].URL)
+	}
+	if candidates[0].Title != "HLS Video - Channel" {
+		t.Fatalf("title = %q", candidates[0].Title)
+	}
+}
+
 func TestLinkParseTiktokPage(t *testing.T) {
 	payload, _ := json.Marshal(map[string]any{
 		"__DEFAULT_SCOPE__": map[string]any{
@@ -170,6 +203,60 @@ func TestLinkParseTiktokPage(t *testing.T) {
 	}
 	if candidates[0].Title != "tik tok clip" {
 		t.Fatalf("title = %q", candidates[0].Title)
+	}
+}
+
+func TestLinkParseTiktokAPIData(t *testing.T) {
+	body := []byte(`<html><head><script id="api-data" type="application/json">` +
+		`{"videoDetail":{"statusCode":0,"itemInfo":{"itemStruct":{"id":"7706755650570751262",` +
+		`"desc":"api data clip","video":{"playAddr":"https://v16m-default.akamaized.net/play.mp4",` +
+		`"downloadAddr":"https://v16m-default.akamaized.net/download.mp4"}}}}}` +
+		`</script></head></html>`)
+	candidates := linkParseTiktokPage(
+		context.Background(), linkForeignTestClient(), body,
+		"7706755650570751262", "https://www.tiktok.com/@jrhq5858/video/7706755650570751262",
+	)
+	if len(candidates) < 1 || candidates[0].URL != "https://v16m-default.akamaized.net/play.mp4" {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if candidates[0].Title != "api data clip" {
+		t.Fatalf("title = %q", candidates[0].Title)
+	}
+}
+
+func TestLinkParseTiktokAPIDataEscapedSlashes(t *testing.T) {
+	body := []byte(`<script id="api-data" type="application/json">` +
+		`{"videoDetail":{"itemInfo":{"itemStruct":{"desc":"escaped","video":` +
+		`{"playAddr":"https:\u002F\u002Fv16m-default.akamaized.net\u002Fobj\u002Ftos\u002Fplay.mp4"}}}}}` +
+		`</script>`)
+	candidates := linkParseTiktokPage(context.Background(), linkForeignTestClient(), body, "1", "https://www.tiktok.com/@u/video/1")
+	if len(candidates) != 1 || candidates[0].URL != "https://v16m-default.akamaized.net/obj/tos/play.mp4" {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+}
+
+func TestLinkTikwmCandidates(t *testing.T) {
+	body := []byte(`{"code":0,"msg":"success","data":{"id":"7706755650570751262",` +
+		`"title":"mirror clip","play":"https://v19.tiktokcdn-us.com/play.mp4",` +
+		`"wmplay":"https://v19.tiktokcdn-us.com/wmplay.mp4"}}`)
+	candidates := linkTikwmCandidates(
+		context.Background(), linkForeignTestClient(), body,
+		"https://www.tiktok.com/@u/video/7706755650570751262",
+	)
+	if len(candidates) != 2 {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if candidates[0].URL != "https://v19.tiktokcdn-us.com/play.mp4" {
+		t.Fatalf("play candidate = %+v", candidates[0])
+	}
+	if candidates[0].Title != "mirror clip" || candidates[0].Ext != "mp4" {
+		t.Fatalf("title/ext = %q %q", candidates[0].Title, candidates[0].Ext)
+	}
+	if failed := linkTikwmCandidates(
+		context.Background(), linkForeignTestClient(),
+		[]byte(`{"code":-1,"msg":"failed"}`), "https://www.tiktok.com/@u/video/1",
+	); failed != nil {
+		t.Fatalf("failed payload candidates = %+v", failed)
 	}
 }
 
@@ -213,6 +300,91 @@ func TestLinkRedditCandidates(t *testing.T) {
 	}
 	if candidates[0].Ext != "m3u8" || candidates[1].Ext != "mp4" {
 		t.Fatalf("exts = %q %q", candidates[0].Ext, candidates[1].Ext)
+	}
+}
+
+func TestLinkRedditPageCandidates(t *testing.T) {
+	body := []byte(`<html><shreddit-post post-title="Clip &amp; Title">` +
+		`<shreddit-player src="https://v.redd.it/7cefxmivvm9i1/HLSPlaylist.m3u8?a=1&amp;b=2" ` +
+		`preview="https://v.redd.it/7cefxmivvm9i1/CMAF_96.mp4"></shreddit-player></shreddit-post></html>`)
+	candidates := linkRedditPageCandidates(
+		context.Background(), linkForeignTestClient(), body,
+		"https://www.reddit.com/r/test/comments/abc/slug/",
+	)
+	if len(candidates) != 2 {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if candidates[0].Ext != "m3u8" || !strings.Contains(candidates[0].URL, "HLSPlaylist.m3u8?a=1&b=2") {
+		t.Fatalf("hls candidate = %+v", candidates[0])
+	}
+	if candidates[0].Title != "Clip & Title" {
+		t.Fatalf("title = %q", candidates[0].Title)
+	}
+	if candidates[1].Ext != "mp4" || !strings.Contains(candidates[1].URL, "CMAF_96.mp4") {
+		t.Fatalf("fallback candidate = %+v", candidates[1])
+	}
+}
+
+func TestLinkResolveRedditChallenge(t *testing.T) {
+	token := strings.Repeat("ab12cd34", 4)
+	challenge := []byte(`<html><body><form hidden method="GET" action="/r/test/comments/abc/slug/">` +
+		`<input type="hidden" name="jsc_token" value="JSC-TOKEN"></form>` +
+		`<script>(async e=>e+e)("` + token + `")</script></body></html>`)
+	post := []byte(`<html><shreddit-post post-title="Clip &amp; Title">` +
+		`<shreddit-player src="https://v.redd.it/7cefxmivvm9i1/HLSPlaylist.m3u8?a=1&amp;b=2"></shreddit-player>` +
+		`</shreddit-post><a href="https://v.redd.it/7cefxmivvm9i1/CMAF_96.mp4">x</a></html>`)
+	solved := false
+	client := &http.Client{Transport: linkForeignTestTransport(func(request *http.Request) (*http.Response, error) {
+		address := request.URL.String()
+		reply := func(status int, contentType string, body []byte) *http.Response {
+			return &http.Response{
+				StatusCode: status,
+				Header:     http.Header{"Content-Type": []string{contentType}},
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Request:    request,
+			}
+		}
+		switch {
+		case strings.Contains(address, ".json"):
+			return reply(http.StatusForbidden, "text/html", []byte("blocked")), nil
+		case strings.Contains(address, "js_challenge=1"):
+			query := request.URL.Query()
+			if query.Get("solution") != token+token {
+				t.Fatalf("solution = %q", query.Get("solution"))
+			}
+			if query.Get("jsc_token") != "JSC-TOKEN" {
+				t.Fatalf("jsc_token = %q", query.Get("jsc_token"))
+			}
+			if query.Get("js_challenge") != "1" {
+				t.Fatalf("js_challenge = %q", query.Get("js_challenge"))
+			}
+			solved = true
+			return reply(http.StatusOK, "text/html", post), nil
+		case strings.Contains(address, "v.redd.it"):
+			return reply(http.StatusOK, "application/x-mpegurl", []byte("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n")), nil
+		case strings.Contains(address, "/r/test/comments/abc/slug"):
+			return reply(http.StatusOK, "text/html", challenge), nil
+		}
+		return reply(http.StatusNotFound, "text/html", []byte("missing")), nil
+	})}
+	candidates, err := resolveRedditLink(context.Background(), client, "https://www.reddit.com/r/test/comments/abc/slug/")
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if !solved {
+		t.Fatal("challenge was not solved")
+	}
+	if len(candidates) != 2 {
+		t.Fatalf("candidates = %+v", candidates)
+	}
+	if candidates[0].Kind != "hls" || !strings.Contains(candidates[0].URL, "HLSPlaylist.m3u8") {
+		t.Fatalf("hls candidate = %+v", candidates[0])
+	}
+	if candidates[0].Title != "Clip & Title" {
+		t.Fatalf("title = %q", candidates[0].Title)
+	}
+	if !strings.Contains(candidates[1].URL, "CMAF_96.mp4") {
+		t.Fatalf("fallback candidate = %+v", candidates[1])
 	}
 }
 

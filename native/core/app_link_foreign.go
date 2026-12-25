@@ -9,6 +9,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"sort"
@@ -38,6 +39,13 @@ var (
 	linkVimeoIDPattern       = regexp.MustCompile(`/(\d{5,12})(?:/([0-9A-Za-z]+))?`)
 	linkDailymotionPattern   = regexp.MustCompile(`(?i)/(?:video|embed/video)/([0-9A-Za-z]+)`)
 	linkDailymotionShort     = regexp.MustCompile(`^/([0-9A-Za-z]+)/?$`)
+	linkRedditJSCTokenRegex  = regexp.MustCompile(`(?is)name="jsc_token"[^>]*value="([^"]*)"`)
+	linkRedditJSCTokenAlt    = regexp.MustCompile(`(?is)value="([^"]*)"[^>]*name="jsc_token"`)
+	linkRedditActionRegex    = regexp.MustCompile(`(?is)<form[^>]*action="([^"]+)"`)
+	linkRedditChallengeRegex = regexp.MustCompile(`\(async\s*e\s*=>\s*e\s*\+\s*e\)\("([0-9A-Za-z]{16,})"\)`)
+	linkRedditTitleRegex     = regexp.MustCompile(`(?is)post-title="([^"]*)"`)
+	linkRedditPlayerRegex    = regexp.MustCompile(`(?is)<shreddit-player[^>]+src="([^"]+)"`)
+	linkRedditCMAFRegex      = regexp.MustCompile(`https://v\.redd\.it/[0-9A-Za-z]+/CMAF_\d+\.mp4`)
 	linkJSONStringPattern    = regexp.MustCompile(`"((?:\\.|[^"\\])*)"`)
 	linkMetaTagPattern       = regexp.MustCompile(`(?is)<meta[^>]+(?:property|name)=["']og:title["'][^>]*>`)
 	linkMetaContentRegex     = regexp.MustCompile(`(?is)content=["']([^"']*)["']`)
@@ -462,15 +470,35 @@ func linkParseYoutubeID(address string) string {
 }
 
 type linkYoutubeClientProfile struct {
-	name    string
-	version string
+	name     string
+	version  string
+	clientID string
+	agent    string
+	context  map[string]any
 }
 
 var linkYoutubeClients = []linkYoutubeClientProfile{
-	{name: "ANDROID", version: "19.44.38"},
-	{name: "IOS", version: "19.45.4"},
-	{name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", version: "2.0"},
-	{name: "WEB", version: "2.20240726.00.00"},
+	{
+		name: "ANDROID", version: "21.26.364", clientID: "3",
+		agent: "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
+		context: map[string]any{
+			"androidSdkVersion": 30,
+			"osName":            "Android",
+			"osVersion":         "11",
+		},
+	},
+	{
+		name: "IOS", version: "21.26.4", clientID: "5",
+		agent: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+		context: map[string]any{
+			"deviceMake":  "Apple",
+			"deviceModel": "iPhone16,2",
+			"osName":      "iPhone",
+			"osVersion":   "18.3.2.22D82",
+		},
+	},
+	{name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER", version: "2.0", clientID: "85", agent: nativeLinkUserAgent},
+	{name: "WEB", version: "2.20240726.00.00", clientID: "1", agent: nativeLinkUserAgent},
 }
 
 func resolveYoutubeLink(ctx context.Context, client *http.Client, address string) ([]nativeLinkCandidate, error) {
@@ -510,16 +538,18 @@ func resolveYoutubeLink(ctx context.Context, client *http.Client, address string
 		}
 	}
 	for _, profile := range linkYoutubeClients {
-		payload, requestErr := linkYoutubeInnerTube(ctx, client, id, visitor, apiKey, profile)
-		if requestErr != nil {
-			continue
-		}
-		candidates, reason := linkYoutubeCandidates(ctx, client, payload, id, pageURL)
-		if len(candidates) > 0 {
-			return candidates, nil
-		}
-		if reason != "" {
-			lastReason = reason
+		for attempt := 0; attempt < 2; attempt++ {
+			payload, requestErr := linkYoutubeInnerTube(ctx, client, id, visitor, apiKey, profile)
+			if requestErr != nil {
+				continue
+			}
+			candidates, reason := linkYoutubeCandidates(ctx, client, payload, id, pageURL)
+			if len(candidates) > 0 {
+				return candidates, nil
+			}
+			if reason != "" {
+				lastReason = reason
+			}
 		}
 	}
 	if lastReason != "" {
@@ -558,21 +588,15 @@ func linkYoutubeInnerTube(
 		"hl":            "en",
 		"gl":            "US",
 	}
+	for name, value := range profile.context {
+		clientContext[name] = value
+	}
 	if visitor != "" {
 		clientContext["visitorData"] = visitor
 	}
-	userAgent := nativeLinkUserAgent
-	switch profile.name {
-	case "ANDROID":
-		clientContext["androidSdkVersion"] = 30
-		clientContext["osName"] = "Android"
-		clientContext["osVersion"] = "11"
-		userAgent = "com.google.android.youtube/19.44.38 (Linux; U; Android 11) gzip"
-	case "IOS":
-		clientContext["deviceMake"] = "Apple"
-		clientContext["deviceModel"] = "iPhone16,2"
-		clientContext["osName"] = "iPhone"
-		clientContext["osVersion"] = "18.1.0.22B83"
+	userAgent := profile.agent
+	if userAgent == "" {
+		userAgent = nativeLinkUserAgent
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"context":        map[string]any{"client": clientContext},
@@ -584,13 +608,19 @@ func linkYoutubeInnerTube(
 	if apiKey != "" {
 		endpoint += "&key=" + url.QueryEscape(apiKey)
 	}
+	headers := map[string]string{
+		"Content-Type":             "application/json",
+		"Origin":                   "https://www.youtube.com",
+		"Accept-Language":          "en-US,en;q=0.9",
+		"X-YouTube-Client-Name":    profile.clientID,
+		"X-YouTube-Client-Version": profile.version,
+	}
+	if visitor != "" {
+		headers["X-Goog-Visitor-Id"] = visitor
+	}
 	body, err := linkForeignPost(
 		ctx, client, endpoint, linkYoutubeReferer, userAgent,
-		map[string]string{
-			"Content-Type":    "application/json",
-			"Origin":          "https://www.youtube.com",
-			"Accept-Language": "en-US,en;q=0.9",
-		},
+		headers,
 		payload, linkForeignJSONLimit,
 	)
 	if err != nil {
@@ -661,6 +691,22 @@ func linkYoutubeCandidates(
 	}
 	collect("formats", true)
 	collect("adaptiveFormats", false)
+	hasMuxed := false
+	for _, format := range formats {
+		if format.muxed {
+			hasMuxed = true
+			break
+		}
+	}
+	if !hasMuxed {
+		if hls := linkText(streaming["hlsManifestUrl"], ""); hls != "" {
+			candidate := linkForeignCandidate(
+				ctx, client, hls, linkYoutubeReferer,
+				linkForeignTitle(title, "YouTube 视频"), "m3u8", pageURL, nativeLinkUserAgent,
+			)
+			return []nativeLinkCandidate{candidate}, ""
+		}
+	}
 	if len(formats) == 0 {
 		return nil, "播放地址需要签名解密，暂时无法解析"
 	}
@@ -675,13 +721,6 @@ func linkYoutubeCandidates(
 	})
 	seen := map[string]bool{}
 	var out []nativeLinkCandidate
-	hasMuxed := false
-	for _, format := range formats {
-		if format.muxed {
-			hasMuxed = true
-			break
-		}
-	}
 	for _, format := range formats {
 		if len(out) >= 4 {
 			break
@@ -744,11 +783,12 @@ func resolveTiktokLink(ctx context.Context, client *http.Client, address string)
 		userAgent string
 		address   string
 	}{
-		{nativeLinkUserAgent, pageURL},
 		{linkMobileUserAgent, pageURL},
+		{nativeLinkUserAgent, pageURL},
 		{nativeLinkUserAgent, "https://www.tiktok.com/embed/v2/" + id},
 		{nativeLinkUserAgent, "https://www.tiktok.com/player/v1/" + id},
 	}
+	var pageCandidates []nativeLinkCandidate
 	for _, attempt := range attempts {
 		body, _, err := linkForeignGet(
 			ctx, client, attempt.address, linkTiktokReferer, attempt.userAgent,
@@ -758,10 +798,88 @@ func resolveTiktokLink(ctx context.Context, client *http.Client, address string)
 			continue
 		}
 		if candidates := linkParseTiktokPage(ctx, client, body, id, address); len(candidates) > 0 {
-			return candidates, nil
+			if linkForeignAnyReachable(ctx, client, candidates) {
+				return candidates, nil
+			}
+			pageCandidates = candidates
 		}
 	}
+	if candidates := linkTiktokMirror(ctx, client, address, pageURL); len(candidates) > 0 {
+		return candidates, nil
+	}
+	if len(pageCandidates) > 0 {
+		return pageCandidates, nil
+	}
 	return nil, errors.New("TikTok 页面里没有找到可下载的视频")
+}
+
+func linkForeignAnyReachable(
+	ctx context.Context,
+	client *http.Client,
+	candidates []nativeLinkCandidate,
+) bool {
+	for _, candidate := range candidates {
+		probe, err := fetchLinkProbeUA(
+			ctx, client, candidate.URL, candidate.Referer, candidate.UserAgent, nativeLinkProbeBytes,
+		)
+		if err != nil {
+			continue
+		}
+		switch linkBodyKind(probe) {
+		case "file", "hls":
+			return true
+		}
+	}
+	return false
+}
+
+func linkTiktokMirror(
+	ctx context.Context,
+	client *http.Client,
+	address, pageURL string,
+) []nativeLinkCandidate {
+	api := "https://www.tikwm.com/api/?url=" + url.QueryEscape(address)
+	body, _, err := linkForeignGet(
+		ctx, client, api, linkTiktokReferer, nativeLinkUserAgent, nil, linkForeignJSONLimit,
+	)
+	if err != nil {
+		return nil
+	}
+	return linkTikwmCandidates(ctx, client, body, pageURL)
+}
+
+func linkTikwmCandidates(
+	ctx context.Context,
+	client *http.Client,
+	body []byte,
+	pageURL string,
+) []nativeLinkCandidate {
+	var payload map[string]any
+	if json.Unmarshal(body, &payload) != nil {
+		return nil
+	}
+	if linkInt(payload["code"]) != 0 {
+		return nil
+	}
+	data, _ := payload["data"].(map[string]any)
+	if data == nil {
+		return nil
+	}
+	title := linkForeignTitle(linkText(data["title"], ""), "TikTok 视频")
+	seen := map[string]bool{}
+	var out []nativeLinkCandidate
+	for _, key := range []string{"hdplay", "play", "wmplay"} {
+		media := linkText(data[key], "")
+		if media == "" {
+			continue
+		}
+		candidate := linkForeignCandidate(ctx, client, media, linkTiktokReferer, title, "mp4", pageURL, nativeLinkUserAgent)
+		out = linkForeignAppend(seen, out, candidate)
+		if len(out) >= 3 {
+			break
+		}
+	}
+	return out
 }
 
 func linkParseTiktokPage(
@@ -770,7 +888,7 @@ func linkParseTiktokPage(
 	body []byte,
 	id, pageURL string,
 ) []nativeLinkCandidate {
-	for _, marker := range []string{"__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE"} {
+	for _, marker := range []string{"__UNIVERSAL_DATA_FOR_REHYDRATION__", "SIGI_STATE", `"videoDetail"`} {
 		raw, ok := linkJSONAssignment(body, marker)
 		if !ok {
 			continue
@@ -787,6 +905,18 @@ func linkParseTiktokPage(
 }
 
 func linkTiktokItem(payload map[string]any, id string) map[string]any {
+	if detail, ok := payload["videoDetail"].(map[string]any); ok {
+		if info, ok := detail["itemInfo"].(map[string]any); ok {
+			if item, ok := info["itemStruct"].(map[string]any); ok {
+				return item
+			}
+		}
+	}
+	if info, ok := payload["itemInfo"].(map[string]any); ok {
+		if item, ok := info["itemStruct"].(map[string]any); ok {
+			return item
+		}
+	}
 	if scope, ok := payload["__DEFAULT_SCOPE__"].(map[string]any); ok {
 		if detail, ok := scope["webapp.video-detail"].(map[string]any); ok {
 			if info, ok := detail["itemInfo"].(map[string]any); ok {
@@ -1103,10 +1233,16 @@ func linkParseFacebookPage(
 // Reddit
 
 func resolveRedditLink(ctx context.Context, client *http.Client, address string) ([]nativeLinkCandidate, error) {
-	final := address
-	if linkHostMatches(linkHostOf(address), "redd.it") {
-		if resolved, err := linkResolveRedirect(ctx, client, address, nativeLinkUserAgent); err == nil {
-			final = resolved
+	jarClient := linkRedditClient(client)
+	body, final, pageErr := linkForeignGet(
+		ctx, jarClient, address, linkRedditReferer, nativeLinkUserAgent, nil, linkForeignJSONLimit,
+	)
+	if pageErr == nil {
+		if solved, ok := linkRedditSolve(ctx, jarClient, body, final); ok {
+			body = solved
+		}
+		if candidates := linkRedditPageCandidates(ctx, client, body, address); len(candidates) > 0 {
+			return candidates, nil
 		}
 	}
 	parsed, err := url.Parse(final)
@@ -1115,33 +1251,66 @@ func resolveRedditLink(ctx context.Context, client *http.Client, address string)
 	}
 	path := strings.TrimRight(parsed.Path, "/")
 	if path == "" {
+		if pageErr != nil {
+			return nil, pageErr
+		}
 		return nil, errors.New("无法识别 Reddit 帖子链接")
 	}
 	if !strings.HasSuffix(path, ".json") {
 		path += ".json"
 	}
 	api := "https://www.reddit.com" + path + "?raw_json=1&limit=1"
-	body, _, err := linkForeignGet(ctx, client, api, linkRedditReferer, nativeLinkUserAgent, nil, linkForeignJSONLimit)
-	if err != nil {
-		return nil, err
+	apiBody, _, apiErr := linkForeignGet(ctx, client, api, linkRedditReferer, nativeLinkUserAgent, nil, linkForeignJSONLimit)
+	if apiErr == nil {
+		if candidates := linkRedditJSONCandidates(ctx, client, apiBody, address); len(candidates) > 0 {
+			return candidates, nil
+		}
 	}
+	if pageErr != nil {
+		return nil, pageErr
+	}
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	return nil, errors.New("Reddit 帖子没有可下载的视频")
+}
+
+func linkRedditClient(client *http.Client) *http.Client {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return client
+	}
+	return &http.Client{
+		Transport:     client.Transport,
+		Timeout:       client.Timeout,
+		CheckRedirect: client.CheckRedirect,
+		Jar:           jar,
+	}
+}
+
+func linkRedditJSONCandidates(
+	ctx context.Context,
+	client *http.Client,
+	body []byte,
+	pageURL string,
+) []nativeLinkCandidate {
 	var listing []any
 	if json.Unmarshal(body, &listing) != nil || len(listing) == 0 {
-		return nil, errors.New("Reddit 返回内容无法解析")
+		return nil
 	}
 	root, _ := listing[0].(map[string]any)
 	data, _ := root["data"].(map[string]any)
 	children, _ := data["children"].([]any)
 	if len(children) == 0 {
-		return nil, errors.New("Reddit 没有找到帖子内容")
+		return nil
 	}
 	child, _ := children[0].(map[string]any)
 	post, _ := child["data"].(map[string]any)
 	if post == nil {
-		return nil, errors.New("Reddit 帖子内容无效")
+		return nil
 	}
-	if candidates := linkRedditCandidates(ctx, client, post, address); len(candidates) > 0 {
-		return candidates, nil
+	if candidates := linkRedditCandidates(ctx, client, post, pageURL); len(candidates) > 0 {
+		return candidates
 	}
 	if crossposts, ok := post["crosspost_parent_list"].([]any); ok {
 		for _, raw := range crossposts {
@@ -1149,12 +1318,89 @@ func resolveRedditLink(ctx context.Context, client *http.Client, address string)
 			if parent == nil {
 				continue
 			}
-			if candidates := linkRedditCandidates(ctx, client, parent, address); len(candidates) > 0 {
-				return candidates, nil
+			if candidates := linkRedditCandidates(ctx, client, parent, pageURL); len(candidates) > 0 {
+				return candidates
 			}
 		}
 	}
-	return nil, errors.New("Reddit 帖子没有可下载的视频")
+	return nil
+}
+
+func linkRedditSolve(ctx context.Context, client *http.Client, body []byte, final string) ([]byte, bool) {
+	token := ""
+	for _, pattern := range []*regexp.Regexp{linkRedditJSCTokenRegex, linkRedditJSCTokenAlt} {
+		if match := pattern.FindSubmatch(body); len(match) > 1 {
+			token = html.UnescapeString(string(match[1]))
+			break
+		}
+	}
+	if token == "" {
+		return nil, false
+	}
+	solution := ""
+	if match := linkRedditChallengeRegex.FindSubmatch(body); len(match) > 1 {
+		solution = string(match[1]) + string(match[1])
+	}
+	if solution == "" {
+		return nil, false
+	}
+	action := ""
+	if match := linkRedditActionRegex.FindSubmatch(body); len(match) > 1 {
+		action = html.UnescapeString(string(match[1]))
+	}
+	if action == "" {
+		if resolved, parseErr := url.Parse(final); parseErr == nil {
+			action = resolved.Path
+		}
+	}
+	if index := strings.IndexByte(action, '?'); index >= 0 {
+		action = action[:index]
+	}
+	if action == "" || !strings.HasPrefix(action, "/") {
+		return nil, false
+	}
+	target := "https://www.reddit.com" + action + "?solution=" + url.QueryEscape(solution) +
+		"&js_challenge=1&jsc_token=" + url.QueryEscape(token) + "&jsc_orig_r="
+	solved, _, solveErr := linkForeignGet(
+		ctx, client, target, linkRedditReferer, nativeLinkUserAgent, nil, linkForeignJSONLimit,
+	)
+	if solveErr != nil {
+		return nil, false
+	}
+	return solved, true
+}
+
+func linkRedditPageCandidates(
+	ctx context.Context,
+	client *http.Client,
+	body []byte,
+	pageURL string,
+) []nativeLinkCandidate {
+	title := "Reddit 视频"
+	if match := linkRedditTitleRegex.FindSubmatch(body); len(match) > 1 {
+		title = html.UnescapeString(string(match[1]))
+	}
+	seen := map[string]bool{}
+	var out []nativeLinkCandidate
+	for _, match := range linkRedditPlayerRegex.FindAllSubmatch(body, -1) {
+		if len(out) >= 4 {
+			break
+		}
+		address := strings.TrimSpace(html.UnescapeString(string(match[1])))
+		if !strings.Contains(address, "v.redd.it") || !strings.Contains(address, ".m3u8") {
+			continue
+		}
+		candidate := linkForeignCandidate(ctx, client, address, linkRedditReferer, title, "m3u8", pageURL, nativeLinkUserAgent)
+		out = linkForeignAppend(seen, out, candidate)
+	}
+	for _, match := range linkRedditCMAFRegex.FindAll(body, -1) {
+		if len(out) >= 6 {
+			break
+		}
+		candidate := linkForeignCandidate(ctx, client, string(match), linkRedditReferer, title, "mp4", pageURL, nativeLinkUserAgent)
+		out = linkForeignAppend(seen, out, candidate)
+	}
+	return out
 }
 
 func linkRedditCandidates(

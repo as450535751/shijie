@@ -292,11 +292,42 @@ class _DownloadsPageState extends State<DownloadsPage>
       ? view.pending.isNotEmpty
       : _downloadedTab && view.downloaded.isNotEmpty;
 
-  Widget _editButton(_View view, {bool icon = true}) => _textButton(
-    tr('编辑'),
-    _editable(view) ? () => setState(() => _selection = {}) : null,
-    icon: icon ? Icons.check_box_outlined : null,
+  Widget _editButton(_View view) => FocusRing(
+    radius: 20,
+    child: IconButton(
+      tooltip: tr('编辑'),
+      onPressed: _editable(view) ? () => setState(() => _selection = {}) : null,
+      icon: const Icon(Icons.edit_outlined),
+    ),
   );
+
+  Widget? _sourceFilter(_View view) {
+    if (view.sources.length < 2) return null;
+    final colors = Theme.of(context).colorScheme;
+    return PopupMenuButton<String>(
+      key: const ValueKey('download-source-filter'),
+      tooltip: tr('筛选来源'),
+      initialValue: view.source,
+      onSelected: (id) => setState(() => _sources[_tabs.index] = id),
+      icon: Icon(
+        Icons.filter_list_rounded,
+        color: view.source.isEmpty ? null : colors.primary,
+      ),
+      itemBuilder: (context) => [
+        PopupMenuItem(
+          key: const ValueKey('download-source-'),
+          value: '',
+          child: Text(tr('全部')),
+        ),
+        for (final site in view.sources)
+          PopupMenuItem(
+            key: ValueKey('download-source-${site.id}'),
+            value: site.id,
+            child: Text(site.name),
+          ),
+      ],
+    );
+  }
 
   String _selectedTitle(Set<String> selection) => _downloadedTab
       ? tr('已选择 {0} 部', [selection.length])
@@ -448,6 +479,7 @@ class _DownloadsPageState extends State<DownloadsPage>
           ? AppBar(
               title: Text(tr('下载')),
               actions: [
+                ?_sourceFilter(view),
                 if (_pendingTab && view.pending.isNotEmpty) ...[
                   IconButton(
                     tooltip: tr('全部暂停'),
@@ -470,10 +502,10 @@ class _DownloadsPageState extends State<DownloadsPage>
                         : null,
                     icon: const Icon(Icons.play_arrow_rounded),
                   ),
-                  _editButton(view, icon: false),
+                  _editButton(view),
                 ],
                 if (_downloadedTab && view.downloaded.isNotEmpty)
-                  _editButton(view, icon: false),
+                  _editButton(view),
                 if (_mergeTab) _clearMerges(icon: false),
                 const SizedBox(width: 8),
               ],
@@ -494,13 +526,7 @@ class _DownloadsPageState extends State<DownloadsPage>
       body: SafeArea(
         top: false,
         bottom: false,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _chipsSlot(context, _sourceChips(view, inset: 16, scroll: true)),
-            Expanded(child: body),
-          ],
-        ),
+        child: body,
       ),
       bottomNavigationBar: selection == null
           ? null
@@ -567,6 +593,7 @@ class _DownloadsPageState extends State<DownloadsPage>
                       ),
                     ),
                   ),
+                  if (view.selection == null) ?_sourceFilter(view),
                   if (view.selection != null || _editable(view) || _mergeTab)
                     FadeSwitcher(
                       duration: Motion.short,
@@ -614,52 +641,11 @@ class _DownloadsPageState extends State<DownloadsPage>
           ),
           _tabBar(24),
           const SizedBox(height: 8),
-          _chipsSlot(context, _sourceChips(view, inset: 24)),
           Expanded(child: body),
         ],
       ),
     ),
   );
-
-  Widget _chipsSlot(BuildContext context, Widget? chips) => AnimatedSize(
-    duration: Motion.of(context, Motion.short),
-    curve: Motion.standard,
-    alignment: Alignment.topCenter,
-    child: chips ?? const SizedBox(width: double.infinity),
-  );
-
-  Widget? _sourceChips(
-    _View view, {
-    required double inset,
-    bool scroll = false,
-  }) {
-    if (view.sources.length < 2) return null;
-    Widget chip(String id, String label) => FocusRing(
-      radius: 8,
-      child: ChoiceChip(
-        key: ValueKey('download-source-$id'),
-        label: Text(label),
-        showCheckmark: false,
-        selected: view.source == id,
-        onSelected: (_) => setState(() => _sources[_tabs.index] = id),
-      ),
-    );
-    final chips = [
-      chip('', tr('全部')),
-      for (final site in view.sources) chip(site.id, site.name),
-    ];
-    if (scroll) {
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.fromLTRB(inset, 8, inset, 4),
-        child: Row(spacing: 8, children: chips),
-      );
-    }
-    return Padding(
-      padding: EdgeInsets.fromLTRB(inset, 8, inset, 4),
-      child: Wrap(spacing: 8, runSpacing: 8, children: chips),
-    );
-  }
 
   Widget _pendingList(BuildContext context, _View view) => FadeSwitcher(
     scale: true,
