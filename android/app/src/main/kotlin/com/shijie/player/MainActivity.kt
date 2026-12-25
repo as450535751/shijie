@@ -717,6 +717,7 @@ class MainActivity : FlutterActivity() {
             arrayOf(idColumn),
             "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?",
             arrayOf(relativePath, name),
+            null
         )?.use { cursor ->
             if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null
         }
