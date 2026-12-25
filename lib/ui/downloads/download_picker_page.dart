@@ -34,6 +34,16 @@ class _DownloadPickerPageState extends State<DownloadPickerPage> {
   List<Episode> get _episodes => widget.detail.episodes;
 
   @override
+  void initState() {
+    super.initState();
+    final includeVip = widget.store.downloadPreferences.includeVip;
+    _selected.addAll([
+      for (final (index, episode) in _episodes.indexed)
+        if (includeVip || !episode.vip) index,
+    ]);
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_marked) return;
