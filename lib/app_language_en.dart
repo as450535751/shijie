@@ -415,6 +415,12 @@ const englishTexts = <String, String>{
   '已下载的部分会一起删除。': 'The downloaded parts will be deleted too.',
   '取消下载': 'Cancel download',
   '已取消下载': 'Download cancelled',
+  '重新下载': 'Redownload',
+  '重新下载第 {0} 集？': 'Redownload episode {0}?',
+  '已下载的部分会删除，下载将从头开始。':
+      'The downloaded parts will be deleted and the download will start over.',
+  '重新开始下载': 'Restart download',
+  '重新开始下载 {0} 集？': 'Restart downloading {0} episodes?',
   '当前用户没有下载权限': 'The current user isn\'t allowed to download',
   '全部暂停': 'Pause all',
   '全部继续': 'Resume all',

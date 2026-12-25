@@ -2414,7 +2414,9 @@ class NativeRepository extends AppRepository {
     if (ids.any((id) => !visible.contains(id))) {
       throw AppFailure(tr('部分任务已删除或当前用户无权操作，请刷新'));
     }
-    if (command == 'resume') await BackgroundDownloads.ensureStarted();
+    if (command == 'resume' || command == 'restart') {
+      await BackgroundDownloads.ensureStarted();
+    }
     if (epoch != access?.profileEpoch) throw AppFailure(tr('用户已切换，请重新操作'));
     final result = DownloadBatchResult.fromJson(
       await _call({

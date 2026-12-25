@@ -80,8 +80,8 @@ func TestNativeDownloadPlaybackKeepPreservesPartial(t *testing.T) {
 	}
 }
 
-func TestNativeDownloadRestartRequiresRepeatedFailure(t *testing.T) {
-	const source = "restart-after-failure-test"
+func TestNativeDownloadRestartPendingJob(t *testing.T) {
+	const source = "restart-pending-job-test"
 	manager := newTestDownloadManager(t, source)
 	manager.resolve = func(context.Context, nativeDownloadJob) (ProviderMedia, error) {
 		return ProviderMedia{}, errors.New("origin has no media")
@@ -105,20 +105,35 @@ func TestNativeDownloadRestartRequiresRepeatedFailure(t *testing.T) {
 	if job.FailureCount != 0 {
 		t.Fatalf("cancellation counted as failure: %d", job.FailureCount)
 	}
-	for count := 1; count <= nativeDownloadRestartAfter; count++ {
-		if err := manager.control(id, "restart"); err == nil {
-			t.Fatalf("restart accepted before failure %d", count)
-		}
-		if err := manager.control(id, "resume"); err != nil {
-			t.Fatal(err)
+	result, err := manager.controlBatch(context.Background(), []string{id}, "restart")
+	if err != nil || len(result.Completed) != 1 || len(result.Failures) != 0 {
+		t.Fatalf("batch restart = %+v, %v", result, err)
+	}
+	manager.workers.Wait()
+	if _, err := os.Stat(partial); !os.IsNotExist(err) {
+		t.Fatalf("restart left partial file: %v", err)
+	}
+	if job.FailureCount != 1 || job.RestartPending {
+		t.Fatalf("restart did not reset failure history: %+v", job)
+	}
+	for state := range map[string]bool{"queued": true, "downloading": true, "paused": true, "failed": true} {
+		job.State = state
+		if err := manager.control(id, "restart"); err != nil {
+			t.Fatalf("restart rejected for %s: %v", state, err)
 		}
 		manager.workers.Wait()
-		if data, err := os.ReadFile(partial); err != nil || string(data) != "partial" {
-			t.Fatalf("resume %d changed partial = %q, %v", count, data, err)
+		if job.RestartPending {
+			t.Fatalf("restart pending after %s", state)
 		}
-		if job.FailureCount != count {
-			t.Fatalf("after resume %d, failure count = %d", count, job.FailureCount)
-		}
+	}
+	job.State = "completed"
+	if err := manager.control(id, "restart"); err == nil {
+		t.Fatal("restart accepted for completed job")
+	}
+	job.State = "failed"
+	job.FailureCount = nativeDownloadRestartAfter
+	if err := manager.saveLocked(); err != nil {
+		t.Fatal(err)
 	}
 	loaded := nativeDownloads{root: manager.root, jobs: map[string]*nativeDownloadRecord{}}
 	if err := loaded.load(); err != nil {
@@ -128,15 +143,47 @@ func TestNativeDownloadRestartRequiresRepeatedFailure(t *testing.T) {
 	if err != nil || len(jobs) != 1 || !jobs[0].CanRestart {
 		t.Fatalf("restart eligibility did not survive reload = %+v, %v", jobs, err)
 	}
-	if err := manager.control(id, "restart"); err != nil {
+}
+
+func TestNativeDownloadRestartBatchWhileConverting(t *testing.T) {
+	const source = "restart-converting-test"
+	manager := newTestDownloadManager(t, source)
+	manager.resolve = func(context.Context, nativeDownloadJob) (ProviderMedia, error) {
+		return ProviderMedia{}, errors.New("origin has no media")
+	}
+	drama := testDownloadDrama(source, "lesson")
+	id := nativeDownloadID(drama.ID, 1)
+	job := &nativeDownloadRecord{
+		nativeDownloadJob: nativeDownloadJob{ID: id, Drama: drama, Index: 1, State: "converting"},
+		File:              "media.mp4",
+		HLSPlayback:       &nativeHLSPlaybackRecord{Identity: "old"},
+	}
+	manager.jobs[id] = job
+	manager.converting[id] = true
+	directory := manager.jobDirectory(job.nativeDownloadJob)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	temporary := filepath.Join(directory, nativeConversionFile)
+	if err := os.WriteFile(temporary, []byte("converting"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := manager.controlBatch(context.Background(), []string{id}, "restart")
+	if err != nil || len(result.Completed) != 1 || len(result.Failures) != 0 {
+		t.Fatalf("batch restart = %+v, %v", result, err)
+	}
+	if job.State != "queued" || !job.RestartPending || manager.active[id] != nil {
+		t.Fatalf("restart queued before conversion release: %+v", job)
+	}
+	if err := manager.finishConversion(id, "cancel", 0); err != nil {
 		t.Fatal(err)
 	}
 	manager.workers.Wait()
-	if _, err := os.Stat(partial); !os.IsNotExist(err) {
-		t.Fatalf("restart left partial file: %v", err)
+	if job.RestartPending || job.HLSPlayback != nil || manager.converting[id] {
+		t.Fatalf("restart after conversion release = %+v", job)
 	}
-	if job.FailureCount != 1 || job.RestartPending {
-		t.Fatalf("restart did not reset failure history: %+v", job)
+	if _, err := os.Stat(temporary); !os.IsNotExist(err) {
+		t.Fatalf("restart left conversion temporary: %v", err)
 	}
 }
 

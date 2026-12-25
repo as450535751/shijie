@@ -515,7 +515,41 @@ class _DownloadsPageState extends State<DownloadsPage>
 
   List<Widget> _selectionActions(_View view) => _downloadedTab
       ? [_mergeSelectedButton(view), _removeSelectedButton(view)]
-      : [_cancelButton(view)];
+      : [_restartSelectedButton(view), _cancelButton(view)];
+
+  Widget _restartSelectedButton(_View view) {
+    final selection = view.selection!;
+    return FocusRing(
+      radius: 20,
+      child: FilledButton.icon(
+        onPressed: selection.isEmpty || _busy
+            ? null
+            : () => _restartSelected(view),
+        icon: const Icon(Icons.restart_alt_rounded, size: 18),
+        label: Text(tr('重新开始下载')),
+      ),
+    );
+  }
+
+  Future<void> _restartSelected(_View view) async {
+    final jobs = [
+      for (final job in view.pending)
+        if (view.selection!.contains(job.id)) job,
+    ];
+    if (_busy ||
+        jobs.isEmpty ||
+        !await confirmRemoval(
+          context,
+          title: tr('重新开始下载 {0} 集？', [jobs.length]),
+          message: tr('已下载的部分会删除，下载将从头开始。'),
+          action: tr('重新开始下载'),
+        ) ||
+        !mounted) {
+      return;
+    }
+    _controlAll('restart', jobs);
+    if (mounted) setState(() => _selection = null);
+  }
 
   Widget _removeSelectedButton(_View view) {
     final colors = Theme.of(context).colorScheme;

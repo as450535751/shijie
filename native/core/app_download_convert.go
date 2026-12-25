@@ -201,6 +201,7 @@ func (manager *nativeDownloads) finishConversion(id, result string, durationMS i
 	}
 	if record.State != "converting" || result == "cancel" {
 		_ = os.Remove(temporary)
+		manager.scheduleLocked()
 		return nil
 	}
 	if result == "failed" {

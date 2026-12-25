@@ -696,12 +696,15 @@ func (manager *nativeDownloads) control(id, action string) error {
 				job.RetryCount, job.RetryAt = 0, 0
 			}
 		case "restart":
-			if job.State != "failed" || job.FailureCount < nativeDownloadRestartAfter {
-				return errors.New("请先继续下载，多次失败后可重新下载")
+			if job.State == "completed" || job.State == "removing" {
+				return errors.New("已下载或正在取消的分集不能重新开始下载")
 			}
 			job.RestartPending = true
 			job.State, job.Error, job.Archived = "queued", "", false
 			job.RetryCount, job.RetryAt = 0, 0
+			if manager.active[id] != nil {
+				cancelIDs = append(cancelIDs, id)
+			}
 		case "remove":
 			job.State, job.Error = "removing", ""
 			cancelIDs = append(cancelIDs, id)
@@ -863,7 +866,7 @@ func (manager *nativeDownloads) scheduleLocked() {
 			if full && candidate.Origin != nativePlaybackCacheOrigin {
 				continue
 			}
-			if candidate.State != "queued" || manager.active[candidate.ID] != nil || !nativeDownloadAvailable(candidate.nativeDownloadJob) {
+			if candidate.State != "queued" || manager.active[candidate.ID] != nil || manager.converting[candidate.ID] || !nativeDownloadAvailable(candidate.nativeDownloadJob) {
 				continue
 			}
 			if !manager.automaticAllowed(candidate, now) {
@@ -894,6 +897,8 @@ func (manager *nativeDownloads) scheduleLocked() {
 			}
 			next.RestartPending, next.FailureCount = false, 0
 			next.File, next.Key, next.CompletedMedia = "", "", nil
+			next.HLSPlayback, next.Output = nil, ""
+			delete(manager.hlsPlayback, next.ID)
 			if next.cacheIdentity == "" {
 				next.cachedMedia = nil
 			}
@@ -952,6 +957,8 @@ func (manager *nativeDownloads) run(ctx context.Context, job nativeDownloadJob) 
 		} else {
 			record.State, record.Error = "failed", "文件无法删除，请稍后重试"
 		}
+	case record.RestartPending:
+		record.State, record.Error = "queued", ""
 	case err == nil:
 		record.State, record.Progress = "converting", 1
 		record.File, record.Key, record.ActualQuality = result.file, result.key, result.quality
