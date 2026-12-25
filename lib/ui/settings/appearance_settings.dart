@@ -218,6 +218,14 @@ class AppearanceSettings extends StatelessWidget {
               ),
               const Divider(indent: 16, endIndent: 16),
               SwitchTile(
+                title: tr('在主页底栏显示解析'),
+                subtitle: tr('在底栏显示独立的解析入口'),
+                value: store.parseTab,
+                onChanged: (value) =>
+                    saveSetting(context, () => store.setParseTab(value)),
+              ),
+              const Divider(indent: 16, endIndent: 16),
+              SwitchTile(
                 title: tr('在主页显示模糊封面按钮'),
                 subtitle: tr('发现页站源按钮左边显示眼睛按钮，点一下模糊封面，再点恢复'),
                 value: store.blurCoversButton,
@@ -426,6 +434,12 @@ class _DockSectionState extends State<_DockSection> {
           icon: const Icon(Icons.history_rounded),
           selectedIcon: const Icon(Icons.history_rounded),
           label: tr('历史'),
+        ),
+      if (widget.store.parseTab)
+        NavigationDestination(
+          icon: const Icon(Icons.link_outlined),
+          selectedIcon: const Icon(Icons.link_rounded),
+          label: tr('解析'),
         ),
       NavigationDestination(
         icon: const Icon(Icons.person_outline_rounded),

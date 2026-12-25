@@ -51,6 +51,7 @@ const _backupFlags = {
   'televisionKeyboard',
   'historyTab',
   'mineHistory',
+  'parseTab',
   'exploreBanner',
   'pureBlack',
   'frostedSkin',
@@ -873,6 +874,7 @@ class LocalStore extends ChangeNotifier {
   bool get televisionKeyboard => _flag('televisionKeyboard', false);
   bool get historyTab => _flag('historyTab', true);
   bool get mineHistory => _flag('mineHistory', false);
+  bool get parseTab => _flag('parseTab', false);
   bool get exploreBanner => _flag('exploreBanner', true);
   bool get searchWideLayout => _flag('searchWideLayout', false);
   bool get historyWideLayout => _flag('historyWideLayout', false);
@@ -1198,6 +1200,7 @@ class LocalStore extends ChangeNotifier {
       _setting('televisionKeyboard', value);
   Future<void> setHistoryTab(bool value) => _setting('historyTab', value);
   Future<void> setMineHistory(bool value) => _setting('mineHistory', value);
+  Future<void> setParseTab(bool value) => _setting('parseTab', value);
   Future<void> setExploreBanner(bool value) => _setting('exploreBanner', value);
   Future<void> setSearchWideLayout(bool value) =>
       _setting('searchWideLayout', value);
@@ -2120,6 +2123,7 @@ class LocalStore extends ChangeNotifier {
       'dock': dockPreferences.toJson(),
       'header': headerPreferences.toJson(),
       'exploreBanner': exploreBanner,
+      'parseTab': parseTab,
       'blurCoversButton': blurCoversButton,
       'blurCoversLaunch': blurCoversLaunch,
       'blurAllCovers': blurAllCovers,

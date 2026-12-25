@@ -1507,6 +1507,17 @@ const englishTexts = <String, String>{
   'QQ 音乐': 'QQ Music',
   '酷我': 'Kuwo',
   '酷狗': 'Kugou',
+  '粘贴一个或多个视频或音乐链接': 'Paste one or more video or music links',
+  '没有识别到链接': 'No link found',
+  '解析中 {0}/{1}': 'Resolving {0}/{1}',
+  '批量下载': 'Download all',
+  '批量下载：已加入 {0} 个，失败 {1} 个':
+      'Batch download: {0} added, {1} failed',
+  '{0} 个链接': '{0} links',
+  '支持一次粘贴多个链接，解析后可批量下载':
+      'Paste multiple links at once, then download them all',
+  '在主页底栏显示解析': 'Show resolver in the bottom bar',
+  '在底栏显示独立的解析入口': 'Show a separate resolver entry in the bottom bar',
   '直链': 'Direct link',
   '网页视频': 'Web video',
   '已安装站源模块': 'Installed source module',

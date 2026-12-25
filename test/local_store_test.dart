@@ -590,6 +590,16 @@ void main() {
       expect((await restartStore(restarted)).mineHistory, isFalse);
     });
 
+    test('bottom bar resolve tab persists independently', () async {
+      final store = await _open();
+      expect(store.parseTab, isFalse);
+      await store.setParseTab(true);
+      final restarted = await restartStore(store);
+      expect(restarted.parseTab, isTrue);
+      await restarted.setParseTab(false);
+      expect((await restartStore(restarted)).parseTab, isFalse);
+    });
+
     test('automatic follow preserves queued manual follow decisions', () async {
       final store = await _open();
       await store.setPlaybackPreferences(

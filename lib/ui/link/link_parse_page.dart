@@ -36,17 +36,38 @@ class _LinkParsePageState extends State<LinkParsePage> {
     'QQ 音乐',
     '酷我',
     '酷狗',
+    'X',
+    'YouTube',
+    'TikTok',
+    'Instagram',
+    'Facebook',
+    'Reddit',
+    'Vimeo',
+    'Dailymotion',
     '直链',
   ];
 
   final _controller = TextEditingController();
   final _addedUrls = <String>{};
-  List<LinkMediaInfo> _candidates = const [];
+  List<_LinkGroup> _groups = const [];
+  List<String> _inputs = const [];
   bool _busy = false;
+  bool _batchAdding = false;
+  int _done = 0;
   String? _adding;
   String? _opening;
   String? _error;
   String _probed = '';
+
+  List<LinkMediaInfo> get _candidates => [
+    for (final group in _groups) ...group.candidates,
+  ];
+
+  int get _pendingCount => [
+    for (final group in _groups)
+      for (final media in group.candidates)
+        if (!media.live && !_addedUrls.contains(media.url)) media,
+  ].length;
 
   @override
   void dispose() {
@@ -66,52 +87,110 @@ class _LinkParsePageState extends State<LinkParsePage> {
   }
 
   void _clear() {
-    if (_busy) return;
+    if (_busy || _batchAdding) return;
     _controller.clear();
     setState(() {
-      _candidates = const [];
+      _groups = const [];
+      _inputs = const [];
       _error = null;
       _probed = '';
+      _done = 0;
       _addedUrls.clear();
       _adding = null;
     });
+  }
+
+  List<String> _extractLinks(String raw) {
+    final links = <String>[];
+    for (final match in RegExp(
+      r'https?://[^\s"<>，。；！？、【】《》]+',
+    ).allMatches(raw)) {
+      final value = match.group(0)!.replaceAll(RegExp(r'[.,;:!?)\]}>]+$'), '');
+      if (value.isNotEmpty && !links.contains(value)) links.add(value);
+    }
+    if (links.isEmpty && !raw.contains(' ')) links.add(raw);
+    return links;
   }
 
   Future<void> _probe() async {
     final raw = _controller.text.trim();
-    if (raw.isEmpty || _busy) return;
+    if (raw.isEmpty || _busy || _batchAdding) return;
+    final inputs = _extractLinks(raw);
+    if (inputs.isEmpty) {
+      setState(() => _error = tr('没有识别到链接'));
+      return;
+    }
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
       _error = null;
-      _candidates = const [];
+      _probed = raw;
+      _inputs = inputs;
+      _groups = const [];
+      _done = 0;
       _addedUrls.clear();
       _adding = null;
     });
-    try {
-      final repository = AppScope.of(context).repository;
-      final result = await repository.probeLink(raw);
+    final repository = AppScope.of(context).repository;
+    for (final input in inputs) {
+      List<LinkMediaInfo> found = const [];
+      String? error;
+      try {
+        found = await repository.probeLink(input);
+        if (found.isEmpty) error = tr('没有找到可下载的媒体文件');
+      } catch (failure) {
+        error = failure.toString();
+      }
       if (!mounted) return;
       setState(() {
-        _probed = raw;
-        _candidates = result;
-        if (result.isEmpty) {
-          _error = tr('没有找到可下载的媒体文件');
-        }
+        _groups = [..._groups, _LinkGroup(input, found, error)];
+        _done = _groups.length;
       });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _probed = raw;
-        _error = error.toString();
-      });
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
+    if (!mounted) return;
+    setState(() => _busy = false);
+  }
+
+  Future<void> _addAll() async {
+    if (_busy || _batchAdding || _adding != null) return;
+    final pending = [
+      for (final group in _groups)
+        for (final media in group.candidates)
+          if (!media.live && !_addedUrls.contains(media.url)) media,
+    ];
+    if (pending.isEmpty) return;
+    final repository = AppScope.of(context).repository;
+    setState(() {
+      _batchAdding = true;
+      _error = null;
+    });
+    var added = 0;
+    var failed = 0;
+    for (final media in pending) {
+      try {
+        if (await repository.startLinkDownload(media) > 0) {
+          added++;
+          _addedUrls.add(media.url);
+        } else {
+          failed++;
+        }
+      } catch (_) {
+        failed++;
+      }
+      if (!mounted) return;
+      setState(() {});
+    }
+    if (!mounted) return;
+    setState(() => _batchAdding = false);
+    showMessage(context, tr('批量下载：已加入 {0} 个，失败 {1} 个', [added, failed]));
   }
 
   Future<void> _add(LinkMediaInfo media) async {
-    if (_busy || _adding != null || media.live || _addedUrls.contains(media.url)) {
+    if (_busy ||
+        _batchAdding ||
+        _adding != null ||
+        media.live ||
+        _addedUrls.contains(media.url)) {
       return;
     }
     setState(() {
@@ -137,7 +216,7 @@ class _LinkParsePageState extends State<LinkParsePage> {
   }
 
   Future<void> _play(LinkMediaInfo media) async {
-    if (_busy || _adding != null || _opening != null) return;
+    if (_busy || _batchAdding || _adding != null || _opening != null) return;
     final app = AppScope.of(context);
     final store = widget.store;
     final title = media.title.isEmpty ? tr('链接视频') : media.title;
@@ -183,26 +262,19 @@ class _LinkParsePageState extends State<LinkParsePage> {
     return (uri?.host ?? '').toLowerCase();
   }
 
-  String _inputURL() {
-    final match = RegExp(
-      r'https?://[^\s"<>，。；！？、【】《》]+',
-    ).firstMatch(_probed);
-    return match?.group(0) ?? '';
-  }
+  String _inputURL() => _inputs.isNotEmpty ? _inputs.first : '';
 
   String _pageURL() {
     for (final media in _candidates) {
       if (media.page.isNotEmpty) return media.page;
     }
     if (_candidates.isNotEmpty) return _candidates.first.url;
-    final match = RegExp(
-      r'https?://[^\s"<>，。；！？、【】《》]+',
-    ).firstMatch(_probed);
-    return match?.group(0) ?? '';
+    return _inputURL();
   }
 
   List<SourceSite> _matchedSources() {
-    final host = _hostOf(_probed);
+    if (_inputs.length != 1) return const [];
+    final host = _hostOf(_inputs.first);
     if (host.isEmpty) return const [];
     return [
       for (final site in SourceSite.values)
@@ -355,7 +427,7 @@ class _LinkParsePageState extends State<LinkParsePage> {
   }
 
   Future<void> _openModuleDetail(SourceSite site) async {
-    if (_opening != null || _busy) return;
+    if (_opening != null || _busy || _batchAdding) return;
     final repository = AppScope.of(context).repository;
     final store = widget.store;
     final input = _inputURL();
@@ -414,13 +486,10 @@ class _LinkParsePageState extends State<LinkParsePage> {
     }
   }
 
-  String _sourceLabel(LinkMediaInfo media) {
-    final original = RegExp(
-      r'https?://[^\s"<>，。；！？、【】《》]+',
-    ).firstMatch(_probed)?.group(0);
+  String _sourceLabel(LinkMediaInfo media, String input) {
     final host = _hostOf(
-      original != null && original.isNotEmpty
-          ? original
+      input.isNotEmpty
+          ? input
           : (media.page.isNotEmpty ? media.page : media.url),
     );
     if (host.contains('bilibili') || host.contains('b23.tv')) return tr('B 站');
@@ -443,6 +512,36 @@ class _LinkParsePageState extends State<LinkParsePage> {
     if (host.contains('y.qq.com')) return tr('QQ 音乐');
     if (host.contains('kuwo')) return tr('酷我');
     if (host.contains('kugou')) return tr('酷狗');
+    if (host == 'x.com' ||
+        host.endsWith('.x.com') ||
+        host == 'twitter.com' ||
+        host.endsWith('.twitter.com') ||
+        host == 't.co') {
+      return tr('X');
+    }
+    if (host == 'youtube.com' ||
+        host.endsWith('.youtube.com') ||
+        host == 'youtu.be') {
+      return tr('YouTube');
+    }
+    if (host.contains('tiktok')) return tr('TikTok');
+    if (host.contains('instagram') || host.contains('instagr.am')) {
+      return tr('Instagram');
+    }
+    if (host.contains('facebook') ||
+        host.contains('fb.watch') ||
+        host.endsWith('fb.com')) {
+      return tr('Facebook');
+    }
+    if (host == 'reddit.com' ||
+        host.endsWith('.reddit.com') ||
+        host == 'redd.it') {
+      return tr('Reddit');
+    }
+    if (host.contains('vimeo')) return tr('Vimeo');
+    if (host.contains('dailymotion') || host == 'dai.ly') {
+      return tr('Dailymotion');
+    }
     if (media.page.isNotEmpty && media.page != media.url) return tr('网页视频');
     return tr('直链');
   }
@@ -450,6 +549,7 @@ class _LinkParsePageState extends State<LinkParsePage> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final single = _inputs.length == 1;
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -473,16 +573,23 @@ class _LinkParsePageState extends State<LinkParsePage> {
                   const SizedBox(height: 12),
                   _errorCard(error, colors),
                 ],
-                if (_probed.isNotEmpty && _matchedSources().isNotEmpty) ...[
+                if (single && _matchedSources().isNotEmpty) ...[
                   const SizedBox(height: 16),
                   _moduleCard(_matchedSources(), colors),
                 ],
-                if (_candidates.isNotEmpty) ...[
+                if (_groups.isNotEmpty) ...[
                   const SizedBox(height: 20),
                   _resultHeader(colors),
                   const SizedBox(height: 10),
-                  for (final media in _candidates)
-                    _candidateCard(media, colors),
+                  for (final group in _groups) ...[
+                    _groupHeader(group, colors),
+                    if (group.error case final error?) ...[
+                      _errorCard(error, colors),
+                      const SizedBox(height: 12),
+                    ],
+                    for (final media in group.candidates)
+                      _candidateCard(media, group.input, colors),
+                  ],
                 ] else if (_probed.isEmpty && !_busy) ...[
                   const SizedBox(height: 20),
                   _tips(colors),
@@ -596,11 +703,11 @@ class _LinkParsePageState extends State<LinkParsePage> {
           keyboardType: TextInputType.url,
           textInputAction: TextInputAction.search,
           minLines: 1,
-          maxLines: 3,
+          maxLines: 6,
           onSubmitted: (_) => _probe(),
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
-            hintText: tr('粘贴视频或音乐链接'),
+            hintText: tr('粘贴一个或多个视频或音乐链接'),
             prefixIcon: const Icon(Icons.link_rounded),
             filled: true,
             fillColor: colors.surface,
@@ -642,7 +749,11 @@ class _LinkParsePageState extends State<LinkParsePage> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : const Icon(Icons.auto_awesome_rounded, size: 19),
-            label: Text(tr('开始解析')),
+            label: Text(
+              _busy
+                  ? tr('解析中 {0}/{1}', [_done, _inputs.length])
+                  : tr('开始解析'),
+            ),
           ),
         ),
       ],
@@ -760,7 +871,55 @@ class _LinkParsePageState extends State<LinkParsePage> {
           ),
         ),
       ),
+      if (_inputs.length > 1) ...[
+        const SizedBox(width: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: colors.secondaryContainer,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            tr('{0} 个链接', [_inputs.length]),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: colors.onSecondaryContainer,
+            ),
+          ),
+        ),
+      ],
+      const Spacer(),
+      if (_pendingCount > 0)
+        FilledButton.tonalIcon(
+          onPressed: _busy || _batchAdding || _adding != null ? null : _addAll,
+          icon: _batchAdding
+              ? const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.download_for_offline_rounded, size: 19),
+          label: Text(_batchAdding ? tr('加入中') : tr('批量下载')),
+        ),
     ],
+  );
+
+  Widget _groupHeader(_LinkGroup group, ColorScheme colors) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(
+      children: [
+        Icon(Icons.link_rounded, size: 16, color: colors.onSurfaceVariant),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            group.input,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+          ),
+        ),
+      ],
+    ),
   );
 
   Widget _pill(String label, ColorScheme colors, {Color? color}) {
@@ -782,7 +941,7 @@ class _LinkParsePageState extends State<LinkParsePage> {
     );
   }
 
-  Widget _candidateCard(LinkMediaInfo media, ColorScheme colors) {
+  Widget _candidateCard(LinkMediaInfo media, String input, ColorScheme colors) {
     final added = _addedUrls.contains(media.url);
     final adding = _adding == media.url;
     final accent = media.isAudio
@@ -844,7 +1003,11 @@ class _LinkParsePageState extends State<LinkParsePage> {
                         spacing: 6,
                         runSpacing: 4,
                         children: [
-                          _pill(_sourceLabel(media), colors, color: accent),
+                          _pill(
+                            _sourceLabel(media, input),
+                            colors,
+                            color: accent,
+                          ),
                           _pill(media.kindLabel, colors),
                           if (!media.isHls && media.size > 0)
                             _pill(formatBytes(media.size), colors),
@@ -916,7 +1079,7 @@ class _LinkParsePageState extends State<LinkParsePage> {
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
                 OutlinedButton.icon(
-                  onPressed: _busy || _adding != null
+                  onPressed: _busy || _batchAdding || _adding != null
                       ? null
                       : () => _play(media),
                   icon: const Icon(Icons.play_arrow_rounded, size: 19),
@@ -924,7 +1087,12 @@ class _LinkParsePageState extends State<LinkParsePage> {
                 ),
                 const SizedBox(width: 8),
                 FilledButton.icon(
-                  onPressed: _busy || _adding != null || media.live || added
+                  onPressed:
+                      _busy ||
+                          _batchAdding ||
+                          _adding != null ||
+                          media.live ||
+                          added
                       ? null
                       : () => _add(media),
                   icon: adding
@@ -972,6 +1140,7 @@ class _LinkParsePageState extends State<LinkParsePage> {
           tr('复制视频、音乐或网页分享链接'),
           tr('粘贴到上方输入框，点击「开始解析」'),
           tr('选择「播放」直接观看，或「下载」保存到本地'),
+          tr('支持一次粘贴多个链接，解析后可批量下载'),
         ].indexed) ...[
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1006,9 +1175,16 @@ class _LinkParsePageState extends State<LinkParsePage> {
               ),
             ],
           ),
-          if (index < 2) const SizedBox(height: 10),
+          if (index < 3) const SizedBox(height: 10),
         ],
       ],
     ),
   );
+}
+
+class _LinkGroup {
+  const _LinkGroup(this.input, this.candidates, this.error);
+  final String input;
+  final List<LinkMediaInfo> candidates;
+  final String? error;
 }
