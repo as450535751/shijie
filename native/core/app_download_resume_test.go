@@ -155,3 +155,21 @@ func TestNativeDownloadFileStateFieldsRoundTrip(t *testing.T) {
 		t.Fatalf("state round trip mismatch: %+v", loaded)
 	}
 }
+
+func TestEstimateChunkedTotalGuards(t *testing.T) {
+	if got := estimateChunkedTotal(3<<30, 1, 1048); got != 0 {
+		t.Fatalf("tiny sample estimate = %d, want 0", got)
+	}
+	if got := estimateChunkedTotal(3<<30, 2, 1048); got != 0 {
+		t.Fatalf("two sample estimate = %d, want 0", got)
+	}
+	if got := estimateChunkedTotal(800<<20, 8, 100); got != 100*(100<<20) {
+		t.Fatalf("stable estimate = %d", got)
+	}
+	if got := estimateChunkedTotal(3<<30, 20, 1048); got > (3<<30)*20 {
+		t.Fatalf("estimate %d exceeds the safety cap", got)
+	}
+	if got := estimateChunkedTotal(0, 10, 100); got != 0 {
+		t.Fatalf("empty estimate = %d", got)
+	}
+}

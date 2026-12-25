@@ -127,6 +127,8 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 		bundle.assets = []nativeDownloadAsset{{address: media.URL, name: entry}}
 	}
 	directory := manager.jobDirectory(job)
+	unlock := lockDownloadDirectory(directory)
+	defer unlock()
 	mediaURLKey := media.URL
 	if hls {
 		mediaURLKey = nativeDownloadURLKey(media.URL)
@@ -221,6 +223,35 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 	var stateMu sync.Mutex
 	var firstErr error
 	var failed atomic.Bool
+	inflight := map[string]int64{}
+	var reportedBytes, reportedTotal int64
+	report := func() {
+		stateMu.Lock()
+		downloaded := completedBytes
+		for _, received := range inflight {
+			downloaded += received
+		}
+		estimate := estimateChunkedTotal(completedBytes, completedChunks, len(bundle.assets))
+		overall := estimate
+		fraction := 0.0
+		if len(bundle.assets) > 0 {
+			fraction = float64(completedChunks) / float64(len(bundle.assets))
+		}
+		if overall > 0 {
+			if overall < downloaded {
+				overall = downloaded
+			}
+			fraction = float64(downloaded) / float64(overall)
+		}
+		if downloaded > reportedBytes {
+			reportedBytes = downloaded
+		}
+		if overall > reportedTotal {
+			reportedTotal = overall
+		}
+		stateMu.Unlock()
+		manager.progress(job.ID, reportedBytes, reportedTotal, fraction)
+	}
 	downloadCtx, cancelDownloads := context.WithCancel(ctx)
 	defer cancelDownloads()
 	const parallel = 8
@@ -245,7 +276,6 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 				completedBytes += size
 				completedChunks++
 			}
-			done, chunks := completedBytes, completedChunks
 			stateMu.Unlock()
 			if err != nil {
 				stateMu.Lock()
@@ -256,7 +286,7 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 				failed.Store(true)
 				break
 			}
-			manager.progress(job.ID, done, estimateChunkedTotal(done, chunks, len(bundle.assets)), float64(chunks)/float64(len(bundle.assets)))
+			report()
 			continue
 		}
 		pending.Add(1)
@@ -287,27 +317,18 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 				stateMu.Lock()
 				completedBytes += state.Received
 				completedChunks++
-				done, chunks := completedBytes, completedChunks
 				stateMu.Unlock()
-				manager.progress(job.ID, done, estimateChunkedTotal(done, chunks, len(bundle.assets)), float64(chunks)/float64(len(bundle.assets)))
+				report()
 				return
 			}
 			size, err := manager.downloadFile(downloadCtx, asset.address, media.Referer, target, asset.key, func(received, total int64) {
 				stateMu.Lock()
-				base, chunks := completedBytes, completedChunks
+				inflight[asset.name] = received
 				stateMu.Unlock()
-				n := len(bundle.assets)
-				overall := 0.0
-				if n > 0 {
-					overall = float64(chunks) / float64(n)
-				}
-				overallTotal := estimateChunkedTotal(base, chunks, n)
-				if overallTotal > 0 && base+received > overallTotal {
-					overallTotal = base + received
-				}
-				manager.progress(job.ID, base+received, overallTotal, overall)
+				report()
 			})
 			stateMu.Lock()
+			delete(inflight, asset.name)
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -319,7 +340,6 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 			state.Received, state.Total, state.Complete = size, size, true
 			completedBytes += size
 			completedChunks++
-			done, chunks := completedBytes, completedChunks
 			saveErr := manager.saveProgress(directory, progress)
 			stateMu.Unlock()
 			if saveErr != nil {
@@ -332,7 +352,7 @@ func (manager *nativeDownloads) transferMedia(ctx context.Context, job nativeDow
 				return
 			}
 			manager.publishHLSAsset(job.ID, media, bundle, fingerprintHex, asset, size)
-			manager.progress(job.ID, done, estimateChunkedTotal(done, chunks, len(bundle.assets)), float64(chunks)/float64(len(bundle.assets)))
+			report()
 		}(index, asset, target)
 	}
 	pending.Wait()
@@ -364,7 +384,23 @@ func estimateChunkedTotal(completedBytes, completedChunks int64, totalChunks int
 	if completedChunks <= 0 || totalChunks <= 0 || completedBytes <= 0 {
 		return 0
 	}
-	return completedBytes / completedChunks * int64(totalChunks)
+	if completedChunks < 8 && completedChunks*20 < int64(totalChunks) {
+		return 0
+	}
+	estimate := completedBytes / completedChunks * int64(totalChunks)
+	if completedChunks*2 < int64(totalChunks) && estimate > completedBytes*20 {
+		estimate = completedBytes * 20
+	}
+	return estimate
+}
+
+var nativeDownloadTransferLocks sync.Map
+
+func lockDownloadDirectory(directory string) func() {
+	value, _ := nativeDownloadTransferLocks.LoadOrStore(directory, &sync.Mutex{})
+	mutex := value.(*sync.Mutex)
+	mutex.Lock()
+	return mutex.Unlock
 }
 
 func (manager *nativeDownloads) publishHLSAsset(id string, media ProviderMedia, bundle nativeDownloadBundle, fingerprint string, asset nativeDownloadAsset, size int64) {
