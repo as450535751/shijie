@@ -8,6 +8,7 @@ import '../../core_bridge.dart';
 import '../../cover_loader.dart';
 import 'cover_aspect_cache.dart';
 import '../../models.dart';
+import '../../video_cover.dart';
 import '../app_scope.dart';
 import '../cover_blur.dart';
 import 'motion/motion_widgets.dart';
@@ -381,18 +382,35 @@ class _CoverImageState extends State<CoverImage> {
       widget.drama,
       thumbnail: widget.thumbnail,
     );
-    _file = CoverLoader.cached(
+    final cached = CoverLoader.cached(
       widget.repository,
       widget.drama,
       thumbnail: widget.thumbnail,
     );
-    if (_file != null) return;
+    if (cached != null) {
+      _file = _withVideoFallback(cached);
+      return;
+    }
     final request = _request = CoverLoader.request(
       widget.repository,
       widget.drama,
       thumbnail: widget.thumbnail,
     );
-    _file = request.file;
+    _file = _withVideoFallback(request.file);
+  }
+
+  Future<String> _withVideoFallback(Future<String> source) async {
+    try {
+      return await source;
+    } catch (_) {
+      if (!mounted) rethrow;
+      final fallback = await VideoCoverExtractor.coverFor(
+        widget.repository,
+        widget.drama,
+      );
+      if (fallback != null) return fallback;
+      rethrow;
+    }
   }
 
   void _metadataChanged() {
@@ -442,7 +460,7 @@ class _CoverImageState extends State<CoverImage> {
         force: true,
         thumbnail: widget.thumbnail,
       );
-      _file = request.file;
+      _file = _withVideoFallback(request.file);
     });
   }
 

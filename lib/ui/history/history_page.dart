@@ -167,11 +167,14 @@ class _HistoryPageState extends State<HistoryPage> {
   ];
 
   Widget _wideGridButton() {
+    final wide = widget.store.historyWideLayout;
     return FocusRing(
       radius: 20,
       child: IconButton(
         tooltip: tr('宽图布局'),
+        isSelected: wide,
         icon: const Icon(Icons.grid_view_rounded, size: 22),
+        selectedIcon: const Icon(Icons.view_module_rounded, size: 22),
         onPressed: () async {
           final next = !widget.store.historyWideLayout;
           await saveSetting(

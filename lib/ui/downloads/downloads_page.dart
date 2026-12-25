@@ -15,6 +15,7 @@ import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
 import '../widgets/choice_panel.dart';
+import '../widgets/cover_aspect_cache.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/drama_tile.dart';
@@ -369,7 +370,7 @@ class _DownloadsPageState extends State<DownloadsPage>
         },
         icon: Icon(
           switch (layout) {
-            'wide' => Icons.crop_landscape_rounded,
+            'wide' => Icons.view_module_rounded,
             'waterfall' => Icons.view_quilt_rounded,
             _ => Icons.grid_view_rounded,
           },
@@ -974,59 +975,68 @@ class _DownloadsPageState extends State<DownloadsPage>
     _View view,
     double width,
     double inset,
-  ) {
-    final phone = AppScope.formFactorOf(context) == FormFactor.phone;
-    final gap = phone ? 10.0 : 16.0;
-    final columns = phone ? 2 : ((width + gap) / (200 + gap)).floor().clamp(2, 5);
-    final tile = (width - gap * (columns - 1)) / columns;
-    const aspects = [
-      defaultCoverAspect,
-      waterfallCoverAspect,
-      listCoverAspect,
-    ];
-    final buckets = [for (var column = 0; column < columns; column++) <(DownloadedDrama, double, int)>[]];
-    final heights = List<double>.filled(columns, 0);
-    for (var index = 0; index < view.downloaded.length; index++) {
-      final aspect = aspects[index % aspects.length];
-      final height = ProgressPoster.extentFor(context, tile, coverAspect: aspect);
-      var target = 0;
-      for (var column = 1; column < columns; column++) {
-        if (heights[column] < heights[target]) target = column;
+  ) => ValueListenableBuilder<int>(
+    valueListenable: CoverAspectCache.revision,
+    builder: (context, _, _) {
+      final phone = AppScope.formFactorOf(context) == FormFactor.phone;
+      final gap = phone ? 10.0 : 16.0;
+      final columns = phone
+          ? 2
+          : ((width + gap) / (200 + gap)).floor().clamp(2, 5);
+      final tile = (width - gap * (columns - 1)) / columns;
+      final buckets = [
+        for (var column = 0; column < columns; column++)
+          <(DownloadedDrama, double, int)>[],
+      ];
+      final heights = List<double>.filled(columns, 0);
+      for (var index = 0; index < view.downloaded.length; index++) {
+        final item = view.downloaded[index];
+        final aspect =
+            CoverAspectCache.of(item.drama.id) ?? waterfallCoverAspect;
+        final height = ProgressPoster.extentFor(
+          context,
+          tile,
+          coverAspect: aspect,
+        );
+        var target = 0;
+        for (var column = 1; column < columns; column++) {
+          if (heights[column] < heights[target]) target = column;
+        }
+        buckets[target].add((item, aspect, index));
+        heights[target] += height + gap;
       }
-      buckets[target].add((view.downloaded[index], aspect, index));
-      heights[target] += height + gap;
-    }
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(inset, 12, inset, 32),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (var column = 0; column < columns; column++) ...[
-            if (column > 0) SizedBox(width: gap),
-            Expanded(
-              child: Column(
-                children: [
-                  for (final (item, aspect, index) in buckets[column])
-                    Padding(
-                      padding: EdgeInsets.only(bottom: gap),
-                      child: _downloadedTile(
-                        context,
-                        view,
-                        item,
-                        tile,
-                        aspect,
-                        index,
-                        1,
+      return SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(inset, 12, inset, 32),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (var column = 0; column < columns; column++) ...[
+              if (column > 0) SizedBox(width: gap),
+              Expanded(
+                child: Column(
+                  children: [
+                    for (final (item, aspect, index) in buckets[column])
+                      Padding(
+                        padding: EdgeInsets.only(bottom: gap),
+                        child: _downloadedTile(
+                          context,
+                          view,
+                          item,
+                          tile,
+                          aspect,
+                          index,
+                          1,
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
-            ),
+            ],
           ],
-        ],
-      ),
-    );
-  }
+        ),
+      );
+    },
+  );
 
   Widget _downloadedGrid(BuildContext context, _View view) => FadeSwitcher(
     scale: true,
