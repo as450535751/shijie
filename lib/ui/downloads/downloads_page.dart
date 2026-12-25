@@ -14,6 +14,7 @@ import '../app_scope.dart';
 import '../settings/settings_rows.dart';
 import '../shell/app_shell.dart';
 import '../theme/motion.dart';
+import '../widgets/choice_panel.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/drama_tile.dart';
@@ -188,7 +189,7 @@ class _DownloadsPageState extends State<DownloadsPage>
     final query = _query.text.trim().toLowerCase();
     bool matches(String title) =>
         query.isEmpty || title.toLowerCase().contains(query);
-    final sources = index >= 2
+    final sources = index == 2
         ? const <SourceSite>[]
         : downloadSources(
             index == 0
@@ -229,12 +230,21 @@ class _DownloadsPageState extends State<DownloadsPage>
     0 => _pendingList(context, view),
     1 => _downloadedGrid(context, view),
     2 => _mergeList(context),
-    3 => ExportTab(
-      key: const ValueKey('download-export'),
-      store: widget.store,
-      downloads: widget.downloads,
-      merges: widget.merges,
-      query: _query.text,
+    3 => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ?_activeSourceChip(view),
+        Expanded(
+          child: ExportTab(
+            key: const ValueKey('download-export'),
+            store: widget.store,
+            downloads: widget.downloads,
+            merges: widget.merges,
+            query: _query.text,
+            source: view.source,
+          ),
+        ),
+      ],
     ),
     _ => _mergeList(context),
   };
@@ -344,21 +354,37 @@ class _DownloadsPageState extends State<DownloadsPage>
     ),
   );
 
-  Widget _layoutButton() => FocusRing(
-    radius: 20,
-    child: IconButton(
-      tooltip: tr('宽图布局'),
-      icon: const Icon(Icons.grid_view_rounded, size: 22),
-      onPressed: () async {
-        final next = !widget.store.downloadWideLayout;
-        await saveSetting(
-          context,
-          () => widget.store.setDownloadWideLayout(next),
-        );
-        if (mounted) setState(() {});
-      },
-    ),
-  );
+  static const _layoutOrder = ['portrait', 'wide', 'waterfall'];
+
+  Widget _layoutButton() {
+    final layout = widget.store.downloadLayout;
+    final next = _layoutOrder[(_layoutOrder.indexOf(layout) + 1) % 3];
+    return FocusRing(
+      radius: 20,
+      child: IconButton(
+        tooltip: switch (layout) {
+          'wide' => tr('宽图布局'),
+          'waterfall' => tr('瀑布流布局'),
+          _ => tr('竖图布局'),
+        },
+        icon: Icon(
+          switch (layout) {
+            'wide' => Icons.crop_landscape_rounded,
+            'waterfall' => Icons.view_quilt_rounded,
+            _ => Icons.grid_view_rounded,
+          },
+          size: 22,
+        ),
+        onPressed: () async {
+          await saveSetting(
+            context,
+            () => widget.store.setDownloadLayout(next),
+          );
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
 
   Widget _searchFieldWidget({bool autofocus = false}) => SearchField(
     hint: tr('搜索下载记录'),
@@ -369,31 +395,68 @@ class _DownloadsPageState extends State<DownloadsPage>
     letterKeyboard: widget.store.televisionKeyboard,
   );
 
-  Widget? _sourceFilter(_View view) {
+  String _sourceName(_View view) {
+    for (final site in view.sources) {
+      if (site.id == view.source) return site.name;
+    }
+    return '';
+  }
+
+  Widget? _filterButton(_View view) {
     if (view.sources.length < 2) return null;
-    final colors = Theme.of(context).colorScheme;
-    return PopupMenuButton<String>(
-      key: const ValueKey('download-source-filter'),
-      tooltip: tr('筛选来源'),
-      initialValue: view.source,
-      onSelected: (id) => setState(() => _sources[_tabs.index] = id),
-      icon: Icon(
-        Icons.filter_list_rounded,
-        color: view.source.isEmpty ? null : colors.primary,
-      ),
-      itemBuilder: (context) => [
-        PopupMenuItem(
-          key: const ValueKey('download-source-'),
-          value: '',
-          child: Text(tr('全部')),
+    final active = view.source.isNotEmpty;
+    return FocusRing(
+      radius: 20,
+      child: IconButton(
+        key: const ValueKey('download-source-filter'),
+        tooltip: tr('筛选来源'),
+        onPressed: () => _pickSource(view),
+        icon: Icon(
+          active ? Icons.filter_alt_rounded : Icons.filter_alt_outlined,
         ),
-        for (final site in view.sources)
-          PopupMenuItem(
-            key: ValueKey('download-source-${site.id}'),
-            value: site.id,
-            child: Text(site.name),
+        color: active ? Theme.of(context).colorScheme.primary : null,
+      ),
+    );
+  }
+
+  Future<void> _pickSource(_View view) async {
+    if (view.sources.length < 2) return;
+    ScrollChromeLock.acquire();
+    try {
+      final picked = await showChoicePanel<String>(
+        context: context,
+        title: tr('筛选来源'),
+        options: [
+          ChoiceOption('', tr('全部')),
+          for (final site in view.sources) ChoiceOption(site.id, site.name),
+        ],
+        selected: view.source,
+        grid: ChoiceGrid.sources,
+        compact: true,
+      );
+      if (!mounted || picked == null) return;
+      setState(() => _sources[_tabs.index] = picked);
+    } finally {
+      ScrollChromeLock.release();
+    }
+  }
+
+  Widget? _activeSourceChip(_View view) {
+    final name = _sourceName(view);
+    if (name.isEmpty) return null;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: InputChip(
+          label: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
-      ],
+          onDeleted: () => setState(() => _sources[_tabs.index] = ''),
+          deleteButtonTooltipMessage: tr('清除筛选'),
+        ),
+      ),
     );
   }
 
@@ -401,12 +464,15 @@ class _DownloadsPageState extends State<DownloadsPage>
       ? tr('已选择 {0} 部', [selection.length])
       : tr('已选择 {0} 集', [selection.length]);
 
-  Widget _clearMerges({bool icon = true}) => _textButton(
-    tr('清除已结束'),
-    widget.merges.tasks.any((task) => task.finished)
-        ? widget.merges.clearFinished
-        : null,
-    icon: icon ? Icons.clear_all_rounded : null,
+  Widget _clearMerges() => FocusRing(
+    radius: 20,
+    child: IconButton(
+      tooltip: tr('清除已结束'),
+      onPressed: widget.merges.tasks.any((task) => task.finished)
+          ? widget.merges.clearFinished
+          : null,
+      icon: const Icon(Icons.clear_all_rounded),
+    ),
   );
 
   Future<void> _mergeSelected(_View view) async {
@@ -560,38 +626,36 @@ class _DownloadsPageState extends State<DownloadsPage>
               actions: [
                 if (!_searching) ...[
                   _searchButton(),
-                  _layoutButton(),
-                  ?_sourceFilter(view),
+                  ?_filterButton(view),
+                  if (_pendingTab && view.pending.isNotEmpty) ...[
+                    IconButton(
+                      tooltip: tr('全部暂停'),
+                      onPressed: view.pending.any((job) => job.active) && !_busy
+                          ? () => _controlAll('pause', [
+                              for (final job in view.pending)
+                                if (job.active) job,
+                            ])
+                          : null,
+                      icon: const Icon(Icons.pause_rounded),
+                    ),
+                    IconButton(
+                      tooltip: tr('全部继续'),
+                      onPressed:
+                          view.pending.any((job) => job.resumable) && !_busy
+                          ? () => _controlAll('resume', [
+                              for (final job in view.pending)
+                                if (job.resumable) job,
+                            ])
+                          : null,
+                      icon: const Icon(Icons.play_arrow_rounded),
+                    ),
+                    _editButton(view),
+                  ],
+                  if (_downloadedTab && view.downloaded.isNotEmpty)
+                    _editButton(view),
+                  if (_mergeTab) _clearMerges(),
+                  if (_downloadedTab) _layoutButton(),
                 ],
-                if (!_searching && _pendingTab && view.pending.isNotEmpty) ...[
-                  IconButton(
-                    tooltip: tr('全部暂停'),
-                    onPressed: view.pending.any((job) => job.active) && !_busy
-                        ? () => _controlAll('pause', [
-                            for (final job in view.pending)
-                              if (job.active) job,
-                          ])
-                        : null,
-                    icon: const Icon(Icons.pause_rounded),
-                  ),
-                  IconButton(
-                    tooltip: tr('全部继续'),
-                    onPressed:
-                        view.pending.any((job) => job.resumable) && !_busy
-                        ? () => _controlAll('resume', [
-                            for (final job in view.pending)
-                              if (job.resumable) job,
-                          ])
-                        : null,
-                    icon: const Icon(Icons.play_arrow_rounded),
-                  ),
-                  _editButton(view),
-                ],
-                if (!_searching &&
-                    _downloadedTab &&
-                    view.downloaded.isNotEmpty)
-                  _editButton(view),
-                if (!_searching && _mergeTab) _clearMerges(icon: false),
                 const SizedBox(width: 8),
               ],
               bottom: PreferredSize(
@@ -680,8 +744,7 @@ class _DownloadsPageState extends State<DownloadsPage>
                   ),
                   if (view.selection == null && !_searching) ...[
                     _searchButton(),
-                    _layoutButton(),
-                    ?_sourceFilter(view),
+                    ?_filterButton(view),
                   ],
                   if (view.selection == null && _searching)
                     SizedBox(
@@ -733,6 +796,8 @@ class _DownloadsPageState extends State<DownloadsPage>
                             )
                           : const SizedBox.shrink(key: ValueKey('none')),
                     ),
+                  if (view.selection == null && !_searching && _downloadedTab)
+                    _layoutButton(),
                 ],
               ),
             ),
@@ -849,8 +914,8 @@ class _DownloadsPageState extends State<DownloadsPage>
     );
   }
 
-  (int, double, double) _grid(BuildContext context, double width) {
-    final wide = widget.store.downloadWideLayout;
+  (int, double, double) _grid(BuildContext context, double width, String layout) {
+    final wide = layout == 'wide';
     if (AppScope.formFactorOf(context) == FormFactor.phone) {
       return wide ? (2, 12, 24) : (3, 10, 20);
     }
@@ -859,6 +924,108 @@ class _DownloadsPageState extends State<DownloadsPage>
     final gap = desktop ? 18.0 : 16.0;
     final columns = ((width + gap) / (minimum + gap)).floor().clamp(1, 99);
     return (columns, gap, desktop ? 22 : 20);
+  }
+
+  Widget _downloadedTile(
+    BuildContext context,
+    _View view,
+    DownloadedDrama item,
+    double tile,
+    double coverAspect,
+    int index,
+    int columns,
+  ) => Focus(
+    key: ValueKey(item.drama.id),
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: (_, event) =>
+        wrapGridRow(index, columns, view.downloaded.length, event),
+    child: ProgressPoster(
+      drama: item.drama,
+      width: tile,
+      progress: null,
+      coverAspect: coverAspect,
+      caption: tr('{0} 集 · {1}', [
+        item.episodes.length,
+        formatBytes(item.bytes),
+      ]),
+      tag: SourceSite.byId(item.drama.source).name,
+      badge: item.pending > 0 ? tr('{0} 集下载中', [item.pending]) : null,
+      selected: view.selection?.contains(item.drama.id),
+      onTap: view.selection != null
+          ? () => _toggle(item.drama.id)
+          : () => openPage<void>(
+              context,
+              (_) => DownloadedDramaPage(
+                store: widget.store,
+                downloads: widget.downloads,
+                merges: widget.merges,
+                drama: item.drama,
+              ),
+            ),
+      onMore: view.selection == null
+          ? () => setState(() => _selection = {item.drama.id})
+          : null,
+    ),
+  );
+
+  Widget _downloadedWaterfall(
+    BuildContext context,
+    _View view,
+    double width,
+    double inset,
+  ) {
+    final phone = AppScope.formFactorOf(context) == FormFactor.phone;
+    final gap = phone ? 10.0 : 16.0;
+    final columns = phone ? 2 : ((width + gap) / (200 + gap)).floor().clamp(2, 5);
+    final tile = (width - gap * (columns - 1)) / columns;
+    const aspects = [
+      defaultCoverAspect,
+      waterfallCoverAspect,
+      listCoverAspect,
+    ];
+    final buckets = [for (var column = 0; column < columns; column++) <(DownloadedDrama, double, int)>[]];
+    final heights = List<double>.filled(columns, 0);
+    for (var index = 0; index < view.downloaded.length; index++) {
+      final aspect = aspects[index % aspects.length];
+      final height = ProgressPoster.extentFor(context, tile, coverAspect: aspect);
+      var target = 0;
+      for (var column = 1; column < columns; column++) {
+        if (heights[column] < heights[target]) target = column;
+      }
+      buckets[target].add((view.downloaded[index], aspect, index));
+      heights[target] += height + gap;
+    }
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(inset, 12, inset, 32),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var column = 0; column < columns; column++) ...[
+            if (column > 0) SizedBox(width: gap),
+            Expanded(
+              child: Column(
+                children: [
+                  for (final (item, aspect, index) in buckets[column])
+                    Padding(
+                      padding: EdgeInsets.only(bottom: gap),
+                      child: _downloadedTile(
+                        context,
+                        view,
+                        item,
+                        tile,
+                        aspect,
+                        index,
+                        1,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Widget _downloadedGrid(BuildContext context, _View view) => FadeSwitcher(
@@ -880,58 +1047,50 @@ class _DownloadsPageState extends State<DownloadsPage>
     final inset = AppScope.formFactorOf(context) == FormFactor.phone
         ? 16.0
         : 24.0;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth - inset * 2;
-        final (columns, gap, runGap) = _grid(context, width);
-        final tile = (width - gap * (columns - 1)) / columns;
-        return GridView.builder(
-          padding: EdgeInsets.fromLTRB(inset, 12, inset, 32),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            crossAxisSpacing: gap,
-            mainAxisSpacing: runGap,
-            mainAxisExtent: ProgressPoster.extentFor(context, tile),
+    final layout = widget.store.downloadLayout;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ?_activeSourceChip(view),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth - inset * 2;
+              if (layout == 'waterfall') {
+                return _downloadedWaterfall(context, view, width, inset);
+              }
+              final (columns, gap, runGap) = _grid(context, width, layout);
+              final tile = (width - gap * (columns - 1)) / columns;
+              final aspect = layout == 'wide'
+                  ? listCoverAspect
+                  : defaultCoverAspect;
+              return GridView.builder(
+                padding: EdgeInsets.fromLTRB(inset, 12, inset, 32),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  crossAxisSpacing: gap,
+                  mainAxisSpacing: runGap,
+                  mainAxisExtent: ProgressPoster.extentFor(
+                    context,
+                    tile,
+                    coverAspect: aspect,
+                  ),
+                ),
+                itemCount: view.downloaded.length,
+                itemBuilder: (context, index) => _downloadedTile(
+                  context,
+                  view,
+                  view.downloaded[index],
+                  tile,
+                  aspect,
+                  index,
+                  columns,
+                ),
+              );
+            },
           ),
-          itemCount: view.downloaded.length,
-          itemBuilder: (context, index) {
-            final item = view.downloaded[index];
-            return Focus(
-              key: ValueKey(item.drama.id),
-              canRequestFocus: false,
-              skipTraversal: true,
-              onKeyEvent: (_, event) =>
-                  wrapGridRow(index, columns, view.downloaded.length, event),
-              child: ProgressPoster(
-                drama: item.drama,
-                width: tile,
-                progress: null,
-                caption: tr('{0} 集 · {1}', [
-                  item.episodes.length,
-                  formatBytes(item.bytes),
-                ]),
-                tag: SourceSite.byId(item.drama.source).name,
-                badge: item.pending > 0 ? tr('{0} 集下载中', [item.pending]) : null,
-                selected: view.selection?.contains(item.drama.id),
-                onTap: view.selection != null
-                    ? () => _toggle(item.drama.id)
-                    : () => openPage<void>(
-                        context,
-                        (_) => DownloadedDramaPage(
-                          store: widget.store,
-                          downloads: widget.downloads,
-                          merges: widget.merges,
-                          drama: item.drama,
-                        ),
-                      ),
-                onMore: view.selection == null
-                    ? () => setState(() => _selection = {item.drama.id})
-                    : null,
-              ),
-            );
-          },
-        );
-      },
+        ),
+      ],
     );
   }
 }

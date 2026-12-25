@@ -27,6 +27,7 @@ const _settingsFile = 'settings.json';
 const _displayModes = {'auto', 'television', 'phone', 'pad', 'window'};
 const _themeModes = {'light', 'dark', 'system'};
 const _languages = {'system', 'zh', 'en'};
+const downloadLayouts = {'portrait', 'wide', 'waterfall'};
 Map<String, String> get coverBlurLaunchModes => {
   'off': tr('关闭'),
   'adult': tr('仅限制级'),
@@ -54,7 +55,6 @@ const _backupFlags = {
   'mineHistory',
   'parseTab',
   'liveTab',
-  'downloadWideLayout',
   'exploreBanner',
   'pureBlack',
   'frostedSkin',
@@ -880,7 +880,10 @@ class LocalStore extends ChangeNotifier {
   bool get mineHistory => _flag('mineHistory', false);
   bool get parseTab => _flag('parseTab', false);
   bool get liveTab => _flag('liveTab', false);
-  bool get downloadWideLayout => _flag('downloadWideLayout', false);
+  String get downloadLayout => switch (_settings['downloadLayout']) {
+    final String mode when downloadLayouts.contains(mode) => mode,
+    _ => 'portrait',
+  };
   bool get exploreBanner => _flag('exploreBanner', true);
   bool get searchWideLayout => _flag('searchWideLayout', false);
   bool get historyWideLayout => _flag('historyWideLayout', false);
@@ -1209,8 +1212,8 @@ class LocalStore extends ChangeNotifier {
   Future<void> setMineHistory(bool value) => _setting('mineHistory', value);
   Future<void> setParseTab(bool value) => _setting('parseTab', value);
   Future<void> setLiveTab(bool value) => _setting('liveTab', value);
-  Future<void> setDownloadWideLayout(bool value) =>
-      _setting('downloadWideLayout', value);
+  Future<void> setDownloadLayout(String value) =>
+      downloadLayouts.contains(value) ? _setting('downloadLayout', value) : Future.value();
   Future<void> setExploreBanner(bool value) => _setting('exploreBanner', value);
   Future<void> setSearchWideLayout(bool value) =>
       _setting('searchWideLayout', value);
@@ -2137,7 +2140,7 @@ class LocalStore extends ChangeNotifier {
       'historyTab': historyTab,
       'parseTab': parseTab,
       'liveTab': liveTab,
-      'downloadWideLayout': downloadWideLayout,
+      'downloadLayout': downloadLayout,
       'blurCoversButton': blurCoversButton,
       'blurCoversLaunch': blurCoversLaunch,
       'blurAllCovers': blurAllCovers,
@@ -2188,6 +2191,11 @@ class LocalStore extends ChangeNotifier {
         data.containsKey('themeColor') &&
             ThemeColor.byName(data['themeColor']) == null) {
       throw FormatException(tr('备份主题色设置无效'));
+    }
+    if (data.containsKey('downloadLayout') &&
+        (data['downloadLayout'] is! String ||
+            !downloadLayouts.contains(data['downloadLayout']))) {
+      throw FormatException(tr('备份下载布局无效'));
     }
     if (data.containsKey('blurCoversLaunch') &&
         !coverBlurLaunchModes.containsKey(data['blurCoversLaunch'])) {
@@ -2345,6 +2353,8 @@ class LocalStore extends ChangeNotifier {
           'sourceGroupOf': merge
               ? {..._map(_settings['sourceGroupOf']), ...assigned}
               : assigned,
+        if (data['downloadLayout'] case final String mode)
+          'downloadLayout': mode,
         if (data['blurCoversLaunch'] case final String mode)
           'blurCoversLaunch': mode
         else if (data['blurCoversOnLaunch'] case final bool launch)

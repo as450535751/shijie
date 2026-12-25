@@ -32,8 +32,6 @@ typedef _ExportEntry = ({
   MergeTask? task,
 });
 
-enum _ExportKind { all, downloaded, merged }
-
 class ExportTab extends StatefulWidget {
   const ExportTab({
     super.key,
@@ -41,12 +39,14 @@ class ExportTab extends StatefulWidget {
     required this.downloads,
     required this.merges,
     required this.query,
+    required this.source,
   });
 
   final LocalStore store;
   final DownloadOverview downloads;
   final MergeQueue merges;
   final String query;
+  final String source;
 
   @override
   State<ExportTab> createState() => _ExportTabState();
@@ -54,7 +54,6 @@ class ExportTab extends StatefulWidget {
 
 class _ExportTabState extends State<ExportTab> {
   final _selection = <String>{};
-  var _kind = _ExportKind.all;
   var _busy = false;
 
   static const _extensions = {'.mp4', '.mkv', '.mp3', '.m4a', '.webm'};
@@ -62,12 +61,11 @@ class _ExportTabState extends State<ExportTab> {
   List<_ExportEntry> _entries() {
     final query = widget.query.trim().toLowerCase();
     final out = <_ExportEntry>[];
+    bool matches(Drama drama) =>
+        (query.isEmpty || drama.title.toLowerCase().contains(query)) &&
+        (widget.source.isEmpty || drama.source == widget.source);
     for (final job in widget.downloads.jobs) {
-      if (!job.completed ||
-          (query.isNotEmpty &&
-              !job.drama.title.toLowerCase().contains(query))) {
-        continue;
-      }
+      if (!job.completed || !matches(job.drama)) continue;
       out.add((
         id: 'job:${job.id}',
         title: job.drama.title,
@@ -80,11 +78,7 @@ class _ExportTabState extends State<ExportTab> {
       ));
     }
     for (final task in widget.merges.tasks) {
-      if (task.state != MergeState.done ||
-          (query.isNotEmpty &&
-              !task.drama.title.toLowerCase().contains(query))) {
-        continue;
-      }
+      if (task.state != MergeState.done || !matches(task.drama)) continue;
       final file = task.file;
       out.add((
         id: 'merge:${task.id}',
@@ -108,14 +102,6 @@ class _ExportTabState extends State<ExportTab> {
     });
     return out;
   }
-
-  List<_ExportEntry> _shown(List<_ExportEntry> entries) => [
-    for (final entry in entries)
-      if (_kind == _ExportKind.all ||
-          (_kind == _ExportKind.downloaded && !entry.merged) ||
-          (_kind == _ExportKind.merged && entry.merged))
-        entry,
-  ];
 
   void _toggle(String id) => setState(() {
     if (!_selection.remove(id)) _selection.add(id);
@@ -257,153 +243,140 @@ class _ExportTabState extends State<ExportTab> {
     );
   }
 
-  Widget _filterChip(_ExportKind kind, String label) => FocusRing(
-    radius: 8,
-    child: ChoiceChip(
-      label: Text(label),
-      showCheckmark: false,
-      selected: _kind == kind,
-      onSelected: (_) => setState(() => _kind = kind),
-    ),
-  );
-
-  Widget _header(List<_ExportEntry> shown) {
-    final phone = AppScope.formFactorOf(context) == FormFactor.phone;
-    final inset = phone ? 16.0 : 24.0;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(inset, 8, inset, 4),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          _filterChip(_ExportKind.all, tr('全部')),
-          _filterChip(_ExportKind.downloaded, tr('已下载')),
-          _filterChip(_ExportKind.merged, tr('合并')),
-          const SizedBox(width: 8),
-          Text(
-            tr('已选择 {0} 个文件', [
-              _selection.intersection({for (final e in shown) e.id}).length,
-            ]),
-            style: TextStyle(
-              fontSize: 13,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(width: 8),
-          FocusRing(
-            radius: 20,
-            child: TextButton(
-              onPressed: shown.isEmpty
-                  ? null
-                  : () => setState(() {
-                      final ids = {for (final e in shown) e.id};
-                      if (_selection.containsAll(ids)) {
-                        _selection.removeAll(ids);
-                      } else {
-                        _selection.addAll(ids);
-                      }
-                    }),
-              child: Text(
-                _selection.containsAll({for (final e in shown) e.id})
-                    ? tr('取消全选')
-                    : tr('全选'),
-              ),
-            ),
-          ),
-          FocusRing(
-            radius: 20,
-            child: FilledButton.icon(
-              onPressed: _busy || _selection.isEmpty
-                  ? null
-                  : () => _export([
-                      for (final entry in shown)
-                        if (_selection.contains(entry.id)) entry,
-                    ]),
-              icon: const Icon(Icons.ios_share_rounded, size: 18),
-              label: Text(
-                tr('导出选中 ({0})', [
-                  _selection.intersection({for (final e in shown) e.id}).length,
-                ]),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _row(_ExportEntry entry) => FadeSwitcher(
-    child: InkWell(
-      onTap: _busy ? null : () => _toggle(entry.id),
+    child: Material(
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
       borderRadius: BorderRadius.circular(12),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Row(
-          spacing: 12,
-          children: [
-            Checkbox(
-              value: _selection.contains(entry.id),
-              onChanged: _busy ? null : (_) => _toggle(entry.id),
-            ),
-            Icon(
-              entry.merged
-                  ? Icons.merge_rounded
-                  : entry.tag == 'MP4'
-                  ? Icons.movie_outlined
-                  : Icons.audiotrack_outlined,
-              color: Theme.of(context).colorScheme.primary,
-            ),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 2,
-                children: [
-                  Text(
-                    entry.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+      child: InkWell(
+        onTap: _busy ? null : () => _toggle(entry.id),
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            spacing: 12,
+            children: [
+              Checkbox(
+                value: _selection.contains(entry.id),
+                onChanged: _busy ? null : (_) => _toggle(entry.id),
+              ),
+              Icon(
+                entry.merged
+                    ? Icons.merge_rounded
+                    : entry.tag == 'MP4'
+                    ? Icons.movie_outlined
+                    : Icons.audiotrack_outlined,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 2,
+                  children: [
+                    Text(
+                      entry.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      '${entry.subtitle} · ${formatBytes(entry.size)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
                   ),
-                  Text(
-                    '${entry.subtitle} · ${formatBytes(entry.size)}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  child: Text(
+                    entry.tag,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
-                ],
-              ),
-            ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                child: Text(
-                  entry.tag,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     ),
   );
 
+  Widget _actions(List<_ExportEntry> entries, double inset) {
+    final ids = {for (final entry in entries) entry.id};
+    final selected = _selection.intersection(ids);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(inset, 8, inset, 12),
+        child: Row(
+          spacing: 8,
+          children: [
+            Expanded(
+              child: Text(
+                tr('已选择 {0} 个文件', [selected.length]),
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            FocusRing(
+              radius: 20,
+              child: TextButton(
+                onPressed: entries.isEmpty
+                    ? null
+                    : () => setState(() {
+                        if (selected.length == ids.length) {
+                          _selection.removeAll(ids);
+                        } else {
+                          _selection.addAll(ids);
+                        }
+                      }),
+                child: Text(
+                  selected.length == ids.length && ids.isNotEmpty
+                      ? tr('取消全选')
+                      : tr('全选'),
+                ),
+              ),
+            ),
+            FocusRing(
+              radius: 20,
+              child: FilledButton.icon(
+                onPressed: _busy || selected.isEmpty
+                    ? null
+                    : () => _export([
+                        for (final entry in entries)
+                          if (selected.contains(entry.id)) entry,
+                      ]),
+                icon: const Icon(Icons.ios_share_rounded, size: 18),
+                label: Text(tr('导出选中 ({0})', [selected.length])),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final entries = _entries();
-    final shown = _shown(entries);
     _selection.retainWhere((id) => entries.any((entry) => entry.id == id));
     if (entries.isEmpty) {
       return StatusView(
@@ -417,20 +390,15 @@ class _ExportTabState extends State<ExportTab> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _header(shown),
         Expanded(
-          child: shown.isEmpty
-              ? StatusView(
-                  title: tr('没有符合条件的文件'),
-                  icon: Icons.search_off_rounded,
-                )
-              : ListView.separated(
-                  padding: EdgeInsets.fromLTRB(inset, 8, inset, 32),
-                  itemCount: shown.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 4),
-                  itemBuilder: (context, index) => _row(shown[index]),
-                ),
+          child: ListView.separated(
+            padding: EdgeInsets.fromLTRB(inset, 12, inset, 8),
+            itemCount: entries.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 6),
+            itemBuilder: (context, index) => _row(entries[index]),
+          ),
         ),
+        _actions(entries, inset),
       ],
     );
   }

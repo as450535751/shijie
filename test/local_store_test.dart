@@ -594,18 +594,18 @@ void main() {
       final store = await _open();
       expect(store.followTab, isTrue);
       expect(store.liveTab, isFalse);
-      expect(store.downloadWideLayout, isFalse);
+      expect(store.downloadLayout, 'portrait');
       await store.setFollowTab(false);
       await store.setLiveTab(true);
-      await store.setDownloadWideLayout(true);
+      await store.setDownloadLayout('waterfall');
       final restarted = await restartStore(store);
       expect(restarted.followTab, isFalse);
       expect(restarted.liveTab, isTrue);
-      expect(restarted.downloadWideLayout, isTrue);
+      expect(restarted.downloadLayout, 'waterfall');
       final backup = jsonDecode(await restarted.exportBackup()) as Map;
       expect(backup['followTab'], isFalse);
       expect(backup['liveTab'], isTrue);
-      expect(backup['downloadWideLayout'], isTrue);
+      expect(backup['downloadLayout'], 'waterfall');
     });
 
     test('bottom bar resolve tab persists independently', () async {
