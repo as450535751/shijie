@@ -70,6 +70,7 @@ void main() {
       VideoFit.original: 2.39,
       VideoFit.ratio4x3: 4 / 3,
       VideoFit.ratio16x9: 16 / 9,
+      VideoFit.ratio9x16: 9 / 16,
     };
     expect(aspects.keys, unorderedEquals(VideoFit.values));
     for (final entry in aspects.entries) {
@@ -343,4 +344,3 @@ void main() {
   });
 
 }
-
