@@ -1572,4 +1572,388 @@ const englishTexts = <String, String>{
   '安装模块': 'Install module',
   '还没有添加仓库。点击右上角「添加仓库」填写索引地址。':
       'No repository added yet. Tap Add repository at the top right to enter an index URL.',
+  'Android 12 及以上跟随壁纸，Windows 跟随系统强调色':
+      'Follows the wallpaper on Android 12 and later, and the system accent color on Windows',
+  'Dailymotion': 'Dailymotion',
+  'ExoPlayer 占用更低、支持单实例无感连播；播放失败会自动改用 mpv，也可手动切换，下次打开视频时生效':
+      'ExoPlayer uses fewer resources and supports seamless single-instance playback; if playback fails it switches to mpv automatically, and you can switch manually. Takes effect the next time you open a video',
+  'Facebook': 'Facebook',
+  'Instagram': 'Instagram',
+  'Reddit': 'Reddit',
+  'TikTok': 'TikTok',
+  'VIP 集可能仅提供试看内容，下载前仍可调整选择':
+      'VIP episodes may only offer a preview; you can still adjust the selection before downloading',
+  'Vimeo': 'Vimeo',
+  'X': 'X',
+  'YouTube': 'YouTube',
+  'iOS 下载和媒体处理需要保持应用在前台；切到后台会暂停，回到前台后可继续。':
+      'On iOS, downloads and media processing need the app in the foreground; they pause in the background and continue when you return.',
+  '{0} · 正在播放': '{0} · Playing',
+  '{0} 个模块': '{0} modules',
+  '{0} 个站源': '{0} sources',
+  '{0} 列': '{0} columns',
+  '{0} 条规则': '{0} rules',
+  '{0} 秒': '{0} s',
+  '{0}列数': '{0} columns',
+  '上移': 'Move up',
+  '下一部': 'Next title',
+  '下移': 'Move down',
+  '下载会先暂停，复制成功后清理旧目录':
+      'Downloads pause first; the old directory is cleaned up after the copy succeeds',
+  '下载完成后自动导出': 'Export automatically after download',
+  '下载时同时缓存弹幕': 'Cache danmaku while downloading',
+  '与播放器内设置同步': 'Synced with the in-player setting',
+  '与播放页的弹幕开关同步': 'Synced with the danmaku switch on the playback page',
+  '为设置、站源、模块按钮和播放器面板使用半透明玻璃效果':
+      'Use a translucent glass effect for settings, sources, module buttons and the player panel',
+  '云端直播同步记录数量超出上限': 'Too many live sync records in the cloud',
+  '云端直播同步记录无效': 'The live sync records in the cloud are invalid',
+  '仅管理员可登录或退出青空次元账号':
+      'Only the administrator can sign in to or out of the Qingkong Ciyuan account',
+  '仅管理员可确认换源': 'Only the administrator can confirm a source switch',
+  '仅解析': 'Parse only',
+  '从发现进入的作品播完最后一集后，自动返回原分类':
+      'After the last episode of a title opened from Discover finishes, return to the original category',
+  '从发现进入的作品播完最后一集后，随机推荐原分类的其他作品':
+      'After the last episode of a title opened from Discover finishes, recommend another title from the original category at random',
+  '仓库地址已存在': 'This repository address already exists',
+  '代理连接方式': 'Proxy connection mode',
+  '使用系统静态代理；未配置时使用环境变量或直连':
+      'Use the system static proxy; falls back to environment variables or a direct connection when unset',
+  '例如 example.com': 'e.g. example.com',
+  '保存历史所需观看时长': 'Watch time required to save history',
+  '倍速、清晰度、解码与手势': 'Speed, quality, decoding and gestures',
+  '停用': 'Disable',
+  '先填发布页地址': 'Enter the release page address first',
+  '先填域名': 'Enter the domain first',
+  '全局快捷键：{0}，按下后隐藏或恢复窗口并暂停播放':
+      'Global shortcut: {0}. Press it to hide or restore the window and pause playback',
+  '全局搜索': 'Global search',
+  '全屏播放时在画面顶部显示当前下载速度':
+      'Show the current download speed at the top of the video during fullscreen playback',
+  '全屏播放时在画面顶部显示当前时间':
+      'Show the current time at the top of the video during fullscreen playback',
+  '全选当前筛选': 'Select all in the current filter',
+  '全部分组': 'All groups',
+  '关闭「跟随系统取色」后可选': 'Available after turning off \'Follow system color\'',
+  '关闭后不显示发现页顶部的继续观看与今日推荐横幅':
+      'When off, the Continue watching and Today\'s picks banner at the top of Discover is hidden',
+  '关闭后只模糊发现页的封面': 'When off, only covers on the Discover page are blurred',
+  '关闭时每条弹幕单独滚动。': 'When off, each danmaku scrolls on its own.',
+  '兼容渲染模式': 'Compatibility rendering mode',
+  '内置模块': 'Built-in modules',
+  '分类': 'Categories',
+  '分类读取失败': 'Failed to load categories',
+  '分组': 'Group',
+  '分组名称': 'Group name',
+  '分组已变更，请重试': 'The group has changed, please try again',
+  '分组排序': 'Group order',
+  '分组管理': 'Manage groups',
+  '切换为列表': 'Switch to list',
+  '切换为网格': 'Switch to grid',
+  '列数：{0}': 'Columns: {0}',
+  '列表正在加载，请稍候再试': 'The list is still loading, please try again later',
+  '删除后 App 内不能再离线播放':
+      'After deletion it can no longer be played offline in the app',
+  '删除用户、记录、设置、模块、缓存和已下载的视频，完成后退出应用':
+      'Deletes users, records, settings, modules, cache and downloaded videos, then quits the app',
+  '加粗的字在亮背景上更清楚': 'Bold text is clearer on bright backgrounds',
+  '加载更多': 'Load more',
+  '加载更多 · {0}': 'Load more · {0}',
+  '去其它源找这部剧': 'Look for this drama on other sources',
+  '发布页地址': 'Release page address',
+  '发现页布局': 'Discover layout',
+  '发现页显示横幅卡片': 'Show banner cards on Discover',
+  '发现页站源按钮左边显示眼睛按钮，点一下模糊封面，再点恢复':
+      'Show an eye button left of the source button on Discover; tap once to blur covers, tap again to restore',
+  '另存 MP4': 'Save MP4 as',
+  '另存 MP4 到指定文件夹，保留 App 内离线副本':
+      'Save the MP4 to a chosen folder and keep the offline copy in the app',
+  '各用户的追剧和观看记录独立保存，下载文件由本机共享。轻点用户即可切换，有密码的用户需要先验证。':
+      'Follows and watch history are stored per user, while downloaded files are shared on this device. Tap a user to switch; password-protected users must be verified first.',
+  '同一代理组内的其他站源也会使用此设置':
+      'Other sources in the same proxy group will use this setting too',
+  '后续作品预取时机': 'When to prefetch later titles',
+  '向后预开作品数': 'Number of titles to pre-open ahead',
+  '启动后进入探索': 'Enter Exploration after launch',
+  '启用探索': 'Enable Exploration',
+  '启用状态': 'Enabled state',
+  '回到登录页，再次使用需要输入密码':
+      'Returns to the sign-in page; a password is required next time',
+  '在「我的」里显示历史': 'Show history in \'Mine\'',
+  '在主页底栏显示历史': 'Show history in the home bottom bar',
+  '在主页显示模糊封面按钮': 'Show the blur covers button on the home page',
+  '在任何程序里按下快捷键，隐藏或恢复窗口，隐藏时暂停播放':
+      'Press the shortcut in any app to hide or restore the window; playback pauses while hidden',
+  '在已下载剧页「编辑」里点「导出」后删除':
+      'Delete after tapping \'Export\' in \'Edit\' on the downloaded drama page',
+  '在底栏显示独立的历史入口': 'Show a separate History entry in the bottom bar',
+  '在我的页面显示最近观看，可从这里打开全部历史':
+      'Show recently watched on the Mine page, with access to the full history',
+  '在线播放的前向缓存目标，实际时长受码率、网络和内存限制。重新打开播放器后生效':
+      'Forward buffer target for online playback; the actual duration depends on bitrate, network and memory. Takes effect after reopening the player',
+  '域名未通过校验': 'The domain did not pass validation',
+  '备份站源分组无效': 'The source groups in the backup are invalid',
+  '外观、播放、站源与网络': 'Appearance, playback, sources and network',
+  '字号、颜色、显示区域与屏蔽词': 'Size, color, display area and blocked words',
+  '存在其他用户时不能取消管理员密码':
+      'The administrator password cannot be removed while other users exist',
+  '完成人机验证': 'Complete the human verification',
+  '导出到 Movies/剧名/，相册和文件管理器可见，卸载后保留':
+      'Exports to Movies/<drama name>/, visible in the gallery and file manager and kept after uninstalling',
+  '小窗拖到屏幕边缘时自动收起，鼠标移到边缘展开':
+      'The mini window collapses when dragged to a screen edge and expands when the pointer moves to the edge',
+  '小窗贴边收起时暂停播放，展开后继续':
+      'Playback pauses when the mini window collapses at an edge and resumes when it expands',
+  '尚未选择文件夹': 'No folder selected yet',
+  '展开': 'Expand',
+  '左侧上下滑动调整亮度，右侧上下滑动调整音量':
+      'Swipe up or down on the left to adjust brightness, on the right to adjust volume',
+  '已停止，已导出 {0} 集': 'Stopped, {0} episodes exported',
+  '已切换静音': 'Muted',
+  '已加载 {0} / {1} 部': 'Loaded {0} / {1}',
+  '已在摸鱼设置中关闭，可在摸鱼里重新开启':
+      'Turned off in the Slacking settings; you can turn it back on there',
+  '已安装 {0} 个站源': '{0} sources installed',
+  '已观看 {0}%': '{0}% watched',
+  '布局：{0}': 'Layout: {0}',
+  '应用在前台且停留在其他标签时，提前获取探索首部作品的剧集信息。':
+      'Fetches episode info for the first Exploration title ahead of time while the app is in the foreground on another tab.',
+  '应用解锁并完成启动后进入一次探索；没有可用探索组时留在发现。':
+      'Enters Exploration once after the app is unlocked and started; stays on Discover when no exploration group is available.',
+  '开启后在底栏新增「探索」标签，滑动换台试看站源和分类里的作品。':
+      'Adds an \'Exploration\' tab to the bottom bar where you swipe to flip through titles from sources and categories.',
+  '开启后按确认键弹出字母键盘，可按拼音首字母搜；关闭时使用系统输入法':
+      'When on, pressing OK opens a letter keyboard for searching by pinyin initials; when off, the system input method is used',
+  '开屏自动模糊封面': 'Blur covers on launch',
+  '弹幕划过屏幕的快慢': 'How fast danmaku cross the screen',
+  '归入「{0}」': 'Move to \'{0}\'',
+  '归入分组': 'Move to group',
+  '当前分类暂无内容': 'Nothing in this category yet',
+  '当前域名': 'Current domain',
+  '当前未启用自定域名，按模块清单访问': 'Custom domains are off; using the module manifest',
+  '当前没有可用的站源分组': 'No source groups available',
+  '当前版本不支持登录青空次元':
+      'This version does not support signing in to Qingkong Ciyuan',
+  '当前站源暂时无法播放': 'This source cannot play right now',
+  '当前组暂未找到符合播放方向的视频':
+      'No video matching the playback orientation was found in this group yet',
+  '当前组没有更多可播放作品': 'No more playable titles in this group',
+  '当前页没有匹配结果': 'No matches on this page',
+  '恢复播放器默认操作': 'Restore default player actions',
+  '恢复默认下载目录': 'Restore the default download directory',
+  '恢复默认域名': 'Restore the default domain',
+  '手动填写域名': 'Enter a domain manually',
+  '手动导出后删除 App 内副本': 'Delete the in-app copy after a manual export',
+  '打开剧集详情页播放': 'Open the episode detail page to play',
+  '批量本地安装': 'Batch install from local files',
+  '折叠': 'Collapse',
+  '指定清晰度不可用时，使用源站可用画质':
+      'When the chosen quality is unavailable, use a quality the source offers',
+  '指定画质不可用时，使用源站可用画质':
+      'When the chosen quality is unavailable, use a quality the source offers',
+  '按住画面或方向键时临时使用的倍速':
+      'Speed used temporarily while holding the video or a direction key',
+  '换其它源': 'Switch to another source',
+  '换源': 'Switch source',
+  '排序': 'Sort',
+  '排序方式': 'Sort order',
+  '探索': 'Exploration',
+  '探索组': 'Exploration group',
+  '探索组决定从哪些站源和分类取片。新建后在探索页顶部切换。':
+      'An exploration group decides which sources and categories titles come from. After creating one, switch between groups at the top of the Exploration page.',
+  '探索组名称': 'Exploration group name',
+  '探索设置': 'Exploration settings',
+  '探索设置保存失败，请重试': 'Failed to save the exploration settings, please try again',
+  '接着看：{0}': 'Continue: {0}',
+  '描边越粗字越突出': 'A thicker outline makes the text stand out more',
+  '搜索分类': 'Search categories',
+  '搜索名称、标识、描述或分级': 'Search name, ID, description or rating',
+  '搜索用字母键盘': 'Use the letter keyboard for search',
+  '播完后显示推荐内容': 'Show recommendations after playback',
+  '播完后自动返回发现页': 'Return to Discover after playback',
+  '播控隐藏时一起收起系统状态栏和导航栏':
+      'Hide the system status bar and navigation bar together when the controls are hidden',
+  '播放中回到桌面时自动进入画中画':
+      'Enter picture-in-picture automatically when going to the home screen during playback',
+  '播放和下载时跳过 m3u8 中的插播广告切片；如个别视频缺段可关闭，下次打开或新建下载时生效':
+      'Skips inserted ad segments in m3u8 during playback and download; turn it off if a video is missing parts. Takes effect the next time you open a video or start a download',
+  '播放方向': 'Playback orientation',
+  '播放时完整缓存本集，退出时可保存或继续后台下载':
+      'Caches the whole episode during playback; when you leave you can save it or continue downloading in the background',
+  '播放缓存操作失败，请稍后重试': 'The playback cache action failed, please try again later',
+  '支持 HTTP、HTTPS、SOCKS5；仅保存在本机，不进入配置备份':
+      'Supports HTTP, HTTPS and SOCKS5; stored on this device only and not included in configuration backups',
+  '支持弹幕的站源在视频下载完成后自动缓存弹幕，离线播放时优先使用':
+      'Sources that support danmaku cache it automatically after the video finishes downloading, and offline playback uses it first',
+  '改用 Skia 渲染（关闭 Impeller），用于换了解码方式仍没有画面的设备':
+      'Use Skia rendering (turns off Impeller) for devices that still show no picture after switching decoders',
+  '整站': 'Whole site',
+  '新任务放入各站源的子目录，已有下载继续使用原位置':
+      'New tasks go into a subfolder per source; existing downloads keep their location',
+  '新建': 'New',
+  '新建探索组': 'New exploration group',
+  '时间相近、文字完全相同的弹幕并成一条，后面标上出现的次数。':
+      'Danmaku with identical text posted close together are merged into one, with the number of occurrences shown after it.',
+  '显示副标题': 'Show secondary title',
+  '最后一页是第 {0} 页': 'The last page is {0}',
+  '最小化后继续播放，可用键盘媒体键和系统媒体控件控制':
+      'Keep playing after minimizing; controllable with keyboard media keys and system media controls',
+  '有声音没画面或卡顿时可换兼容方式，下次打开视频时生效':
+      'Switch to the compatibility mode if there is sound but no picture, or stuttering. Takes effect the next time you open a video',
+  '未分组': 'Ungrouped',
+  '未达观看时长不保存历史': 'Do not save history before the watch time is reached',
+  '本机不支持系统取色，使用预设色板':
+      'System color is not supported on this device; using the preset palette',
+  '本次已加载到第 {0} 页，请缩小跳转范围后重试':
+      'Loaded up to page {0} this time; narrow the jump range and try again',
+  '来自 {0}': 'From {0}',
+  '查看并复制应用运行与播放器的详细事件日志':
+      'View and copy detailed event logs for the app and the player',
+  '查看此分类': 'View this category',
+  '模糊所有界面的封面': 'Blur covers on every screen',
+  '横屏全屏播控隐藏后，在画面底边保留一条细进度线':
+      'Keep a thin progress line at the bottom of the video when the landscape fullscreen controls are hidden',
+  '横屏全屏时上滑播放下一集，下滑播放上一集':
+      'In landscape fullscreen, swipe up for the next episode and down for the previous one',
+  '横屏模式默认开启；关闭后按比例缩放。':
+      'Landscape mode is on by default; when off, the video is scaled to fit.',
+  '正在使用默认目录': 'Using the default directory',
+  '正在加载…': 'Loading…',
+  '正在跳页…': 'Jumping to page…',
+  '此分类不支持跳页': 'This category does not support jumping to a page',
+  '每次打开应用先选择用户并输入密码':
+      'Choose a user and enter a password every time the app opens',
+  '毛玻璃皮肤': 'Frosted glass skin',
+  '没从发布页抓到可用域名': 'No usable domain was found on the release page',
+  '没有匹配的分类': 'No matching categories',
+  '没有可用站源，待添加': 'No sources available yet',
+  '没有找到可安装的模块。': 'No installable modules were found.',
+  '没有找到第 {0} 页': 'Page {0} was not found',
+  '测速': 'Speed test',
+  '测速并启用': 'Test speed and enable',
+  '海报、目录和榜单会重新加载': 'Posters, catalogs and rankings will reload',
+  '深色时背景改为纯黑，适合 OLED 屏幕':
+      'Uses a pure black background in dark mode, suited to OLED screens',
+  '添加仓库': 'Add repository',
+  '添加站点': 'Add site',
+  '清空已选（{0}）': 'Clear selection ({0})',
+  '登录青空': 'Sign in to Qingkong',
+  '相对默认字号的比例': 'Ratio relative to the default font size',
+  '短暂试看时不写入历史，已有的观看记录保持不变':
+      'Short previews are not written to history; existing watch records stay unchanged',
+  '硬解失败会自动回退系统软解，画面异常时可手动切换软解。下次打开视频时生效':
+      'If hardware decoding fails it falls back to system software decoding automatically; switch to software decoding manually if the picture looks wrong. Takes effect the next time you open a video',
+  '确认': 'Confirm',
+  '离开应用或锁屏后继续播放，可在通知栏、锁屏和耳机上控制':
+      'Keep playing after leaving the app or locking the screen; controllable from the notification shade, lock screen and headphones',
+  '离开应用时自动小窗': 'Mini window automatically when leaving the app',
+  '移除仓库': 'Remove repository',
+  '窗口始终显示在其他窗口上方，重启应用后仍然生效':
+      'Keep the window above other windows; still applies after restarting the app',
+  '竖屏播放几秒后隐藏标题、进度条和选集，单击暂停时重新显示':
+      'Hide the title, progress bar and episodes a few seconds into portrait playback; tap to pause and show them again',
+  '竖屏模式默认开启；按视频方向过滤候选作品。':
+      'Portrait mode is on by default; candidate titles are filtered by video orientation.',
+  '站源分组': 'Source groups',
+  '站源单独设置后，该站源的请求、播放与下载优先使用这里的方式':
+      'Once a source has its own setting, its requests, playback and downloads use this mode first',
+  '站源未注册': 'The source is not registered',
+  '站源页 · 当前第 {0} 页': 'Source page · now on page {0}',
+  '站源页 · 第 {0} / {1} 页': 'Source page · page {0} / {1}',
+  '第 {0} 页': 'Page {0}',
+  '第 {0} 页 · 每页 {1} 部': 'Page {0} · {1} per page',
+  '筛选和排序': 'Filter and sort',
+  '管理员可以访问全部站源和功能。存在其他用户时不能取消管理员密码。':
+      'The administrator can access every source and feature. The administrator password cannot be removed while other users exist.',
+  '粘贴夸克 / UC 网盘分享链接': 'Paste a Quark / UC drive share link',
+  '粘贴视频、音乐分享链接或直链，解析后可直接播放或下载。':
+      'Paste a video or music share link or a direct link; parse it to play or download right away.',
+  '精确搜索': 'Exact search',
+  '索引地址': 'Index address',
+  '纯黑深色模式': 'Pure black dark mode',
+  '继续下载': 'Continue downloading',
+  '编辑仓库': 'Edit repository',
+  '网盘': 'Cloud drive',
+  '网盘分享链接直解': 'Direct parsing of drive share links',
+  '网盘账号': 'Cloud drive account',
+  '老板键、播放器键位与鼠标控制': 'Boss key, player keys and mouse control',
+  '老板键开关': 'Boss key switch',
+  '老板键开关、小窗贴边隐藏': 'Boss key switch, mini window edge hiding',
+  '自动导出后删除 App 内副本': 'Delete the in-app copy after automatic export',
+  '自动导出文件夹': 'Auto export folder',
+  '自动追剧': 'Automatic follow',
+  '自动追剧单集观看时长': 'Watch time per episode for automatic follow',
+  '自动追剧完播集数': 'Completed episodes for automatic follow',
+  '获取发布页域名': 'Get the domain from the release page',
+  '获取探索作品失败，请重试': 'Failed to load exploration titles, please try again',
+  '设为当前探索组': 'Set as the current exploration group',
+  '设置后才能添加其他用户': 'Set a password before adding other users',
+  '设置密码': 'Set password',
+  '请先为管理员设置密码，再创建或修改其他用户':
+      'Set an administrator password before creating or changing other users',
+  '请先在「控制」中设置快捷键': 'Set a shortcut in \'Controls\' first',
+  '请输入有效页码': 'Enter a valid page number',
+  '请输入用户名或邮箱和密码': 'Enter your username or email and password',
+  '请选择 zip 格式的模块安装包': 'Choose a module package in zip format',
+  '请选择探索组和站源': 'Choose an exploration group and sources',
+  '调低后弹幕更透，不挡画面':
+      'Lower values make danmaku more transparent so they do not block the video',
+  '跳过横屏资源': 'Skip landscape videos',
+  '跳过竖屏资源': 'Skip portrait videos',
+  '跳过详情页直接进入播放，返回时回到列表':
+      'Skip the detail page and start playback; going back returns to the list',
+  '输入 0 可停用此条件': 'Enter 0 to disable this condition',
+  '输入 {0} 到 {1} 的整数': 'Enter a whole number from {0} to {1}',
+  '边下边播': 'Play while downloading',
+  '达到完播集数或单集观看时长后自动加入追剧':
+      'Automatically add to follows after the completed episode count or per-episode watch time is reached',
+  '过滤 HLS 插播广告': 'Filter inserted HLS ads',
+  '还没有分组。点右上角「新建」后，即可选择分组成员。':
+      'No groups yet. Tap \'New\' in the top right to choose group members.',
+  '这个分享里没有可播放的视频': 'This share has no playable video',
+  '这条线路缺少当前分集，可从列表选择其他集':
+      'This route is missing the current episode; pick another episode from the list',
+  '进入小窗播放时自动置顶窗口，关闭后小窗不再强制置顶':
+      'Keep the window on top automatically during mini window playback; when off, the mini window is no longer forced on top',
+  '进入探索前预加载': 'Preload before entering Exploration',
+  '选一个种子色生成整套配色': 'Pick a seed color to generate the whole palette',
+  '选择 MP4 保存文件夹': 'Choose a folder for saving MP4 files',
+  '选择多个本地文件': 'Choose multiple local files',
+  '选择并确认域名': 'Choose and confirm the domain',
+  '选择模块文件夹': 'Choose a module folder',
+  '选择站源': 'Choose sources',
+  '选择站源分组': 'Choose a source group',
+  '选择自动导出文件夹': 'Choose the auto export folder',
+  '选择页': 'Selection page',
+  '部分站源返回失败，可以单独重试': 'Some sources failed; you can retry them individually',
+  '重命名': 'Rename',
+  '阴影越浓字越清晰': 'A stronger shadow makes the text clearer',
+  '隐藏副标题': 'Hide secondary title',
+  '需先打开在主页显示模糊封面按钮':
+      'Turn on \'Show the blur covers button on the home page\' first',
+  '需先打开竖屏自动隐藏播控': 'Turn on \'Auto-hide controls in portrait\' first',
+  '需要先为管理员设置密码': 'Set an administrator password first',
+  '需要完成人机验证': 'Human verification is required',
+  '需要管理员权限': 'Administrator permission is required',
+  '预缓存时长': 'Preload duration',
+  '首集预缓存时长': 'First episode preload duration',
+  '默认和硬解直通支持画中画，遇到播放问题可切换兼容模式。下次打开视频时生效':
+      'Picture-in-picture is supported in the default and hardware passthrough modes; switch to the compatibility mode if playback has problems. Takes effect the next time you open a video',
+  'HLS 流': 'HLS stream',
+  '媒体文件': 'Media file',
+  '筛站源': 'Filter sources',
+  '筛选模块': 'Filter modules',
+  '新建分组': 'New group',
+  '重命名分组': 'Rename group',
+  '选择模块': 'Choose modules',
+  '处理中…': 'Processing…',
+  '解析文件列表': 'Parse file list',
+  '上一部': 'Previous title',
+  '返回探索': 'Back to Exploration',
+  '切换竖屏': 'Switch to portrait',
+  '本集已缓存完成，是否保存？': 'This episode is fully cached. Save it?',
+  '本集尚未缓存完成，是否继续后台下载？':
+      'This episode is not fully cached. Continue downloading in the background?',
+  '切换横屏': 'Switch to landscape',
 };
