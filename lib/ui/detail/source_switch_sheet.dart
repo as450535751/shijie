@@ -38,6 +38,7 @@ class _SourceSwitchSheet extends StatefulWidget {
 class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
   final _candidates = <Drama>[];
   final _seen = <String>{};
+  final _cancel = Completer<void>();
   int _done = 0;
   bool _loading = true;
   bool _started = false;
@@ -58,6 +59,12 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
     unawaited(_search());
   }
 
+  @override
+  void dispose() {
+    if (!_cancel.isCompleted) _cancel.complete();
+    super.dispose();
+  }
+
   Future<void> _search() async {
     final repository = AppScope.of(context).repository;
     final sources = _sources;
@@ -72,9 +79,12 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
       while (mounted && cursor < sources.length) {
         final site = sources[cursor++];
         try {
-          final page = await repository
-              .searchCatalogPage(site.id, title, 1, Future<void>.value())
-              .timeout(const Duration(seconds: 12));
+          final page = await repository.searchCatalogPage(
+            site.id,
+            title,
+            1,
+            _cancel.future,
+          );
           if (!mounted) return;
           for (final item in page.items) {
             if (item.source == widget.drama.source &&
@@ -176,10 +186,8 @@ class _SourceSwitchSheetState extends State<_SourceSwitchSheet> {
                   shrinkWrap: true,
                   itemCount: _candidates.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (context, index) => _candidate(
-                    _candidates[index],
-                    colors,
-                  ),
+                  itemBuilder: (context, index) =>
+                      _candidate(_candidates[index], colors),
                 ),
               ),
           ],

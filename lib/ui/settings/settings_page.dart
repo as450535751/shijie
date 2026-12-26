@@ -26,14 +26,16 @@ void openUsers(BuildContext context, LocalStore store) => openPage<void>(
       ? SettingsPage(store: store, initialGroup: SettingsGroup.users)
       : Scaffold(
           appBar: AppBar(title: Text(SettingsGroup.users.label)),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-            children: [
-              UsersView(
-                store: store,
-                open: (title, body) => _openFullPage(context, title, body),
-              ),
-            ],
+          body: OperationBackdrop(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              children: [
+                UsersView(
+                  store: store,
+                  open: (title, body) => _openFullPage(context, title, body),
+                ),
+              ],
+            ),
           ),
         ),
 );
@@ -70,16 +72,18 @@ class _ProxySettingsPageState extends State<_ProxySettingsPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(SettingsGroup.proxy.label)),
-    body: ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      children: [
-        SettingsSection(
-          group: SettingsGroup.proxy,
-          store: widget.store,
-          editor: _editor!,
-          open: (title, body) => _openFullPage(context, title, body),
-        ),
-      ],
+    body: OperationBackdrop(
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+        children: [
+          SettingsSection(
+            group: SettingsGroup.proxy,
+            store: widget.store,
+            editor: _editor!,
+            open: (title, body) => _openFullPage(context, title, body),
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -395,12 +399,14 @@ class _SettingsPageState extends State<SettingsPage> {
                   GroupCard(
                     spacing: 0,
                     children: [
-                      for (final (index, group) in SettingsGroup.values
-                          .where(
-                            (group) => group.visibleFor(television: television),
-                          )
-                          .toList()
-                          .indexed) ...[
+                      for (final (index, group)
+                          in SettingsGroup.values
+                              .where(
+                                (group) =>
+                                    group.visibleFor(television: television),
+                              )
+                              .toList()
+                              .indexed) ...[
                         if (index > 0) const PanelDivider(),
                         SettingsTile(
                           icon: group.icon,
@@ -453,7 +459,7 @@ class _SettingsPageState extends State<SettingsPage> {
       appBar: AppBar(title: Text(group.label)),
       body: OperationBackdrop(
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
           children: [_section(group)],
         ),
       ),

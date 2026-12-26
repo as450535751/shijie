@@ -167,9 +167,9 @@ class _ExplorationSettingsPageState extends State<ExplorationSettingsPage> {
 
   Widget _intro(BuildContext context) => GroupCard(
     children: [
-      ListTile(
-        title: Text(tr('启用探索')),
-        subtitle: Text(tr('开启后在底栏新增「探索」标签，滑动换台试看站源和分类里的作品。')),
+      SettingsTile(
+        title: tr('启用探索'),
+        subtitle: tr('开启后在底栏新增「探索」标签，滑动换台试看站源和分类里的作品。'),
         trailing: Switch(
           value: _store.explorationPreferences.enabled,
           onChanged: (value) => _setEnabled(value),
@@ -266,9 +266,9 @@ class _ExplorationSettingsPageState extends State<ExplorationSettingsPage> {
     if (prefs.groups.isEmpty) {
       return GroupCard(
         children: [
-          ListTile(
-            title: Text(tr('探索组')),
-            subtitle: Text(tr('探索组决定从哪些站源和分类取片。新建后在探索页顶部切换。')),
+          SettingsTile(
+            title: tr('探索组'),
+            subtitle: tr('探索组决定从哪些站源和分类取片。新建后在探索页顶部切换。'),
             trailing: FilledButton(
               onPressed: () => _createGroup(),
               child: Text(tr('新建探索组')),
@@ -570,7 +570,7 @@ class _ExplorationSettingsPageState extends State<ExplorationSettingsPage> {
     body: ListenableBuilder(
       listenable: _store,
       builder: (context, _) => ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
         children: [
           _intro(context),
           const SizedBox(height: 12),

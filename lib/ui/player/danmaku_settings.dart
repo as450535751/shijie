@@ -209,8 +209,21 @@ class DanmakuSettings extends StatelessWidget {
         _section(context, tr('弹幕屏蔽')),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: Text(tr('屏蔽弹幕')),
-          subtitle: Text(tr('隐藏含屏蔽词的弹幕，关闭后保留屏蔽词')),
+          minTileHeight: dense ? null : 58,
+          title: Text(
+            tr('屏蔽弹幕'),
+            style: dense ? null : const TextStyle(fontSize: 16),
+          ),
+          subtitle: Text(
+            tr('隐藏含屏蔽词的弹幕，关闭后保留屏蔽词'),
+            style: dense
+                ? null
+                : TextStyle(
+                    fontSize: 12,
+                    height: 1.4,
+                    color: colors.onSurfaceVariant,
+                  ),
+          ),
           value: preferences.danmakuBlockEnabled,
           onChanged: (value) => _apply(
             () =>
@@ -341,12 +354,13 @@ class DanmakuSettings extends StatelessWidget {
   }
 
   Widget _section(BuildContext context, String title) => Padding(
-    padding: EdgeInsets.fromLTRB(0, dense ? 18 : 24, 0, 8),
+    padding: EdgeInsets.fromLTRB(0, dense ? 18 : 20, 0, 8),
     child: Text(
       title,
-      style: Theme.of(
-        context,
-      ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+        fontWeight: FontWeight.w700,
+        fontSize: dense ? null : 16,
+      ),
     ),
   );
 }
@@ -418,87 +432,84 @@ class _WordsDialogState extends State<_WordsDialog> {
                       counterText: '',
                     ),
                     onSubmitted: (_) => _add(),
-                    ),
-                  ),
-                  FilledButton(onPressed: _add, child: Text(tr('添加'))),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                tr('屏蔽词 {0} 条', [_words.length]),
-                style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
-              ),
-              const SizedBox(height: 8),
-              if (_error case final error?)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    error,
-                    style: TextStyle(fontSize: 13, color: colors.error),
                   ),
                 ),
-              if (_words.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  child: Text(
-                    tr('还没有屏蔽词'),
-                    style: TextStyle(color: colors.onSurfaceVariant),
+                FilledButton(onPressed: _add, child: Text(tr('添加'))),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              tr('屏蔽词 {0} 条', [_words.length]),
+              style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
+            ),
+            const SizedBox(height: 8),
+            if (_error case final error?)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  error,
+                  style: TextStyle(fontSize: 13, color: colors.error),
+                ),
+              ),
+            if (_words.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Text(
+                  tr('还没有屏蔽词'),
+                  style: TextStyle(color: colors.onSurfaceVariant),
+                ),
+              )
+            else
+              SizedBox(
+                height: (_words.length * 48).clamp(48, 288).toDouble(),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                )
-              else
-                SizedBox(
-                  height: (_words.length * 48).clamp(48, 288).toDouble(),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Scrollbar(
+                  clipBehavior: Clip.antiAlias,
+                  child: Scrollbar(
+                    controller: _wordsScrollController,
+                    thumbVisibility: true,
+                    child: ListView.builder(
                       controller: _wordsScrollController,
-                      thumbVisibility: true,
-                      child: ListView.builder(
-                        controller: _wordsScrollController,
-                        primary: false,
-                        itemCount: _words.length,
-                        itemExtent: 48,
-                        itemBuilder: (context, index) {
-                          final word = _words[index];
-                          return Padding(
-                            padding: const EdgeInsets.only(left: 12, right: 8),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Tooltip(
-                                    message: word,
-                                    child: Text(
-                                      word,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
+                      primary: false,
+                      itemCount: _words.length,
+                      itemExtent: 48,
+                      itemBuilder: (context, index) {
+                        final word = _words[index];
+                        return Padding(
+                          padding: const EdgeInsets.only(left: 12, right: 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Tooltip(
+                                  message: word,
+                                  child: Text(
+                                    word,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                                IconButton(
-                                  tooltip: tr('删除屏蔽词'),
-                                  icon: const Icon(
-                                    Icons.close_rounded,
-                                    size: 20,
-                                  ),
-                                  onPressed: () => setState(
-                                    () => _words = [
-                                      for (final entry in _words)
-                                        if (entry != word) entry,
-                                    ],
-                                  ),
+                              ),
+                              IconButton(
+                                tooltip: tr('删除屏蔽词'),
+                                icon: const Icon(Icons.close_rounded, size: 20),
+                                onPressed: () => setState(
+                                  () => _words = [
+                                    for (final entry in _words)
+                                      if (entry != word) entry,
+                                  ],
                                 ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ),
+              ),
           ],
         ),
       ),

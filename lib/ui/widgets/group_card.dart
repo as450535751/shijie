@@ -59,7 +59,7 @@ class SettingsTile extends StatelessWidget {
     return TileFocus(
       builder: (focusNode) => ListTile(
         focusNode: focusNode,
-        minTileHeight: minHeight ?? 50,
+        minTileHeight: minHeight ?? 58,
         contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 0),
         horizontalTitleGap: 14,
         leading: icon == null

@@ -92,7 +92,7 @@ class SwitchTile extends StatelessWidget {
       builder: (focusNode) => SwitchListTile(
         focusNode: focusNode,
         contentPadding: const EdgeInsets.symmetric(horizontal: 14),
-        minTileHeight: 50,
+        minTileHeight: 58,
         title: Text(title, style: const TextStyle(fontSize: 16)),
         subtitle: subtitle == null
             ? null

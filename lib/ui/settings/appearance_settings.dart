@@ -112,24 +112,18 @@ class AppearanceSettings extends StatelessWidget {
                   saveSetting(context, () => store.setPureBlack(value)),
             ),
             const PanelDivider(),
-            TileFocus(
-              builder: (focusNode) => SwitchListTile(
-                focusNode: focusNode,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-                title: Text(tr('跟随系统取色')),
-                subtitle: Text(
-                  systemColorAvailable
-                      ? tr('Android 12 及以上跟随壁纸，Windows 跟随系统强调色')
-                      : tr('本机不支持系统取色，使用预设色板'),
-                ),
-                value: following,
-                onChanged: systemColorAvailable
-                    ? (value) => saveSetting(
-                        context,
-                        () => store.setFollowSystemColor(value),
-                      )
-                    : null,
-              ),
+            SwitchTile(
+              title: tr('跟随系统取色'),
+              subtitle: systemColorAvailable
+                  ? tr('Android 12 及以上跟随壁纸，Windows 跟随系统强调色')
+                  : tr('本机不支持系统取色，使用预设色板'),
+              value: following,
+              onChanged: systemColorAvailable
+                  ? (value) => saveSetting(
+                      context,
+                      () => store.setFollowSystemColor(value),
+                    )
+                  : null,
             ),
             const PanelDivider(),
             Opacity(
