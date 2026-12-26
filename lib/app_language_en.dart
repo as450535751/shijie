@@ -1956,7 +1956,4 @@ const englishTexts = <String, String>{
   '本集尚未缓存完成，是否继续后台下载？':
       'This episode is not fully cached. Continue downloading in the background?',
   '切换横屏': 'Switch to landscape',
-  '设置面板风格': 'Settings panel style',
-  '毛玻璃': 'Frosted glass',
-  '备份设置面板风格无效': 'The settings panel style in the backup is invalid',
 };

@@ -104,30 +104,6 @@ class AppearanceSettings extends StatelessWidget {
                   saveSetting(context, () => store.setFrostedSkin(value)),
             ),
             const PanelDivider(),
-            SettingsTile(
-              title: tr('设置面板风格'),
-              subtitle: store.settingsPanelStyle == 'liquid'
-                  ? tr('液态玻璃')
-                  : tr('毛玻璃'),
-              onTap: () async {
-                final selection = await showOptionDialog(
-                  context,
-                  title: tr('设置面板风格'),
-                  options: {
-                    'liquid': tr('液态玻璃'),
-                    'frosted': tr('毛玻璃'),
-                  },
-                  selected: store.settingsPanelStyle,
-                );
-                if (selection != null && context.mounted) {
-                  await saveSetting(
-                    context,
-                    () => store.setSettingsPanelStyle(selection),
-                  );
-                }
-              },
-            ),
-            const PanelDivider(),
             SwitchTile(
               title: tr('纯黑深色模式'),
               subtitle: tr('深色时背景改为纯黑，适合 OLED 屏幕'),

@@ -9,10 +9,19 @@ class GroupCard extends StatelessWidget {
   final double spacing;
 
   @override
-  Widget build(BuildContext context) => PanelSurface(
-    borderRadius: BorderRadius.circular(18),
-    child: Column(spacing: spacing, children: children),
-  );
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final radius = BorderRadius.circular(18);
+    final content = Column(spacing: spacing, children: children);
+    return OperationSkin.isFrosted(theme)
+        ? FrostedSurface(borderRadius: radius, blur: false, child: content)
+        : Material(
+            color: theme.colorScheme.surfaceContainer,
+            borderRadius: radius,
+            clipBehavior: Clip.antiAlias,
+            child: content,
+          );
+  }
 }
 
 class PanelDivider extends StatelessWidget {
