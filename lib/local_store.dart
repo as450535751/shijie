@@ -661,6 +661,16 @@ class LocalStore extends ChangeNotifier {
         _ => 0,
       };
 
+  /// 标题行数；按模块与布局分别记忆，0 表示自动。
+  int exploreTitleLines(String source, ExploreLayout layout) {
+    final perSource = _map(_map(_settings['sourceExploreTitleLines'])[source]);
+    return switch (perSource[layout.name]) {
+      final int value when value >= 1 && value <= 3 => value,
+      final num value when value >= 1 && value <= 3 => value.toInt(),
+      _ => 0,
+    };
+  }
+
   Future<void> setExploreLayout(String source, ExploreLayout layout) {
     final epoch = _epoch;
     return _queue(() async {
@@ -686,6 +696,36 @@ class LocalStore extends ChangeNotifier {
         next[key] = value;
       } else {
         next.remove(key);
+      }
+      await _saveSettings(next);
+    });
+  }
+
+  Future<void> setExploreTitleLines(
+    String source,
+    ExploreLayout layout,
+    int value,
+  ) {
+    final epoch = _epoch;
+    return _queue(() async {
+      if (epoch != _epoch) throw StateError('当前用户已变更，请重试');
+      final all = _map(_settings['sourceExploreTitleLines']);
+      final perSource = {..._map(all[source])};
+      if (value >= 1 && value <= 3) {
+        perSource[layout.name] = value;
+      } else {
+        perSource.remove(layout.name);
+      }
+      if (perSource.isEmpty) {
+        all.remove(source);
+      } else {
+        all[source] = perSource;
+      }
+      final next = {..._settings};
+      if (all.isEmpty) {
+        next.remove('sourceExploreTitleLines');
+      } else {
+        next['sourceExploreTitleLines'] = all;
       }
       await _saveSettings(next);
     });

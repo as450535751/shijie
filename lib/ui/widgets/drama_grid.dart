@@ -55,6 +55,7 @@ SliverGridDelegateWithFixedCrossAxisCount dramaGridDelegate(
   required int columns,
   required bool showSubtitle,
   required bool wideCovers,
+  int titleLines = 1,
 }) {
   final (count, spacing, runSpacing) = _gridLayout(
     context,
@@ -72,7 +73,7 @@ SliverGridDelegateWithFixedCrossAxisCount dramaGridDelegate(
       tile,
       showSubtitle: showSubtitle,
       coverAspect: wideCovers ? listCoverAspect : defaultCoverAspect,
-      titleLines: 1,
+      titleLines: titleLines,
     ),
   );
 }
@@ -112,11 +113,13 @@ class DramaSliverGrid extends StatelessWidget {
     this.showSubtitle = true,
     this.columns = 0,
     this.wideCovers = false,
+    this.titleLines = 1,
   });
 
   /// 自定义列数；0 表示按屏幕宽度自动。
   final int columns;
   final bool wideCovers;
+  final int titleLines;
   final bool exploreBlur;
   final String? heroScope;
   final String? Function(Drama drama)? subtitleOf;
@@ -139,6 +142,7 @@ class DramaSliverGrid extends StatelessWidget {
       columns: columns,
       showSubtitle: showSubtitle,
       wideCovers: wideCovers,
+      titleLines: titleLines,
     );
     return SliverGrid.builder(
       gridDelegate: delegate,
@@ -155,7 +159,7 @@ class DramaSliverGrid extends StatelessWidget {
             drama: drama,
             radius: 6,
             coverAspect: wideCovers ? listCoverAspect : defaultCoverAspect,
-            titleLines: 1,
+            titleLines: titleLines,
             rank: rankOf?.call(drama),
             watched: watchedOf?.call(drama) ?? false,
             autofocus: autofocus && index == 0,
@@ -338,11 +342,13 @@ class DramaGridSkeleton extends StatefulWidget {
     this.showSubtitle = true,
     this.columns = 0,
     this.wideCovers = false,
+    this.titleLines = 1,
   });
   final EdgeInsets padding;
   final bool showSubtitle;
   final int columns;
   final bool wideCovers;
+  final int titleLines;
 
   @override
   State<DramaGridSkeleton> createState() => _DramaGridSkeletonState();
@@ -391,6 +397,7 @@ class _DramaGridSkeletonState extends State<DramaGridSkeleton>
             columns: widget.columns,
             showSubtitle: widget.showSubtitle,
             wideCovers: widget.wideCovers,
+            titleLines: widget.titleLines,
           );
           final rows = constraints.hasBoundedHeight
               ? ((constraints.maxHeight - padding.vertical) /
@@ -408,7 +415,11 @@ class _DramaGridSkeletonState extends State<DramaGridSkeleton>
               gridDelegate: delegate,
               itemCount: rows * delegate.crossAxisCount,
               itemBuilder: (context, _) =>
-                  _SkeletonTile(fill: fill, showSubtitle: widget.showSubtitle),
+                  _SkeletonTile(
+                    fill: fill,
+                    showSubtitle: widget.showSubtitle,
+                    titleLines: widget.titleLines,
+                  ),
             ),
           );
         },
@@ -418,9 +429,14 @@ class _DramaGridSkeletonState extends State<DramaGridSkeleton>
 }
 
 class _SkeletonTile extends StatelessWidget {
-  const _SkeletonTile({required this.fill, required this.showSubtitle});
+  const _SkeletonTile({
+    required this.fill,
+    required this.showSubtitle,
+    required this.titleLines,
+  });
   final Color fill;
   final bool showSubtitle;
+  final int titleLines;
 
   @override
   Widget build(BuildContext context) {
@@ -457,8 +473,8 @@ class _SkeletonTile extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 9),
-        bar(title, .9),
-        bar(title, .6),
+        for (var line = 0; line < titleLines; line++)
+          bar(title, line == 0 ? .9 : .6),
         if (showSubtitle) ...[const SizedBox(height: 4), bar(subtitle, .4)],
       ],
     );
@@ -1121,6 +1137,7 @@ class DramaSliverWaterfall extends StatelessWidget {
     this.subtitleOf,
     this.columns = 0,
     this.showSubtitle = true,
+    this.titleLines = 0,
   });
 
   final double width;
@@ -1138,6 +1155,9 @@ class DramaSliverWaterfall extends StatelessWidget {
   /// 自定义列数；0 表示自动。
   final int columns;
 
+  /// 自定义标题行数；0 表示按标题长度自动。
+  final int titleLines;
+
   static const _gap = 8.0;
   static const _maxTitleLines = 3;
 
@@ -1147,8 +1167,17 @@ class DramaSliverWaterfall extends StatelessWidget {
     return width < 520 ? 2 : (width / 180).floor().clamp(2, 6);
   }
 
+  static int resolveTitleLines(int titleLines) =>
+      titleLines >= 1 && titleLines <= _maxTitleLines ? titleLines : 0;
+
   /// 估算标题占几行：中文按「每行 width/fontSize 个字」粗算。
-  static int _titleLines(BuildContext context, String title, double colWidth) {
+  static int _titleLines(
+    BuildContext context,
+    String title,
+    double colWidth,
+    int fixed,
+  ) {
+    if (fixed > 0) return fixed;
     final fontSize = DramaTile.titleStyle(context).fontSize ?? 14;
     final scaler = MediaQuery.textScalerOf(context).scale(fontSize);
     final perLine = (colWidth / scaler).floor().clamp(2, 100);
@@ -1161,8 +1190,14 @@ class DramaSliverWaterfall extends StatelessWidget {
     Drama drama,
     double columnWidth,
     bool showSubtitle,
+    int titleLines,
   ) {
-    final lines = _titleLines(context, drama.title, columnWidth);
+    final lines = _titleLines(
+      context,
+      drama.title,
+      columnWidth,
+      resolveTitleLines(titleLines),
+    );
     final aspect = CoverAspectCache.of(drama.id) ?? waterfallCoverAspect;
     return columnWidth / aspect +
         4 +
@@ -1178,12 +1213,13 @@ class DramaSliverWaterfall extends StatelessWidget {
     double height,
     List<Drama> sample,
     bool showSubtitle,
+    int titleLines,
   ) {
     final count = resolveColumns(width, columns);
     final columnWidth = (width - _gap * (count - 1)) / count;
     final extents = [
       for (final drama in sample)
-        _estimatedExtent(context, drama, columnWidth, showSubtitle),
+        _estimatedExtent(context, drama, columnWidth, showSubtitle, titleLines),
     ];
     final fallback = extents.isEmpty
         ? columnWidth / waterfallCoverAspect +
@@ -1237,6 +1273,7 @@ class DramaSliverWaterfall extends StatelessWidget {
         items[i],
         colWidth,
         showSubtitle,
+        titleLines,
       );
     }
 
@@ -1265,6 +1302,7 @@ class DramaSliverWaterfall extends StatelessWidget {
                   exploreBlur: exploreBlur,
                   subtitle: subtitleOf?.call(drama),
                   showSubtitle: showSubtitle,
+                  titleLines: resolveTitleLines(titleLines),
                   onTap: () => onOpen(drama),
                   onMore: onMore == null ? null : () => onMore!(drama),
                 ),
@@ -1288,6 +1326,7 @@ class _WaterfallCard extends StatelessWidget {
     required this.onTap,
     this.rank,
     this.subtitle,
+    this.titleLines = 0,
     this.onMore,
   });
 
@@ -1300,6 +1339,7 @@ class _WaterfallCard extends StatelessWidget {
   final VoidCallback onTap;
   final int? rank;
   final String? subtitle;
+  final int titleLines;
   final VoidCallback? onMore;
 
   @override
@@ -1338,7 +1378,9 @@ class _WaterfallCard extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(2, 4, 2, 0),
               child: Text(
                 drama.title,
-                maxLines: DramaSliverWaterfall._maxTitleLines,
+                maxLines: titleLines > 0
+                    ? titleLines
+                    : DramaSliverWaterfall._maxTitleLines,
                 overflow: TextOverflow.ellipsis,
                 style: DramaTile.titleStyle(context, watched: watched),
               ),

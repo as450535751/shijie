@@ -589,6 +589,9 @@ class ExplorePageState extends State<ExplorePage> {
             !store.hideExploreGridSubtitle(_explore?.source?.id ?? ''),
         columns: grid ? store.exploreLayoutColumns(layout) : 0,
         wideCovers: wideCovers,
+        titleLines: grid
+            ? _gridTitleLines(_explore?.source?.id ?? '', layout)
+            : 1,
       );
     }
     if (feed.error.isNotEmpty) {
@@ -645,6 +648,7 @@ class ExplorePageState extends State<ExplorePage> {
     if (source == null) return;
     final current = store.exploreLayout(source);
     final columns = store.exploreLayoutColumns(current);
+    final titleLines = store.exploreTitleLines(source, current);
     final hidden = store.hideExploreGridSubtitle(source);
     final togglesSubtitle =
         current == ExploreLayout.grid ||
@@ -691,6 +695,13 @@ class ExplorePageState extends State<ExplorePage> {
                 : Icons.visibility_off_outlined,
             onPressed: () => unawaited(_toggleGridSubtitle(source, !hidden)),
           ),
+        if (togglesSubtitle)
+          (
+            label: tr('标题行数：{0}', [_titleLinesLabel(titleLines)]),
+            icon: Icons.format_line_spacing_rounded,
+            onPressed: () =>
+                unawaited(_pickTitleLines(context, source, current)),
+          ),
       ],
     );
     if (chosen == null || chosen == current || !mounted) return;
@@ -705,6 +716,37 @@ class ExplorePageState extends State<ExplorePage> {
 
   String _columnLabel(int value) =>
       value == 0 ? tr('自动') : tr('{0} 列', [value]);
+
+  String _titleLinesLabel(int value) =>
+      value == 0 ? tr('自动') : tr('{0} 行', [value]);
+
+  int _gridTitleLines(String source, ExploreLayout layout) {
+    final lines = widget.store.exploreTitleLines(source, layout);
+    return lines > 0 ? lines : 1;
+  }
+
+  Future<void> _pickTitleLines(
+    BuildContext context,
+    String source,
+    ExploreLayout layout,
+  ) async {
+    if (!context.mounted) return;
+    final store = widget.store;
+    final current = store.exploreTitleLines(source, layout);
+    final picked = await showChoicePanel<int>(
+      context: context,
+      title: tr('{0}标题行数', [tr(layout.label)]),
+      options: [
+        ChoiceOption(0, _titleLinesLabel(0)),
+        for (var n = 1; n <= 3; n++) ChoiceOption(n, _titleLinesLabel(n)),
+      ],
+      selected: current,
+      grid: ChoiceGrid.sources,
+    );
+    if (picked == null || picked == current || !mounted) return;
+    await store.setExploreTitleLines(source, layout, picked);
+    if (mounted) setState(() {});
+  }
 
   Future<void> _pickColumns(BuildContext context, ExploreLayout layout) async {
     if (!context.mounted) return;
@@ -930,6 +972,10 @@ class ExplorePageState extends State<ExplorePage> {
             explore.source?.id ?? '',
           ),
           columns: store.exploreLayoutColumns(layout),
+          titleLines: store.exploreTitleLines(
+            explore.source?.id ?? '',
+            layout,
+          ),
           onOpen: (drama) => _open(drama, tab),
           onMore: onMore,
         ),
@@ -947,6 +993,7 @@ class ExplorePageState extends State<ExplorePage> {
           ),
           columns: store.exploreLayoutColumns(layout),
           wideCovers: layout == ExploreLayout.wideGrid,
+          titleLines: _gridTitleLines(explore.source?.id ?? '', layout),
           onOpen: (drama) => _open(drama, tab),
           onMore: onMore,
         ),
@@ -983,6 +1030,11 @@ class ExplorePageState extends State<ExplorePage> {
     final subtitle = !widget.store.hideExploreGridSubtitle(
       explore.source?.id ?? '',
     );
+    final titleLines = widget.store.exploreTitleLines(
+      explore.source?.id ?? '',
+      layout,
+    );
+    final gridTitleLines = titleLines > 0 ? titleLines : 1;
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = math.max(1.0, constraints.maxWidth - inset * 2);
@@ -997,6 +1049,7 @@ class ExplorePageState extends State<ExplorePage> {
                 columns: chosenColumns,
                 showSubtitle: subtitle,
                 wideCovers: layout == ExploreLayout.wideGrid,
+                titleLines: gridTitleLines,
               )
             : null;
         final geometry = (
@@ -1007,6 +1060,7 @@ class ExplorePageState extends State<ExplorePage> {
           scaler,
           chosenColumns,
           subtitle,
+          titleLines,
         );
         final topPadding = desktop ? 16.0 : 8.0;
         if (view.anchorId case final String id
@@ -1020,6 +1074,7 @@ class ExplorePageState extends State<ExplorePage> {
           ..layout = layout
           ..columns = chosenColumns
           ..subtitle = subtitle
+          ..titleLines = titleLines
           ..grid = grid;
         final splitIndex = items.indexWhere((item) => item.id == view.splitId);
         final centered = view.centered && splitIndex >= 0;
@@ -1231,6 +1286,7 @@ class _ExploreViewport {
   double width = 0;
   int columns = 0;
   bool subtitle = true;
+  int titleLines = 0;
   ExploreLayout layout = ExploreLayout.grid;
   SliverGridDelegateWithFixedCrossAxisCount? grid;
 
@@ -1271,6 +1327,7 @@ class _ExploreViewport {
         extent,
         items.sublist(index, end),
         subtitle,
+        titleLines,
       );
     }
     return exploreListPageCapacity(extent, rendered.rowStarts);

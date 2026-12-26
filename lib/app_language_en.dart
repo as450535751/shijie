@@ -1956,4 +1956,7 @@ const englishTexts = <String, String>{
   '本集尚未缓存完成，是否继续后台下载？':
       'This episode is not fully cached. Continue downloading in the background?',
   '切换横屏': 'Switch to landscape',
+  '标题行数：{0}': 'Title lines: {0}',
+  '{0} 行': '{0} lines',
+  '{0}标题行数': '{0} title lines',
 };
