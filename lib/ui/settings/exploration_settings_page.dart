@@ -176,7 +176,7 @@ class _ExplorationSettingsPageState extends State<ExplorationSettingsPage> {
         ),
       ),
       if (_store.explorationPreferences.enabled) ...[
-        const Divider(height: 20, indent: 16, endIndent: 16),
+        const PanelDivider(),
         SwitchTile(
           title: tr('启动后进入探索'),
           subtitle: tr('应用解锁并完成启动后进入一次探索；没有可用探索组时留在发现。'),
@@ -193,7 +193,7 @@ class _ExplorationSettingsPageState extends State<ExplorationSettingsPage> {
             (current) => current.copyWith(prefetchBeforeEntry: value),
           ),
         ),
-        const Divider(height: 20, indent: 16, endIndent: 16),
+        const PanelDivider(),
         ValueTile<ExplorationOrientation>(
           title: tr('播放方向'),
           options: const {
@@ -205,7 +205,7 @@ class _ExplorationSettingsPageState extends State<ExplorationSettingsPage> {
             (current) => current.copyWith(orientation: value),
           ),
         ),
-        const Divider(height: 20, indent: 16, endIndent: 16),
+        const PanelDivider(),
         SwitchTile(
           title: tr('跳过横屏资源'),
           subtitle: tr('竖屏模式默认开启；按视频方向过滤候选作品。'),
@@ -222,7 +222,7 @@ class _ExplorationSettingsPageState extends State<ExplorationSettingsPage> {
             (current) => current.copyWith(skipPortraitInLandscape: value),
           ),
         ),
-        const Divider(height: 20, indent: 16, endIndent: 16),
+        const PanelDivider(),
         ValueTile<int>(
           title: tr('向后预开作品数'),
           options: {
@@ -340,7 +340,7 @@ class _ExplorationSettingsPageState extends State<ExplorationSettingsPage> {
         ),
         if (!collapsed)
           for (final (index, rule) in group.rules.indexed) ...[
-            const Divider(height: 20, indent: 16, endIndent: 16),
+            const PanelDivider(),
             ListTile(
               dense: true,
               leading: Icon(switch (rule.kind) {

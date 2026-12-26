@@ -76,7 +76,7 @@ class AppearanceSettings extends StatelessWidget {
                 }
               },
             ),
-            const Divider(indent: 16, endIndent: 16),
+            const PanelDivider(),
             SettingsTile(
               title: tr('主题模式'),
               subtitle: themeModes[store.themeMode] ?? themeModes['system']!,
@@ -95,7 +95,7 @@ class AppearanceSettings extends StatelessWidget {
                 }
               },
             ),
-            const Divider(indent: 16, endIndent: 16),
+            const PanelDivider(),
             SwitchTile(
               title: tr('毛玻璃皮肤'),
               subtitle: tr('为设置、站源、模块按钮和播放器面板使用半透明玻璃效果'),
@@ -103,7 +103,31 @@ class AppearanceSettings extends StatelessWidget {
               onChanged: (value) =>
                   saveSetting(context, () => store.setFrostedSkin(value)),
             ),
-            const Divider(indent: 16, endIndent: 16),
+            const PanelDivider(),
+            SettingsTile(
+              title: tr('设置面板风格'),
+              subtitle: store.settingsPanelStyle == 'liquid'
+                  ? tr('液态玻璃')
+                  : tr('毛玻璃'),
+              onTap: () async {
+                final selection = await showOptionDialog(
+                  context,
+                  title: tr('设置面板风格'),
+                  options: {
+                    'liquid': tr('液态玻璃'),
+                    'frosted': tr('毛玻璃'),
+                  },
+                  selected: store.settingsPanelStyle,
+                );
+                if (selection != null && context.mounted) {
+                  await saveSetting(
+                    context,
+                    () => store.setSettingsPanelStyle(selection),
+                  );
+                }
+              },
+            ),
+            const PanelDivider(),
             SwitchTile(
               title: tr('纯黑深色模式'),
               subtitle: tr('深色时背景改为纯黑，适合 OLED 屏幕'),
@@ -111,7 +135,7 @@ class AppearanceSettings extends StatelessWidget {
               onChanged: (value) =>
                   saveSetting(context, () => store.setPureBlack(value)),
             ),
-            const Divider(indent: 16, endIndent: 16),
+            const PanelDivider(),
             TileFocus(
               builder: (focusNode) => SwitchListTile(
                 focusNode: focusNode,
@@ -131,7 +155,7 @@ class AppearanceSettings extends StatelessWidget {
                     : null,
               ),
             ),
-            const Divider(indent: 16, endIndent: 16),
+            const PanelDivider(),
             Opacity(
               opacity: following ? 0.45 : 1,
               child: Padding(
@@ -199,7 +223,7 @@ class AppearanceSettings extends StatelessWidget {
               onChanged: (value) =>
                   saveSetting(context, () => store.setExploreBanner(value)),
             ),
-            const Divider(indent: 16, endIndent: 16),
+            const PanelDivider(),
             SwitchTile(
               title: tr('在「我的」里显示历史'),
               subtitle: tr('在我的页面显示最近观看，可从这里打开全部历史'),
@@ -207,7 +231,7 @@ class AppearanceSettings extends StatelessWidget {
               onChanged: (value) =>
                   saveSetting(context, () => store.setMineHistory(value)),
             ),
-            const Divider(indent: 16, endIndent: 16),
+            const PanelDivider(),
             if (!AppScope.of(context).television) ...[
               SwitchTile(
                 title: tr('在主页底栏显示追剧'),
@@ -216,7 +240,7 @@ class AppearanceSettings extends StatelessWidget {
                 onChanged: (value) =>
                     saveSetting(context, () => store.setFollowTab(value)),
               ),
-              const Divider(indent: 16, endIndent: 16),
+              const PanelDivider(),
               SwitchTile(
                 title: tr('在主页底栏显示历史'),
                 subtitle: tr('在底栏显示独立的历史入口'),
@@ -224,7 +248,7 @@ class AppearanceSettings extends StatelessWidget {
                 onChanged: (value) =>
                     saveSetting(context, () => store.setHistoryTab(value)),
               ),
-              const Divider(indent: 16, endIndent: 16),
+              const PanelDivider(),
               SwitchTile(
                 title: tr('在主页底栏显示解析'),
                 subtitle: tr('在底栏显示独立的解析入口'),
@@ -232,7 +256,7 @@ class AppearanceSettings extends StatelessWidget {
                 onChanged: (value) =>
                     saveSetting(context, () => store.setParseTab(value)),
               ),
-              const Divider(indent: 16, endIndent: 16),
+              const PanelDivider(),
               SwitchTile(
                 title: tr('在主页底栏显示直播'),
                 subtitle: tr('在底栏显示独立的直播入口'),
@@ -240,7 +264,7 @@ class AppearanceSettings extends StatelessWidget {
                 onChanged: (value) =>
                     saveSetting(context, () => store.setLiveTab(value)),
               ),
-              const Divider(indent: 16, endIndent: 16),
+              const PanelDivider(),
               SwitchTile(
                 title: tr('在主页显示模糊封面按钮'),
                 subtitle: tr('发现页站源按钮左边显示眼睛按钮，点一下模糊封面，再点恢复'),
@@ -250,7 +274,7 @@ class AppearanceSettings extends StatelessWidget {
                   () => store.setBlurCoversButton(value),
                 ),
               ),
-              const Divider(indent: 16, endIndent: 16),
+              const PanelDivider(),
               SwitchTile(
                 title: tr('模糊所有界面的封面'),
                 subtitle: store.blurCoversButton
@@ -264,7 +288,7 @@ class AppearanceSettings extends StatelessWidget {
                       )
                     : null,
               ),
-              const Divider(indent: 16, endIndent: 16),
+              const PanelDivider(),
               SettingsTile(
                 title: tr('开屏自动模糊封面'),
                 subtitle: store.blurCoversButton

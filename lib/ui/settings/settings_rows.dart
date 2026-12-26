@@ -65,7 +65,7 @@ class SettingsCard extends StatelessWidget {
   Widget build(BuildContext context) => GroupCard(
     children: [
       for (final (index, child) in children.indexed) ...[
-        if (index > 0) const Divider(height: 20, indent: 16, endIndent: 16),
+        if (index > 0) const PanelDivider(),
         child,
       ],
     ],
@@ -86,16 +86,29 @@ class SwitchTile extends StatelessWidget {
   final ValueChanged<bool>? onChanged;
 
   @override
-  Widget build(BuildContext context) => TileFocus(
-    builder: (focusNode) => SwitchListTile(
-      focusNode: focusNode,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-      title: Text(title),
-      subtitle: subtitle == null ? null : Text(subtitle!),
-      value: value,
-      onChanged: onChanged,
-    ),
-  );
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return TileFocus(
+      builder: (focusNode) => SwitchListTile(
+        focusNode: focusNode,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+        minTileHeight: 50,
+        title: Text(title, style: const TextStyle(fontSize: 16)),
+        subtitle: subtitle == null
+            ? null
+            : Text(
+                subtitle!,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.4,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+        value: value,
+        onChanged: onChanged,
+      ),
+    );
+  }
 }
 
 class ValueTile<T> extends StatelessWidget {
@@ -146,7 +159,7 @@ class ValueTile<T> extends StatelessWidget {
       trailing: label == null
           ? null
           : Container(
-              height: 40,
+              height: 34,
               padding: const EdgeInsets.fromLTRB(14, 0, 10, 0),
               decoration: BoxDecoration(
                 border: Border.all(

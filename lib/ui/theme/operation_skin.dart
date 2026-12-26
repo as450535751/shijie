@@ -2,17 +2,29 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 
+enum PanelStyle { liquid, frosted }
+
 class OperationSkin extends ThemeExtension<OperationSkin> {
-  const OperationSkin({required this.frosted});
+  const OperationSkin({
+    required this.frosted,
+    this.panelStyle = PanelStyle.frosted,
+  });
 
   final bool frosted;
+  final PanelStyle panelStyle;
 
   static bool isFrosted(ThemeData theme) =>
       theme.extension<OperationSkin>()?.frosted ?? false;
 
+  static PanelStyle panel(ThemeData theme) =>
+      theme.extension<OperationSkin>()?.panelStyle ?? PanelStyle.frosted;
+
   @override
-  OperationSkin copyWith({bool? frosted}) =>
-      OperationSkin(frosted: frosted ?? this.frosted);
+  OperationSkin copyWith({bool? frosted, PanelStyle? panelStyle}) =>
+      OperationSkin(
+        frosted: frosted ?? this.frosted,
+        panelStyle: panelStyle ?? this.panelStyle,
+      );
 
   @override
   OperationSkin lerp(OperationSkin? other, double t) =>
@@ -71,6 +83,64 @@ class FrostedSurface extends StatelessWidget {
     return ClipRRect(
       borderRadius: borderRadius,
       child: blur ? BackdropFilter(filter: _filter, child: panel) : panel,
+    );
+  }
+}
+
+class PanelSurface extends StatelessWidget {
+  const PanelSurface({
+    super.key,
+    required this.child,
+    required this.borderRadius,
+  });
+
+  final Widget child;
+  final BorderRadius borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final liquid = OperationSkin.panel(theme) == PanelStyle.liquid;
+    final base = colors.surface;
+    final highlight = Color.alphaBlend(
+      (dark ? colors.primary : Colors.white).withValues(alpha: dark ? .13 : .7),
+      base,
+    );
+    final panel = liquid
+        ? DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  highlight.withValues(alpha: .58),
+                  base.withValues(alpha: .35),
+                ],
+              ),
+              border: Border.all(
+                color: (dark ? Colors.white : colors.primary).withValues(
+                  alpha: dark ? .17 : .22,
+                ),
+              ),
+            ),
+            child: Material(type: MaterialType.transparency, child: child),
+          )
+        : DecoratedBox(
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHigh.withValues(alpha: .72),
+              border: Border.all(
+                color: colors.outlineVariant.withValues(alpha: .6),
+              ),
+            ),
+            child: Material(type: MaterialType.transparency, child: child),
+          );
+    return ClipRRect(
+      borderRadius: borderRadius,
+      child: OperationSkin.isFrosted(theme)
+          ? BackdropFilter(filter: FrostedSurface._filter, child: panel)
+          : panel,
     );
   }
 }

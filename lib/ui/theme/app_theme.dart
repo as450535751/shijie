@@ -52,6 +52,7 @@ abstract final class AppTheme {
     required bool television,
     bool pureBlack = false,
     bool frostedSkin = false,
+    PanelStyle panelStyle = PanelStyle.frosted,
   }) {
     final white = seed == Colors.white;
     var seeded = ColorScheme.fromSeed(
@@ -77,7 +78,9 @@ abstract final class AppTheme {
         : seeded;
     final theme = ThemeData(
       useMaterial3: true,
-      extensions: [OperationSkin(frosted: frostedSkin)],
+      extensions: [
+        OperationSkin(frosted: frostedSkin, panelStyle: panelStyle),
+      ],
       colorScheme: scheme,
       fontFamilyFallback: cjkFontFallback,
       scaffoldBackgroundColor: scheme.surface,

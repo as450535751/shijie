@@ -388,22 +388,28 @@ class _SettingsPageState extends State<SettingsPage> {
             final query = _query;
             final results = _searchResults(query);
             return ListView(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
               children: [
                 _searchField(television: television),
                 if (query.isEmpty)
                   GroupCard(
-                    spacing: 6,
+                    spacing: 0,
                     children: [
-                      for (final group in SettingsGroup.values)
-                        if (group.visibleFor(television: television))
-                          SettingsTile(
-                            icon: group.icon,
-                            title: group.label,
-                            subtitle: _summary(group),
-                            minHeight: 72,
-                            onTap: () => _openGroup(group),
-                          ),
+                      for (final (index, group) in SettingsGroup.values
+                          .where(
+                            (group) => group.visibleFor(television: television),
+                          )
+                          .toList()
+                          .indexed) ...[
+                        if (index > 0) const PanelDivider(),
+                        SettingsTile(
+                          icon: group.icon,
+                          title: group.label,
+                          subtitle: _summary(group),
+                          minHeight: 58,
+                          onTap: () => _openGroup(group),
+                        ),
+                      ],
                     ],
                   )
                 else if (results.isEmpty)
@@ -415,20 +421,22 @@ class _SettingsPageState extends State<SettingsPage> {
                   )
                 else
                   GroupCard(
-                    spacing: 6,
+                    spacing: 0,
                     children: [
-                      for (final group in results)
+                      for (final (index, group) in results.indexed) ...[
+                        if (index > 0) const PanelDivider(),
                         SettingsTile(
                           icon: group.icon,
                           title: group.label,
                           subtitle: _summary(group),
-                          minHeight: 72,
+                          minHeight: 58,
                           onTap: () {
                             _search.clear();
                             setState(() => _query = '');
                             _openGroup(group);
                           },
                         ),
+                      ],
                     ],
                   ),
               ],

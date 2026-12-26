@@ -1462,31 +1462,65 @@ class _DetailPageState extends State<DetailPage> {
     final label = details.hasResume && details.episodes.isNotEmpty
         ? tr('继续播放 · 第 {0} 集', [details.episodes[details.resumeIndex].number])
         : tr('立即播放');
-    return FocusRing(
-      radius: m.button / 2,
-      child: FilledButton.icon(
-        key: const ValueKey('detail-play'),
-        onPressed: _ready
-            ? () => _play(details.resumeIndex, resume: true)
-            : null,
-        style: FilledButton.styleFrom(
-          minimumSize: Size(0, m.button),
-          iconSize: m.buttonIcon,
-          textStyle: TextStyle(
-            fontSize: m.buttonText,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        icon: const Icon(Icons.play_arrow_rounded),
-        label: FadeSwitcher(
-          child: Text(
-            label,
-            key: ValueKey(label),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
+    final entry = details.watch;
+    final total = entry?.duration ?? 0;
+    final position = details.episodes.isEmpty
+        ? 0.0
+        : details.resumePositionAt(details.resumeIndex);
+    final fraction = total > 0 && entry != null && !entry.finished
+        ? (position / total).clamp(0.0, 1.0)
+        : 0.0;
+    final button = FilledButton.icon(
+      key: const ValueKey('detail-play'),
+      onPressed: _ready
+          ? () => _play(details.resumeIndex, resume: true)
+          : null,
+      style: FilledButton.styleFrom(
+        minimumSize: Size(0, m.button),
+        iconSize: m.buttonIcon,
+        textStyle: TextStyle(
+          fontSize: m.buttonText,
+          fontWeight: FontWeight.w700,
         ),
       ),
+      icon: const Icon(Icons.play_arrow_rounded),
+      label: FadeSwitcher(
+        child: Text(
+          label,
+          key: ValueKey(label),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    );
+    return FocusRing(
+      radius: m.button / 2,
+      child: fraction <= 0
+          ? button
+          : ClipRRect(
+              borderRadius: BorderRadius.circular(m.button / 2),
+              child: Stack(
+                children: [
+                  button,
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 4,
+                    child: ColoredBox(
+                      color: Colors.black.withValues(alpha: .24),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: FractionallySizedBox(
+                          widthFactor: fraction,
+                          child: const ColoredBox(color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 

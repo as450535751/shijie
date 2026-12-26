@@ -22,6 +22,7 @@ import 'shell/app_shell.dart';
 import 'terms_page.dart';
 import 'theme/app_theme.dart';
 import 'theme/motion.dart';
+import 'theme/operation_skin.dart';
 import 'theme/system_color.dart';
 import 'users/unlock_page.dart';
 import 'widgets/focus_ring.dart';
@@ -54,7 +55,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
   var _displayMode = 'auto';
   var _television = false;
   var _phone = false;
-  (Color, bool, bool, bool)? _themeKey;
+  (Color, bool, bool, bool, PanelStyle)? _themeKey;
   CoverBlur? _coverBlur;
   late (ThemeData, ThemeData) _themes;
   WebDavSyncController? _webDavSync;
@@ -402,14 +403,19 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
         systemColor ?? Color((store?.themeColor ?? ThemeColor.orange).seed);
     final pureBlack = store?.pureBlack ?? false;
     final frostedSkin = store?.frostedSkin ?? false;
-    if ((seed, television, pureBlack, frostedSkin) != _themeKey) {
-      _themeKey = (seed, television, pureBlack, frostedSkin);
+    final panelStyle = switch (store?.settingsPanelStyle) {
+      'liquid' => PanelStyle.liquid,
+      _ => PanelStyle.frosted,
+    };
+    if ((seed, television, pureBlack, frostedSkin, panelStyle) != _themeKey) {
+      _themeKey = (seed, television, pureBlack, frostedSkin, panelStyle);
       _themes = (
         AppTheme.build(
           seed,
           Brightness.light,
           television: television,
           frostedSkin: frostedSkin,
+          panelStyle: panelStyle,
         ),
         AppTheme.build(
           seed,
@@ -417,6 +423,7 @@ class _DuanjuAppState extends State<DuanjuApp> with WidgetsBindingObserver {
           television: television,
           pureBlack: pureBlack,
           frostedSkin: frostedSkin,
+          panelStyle: panelStyle,
         ),
       );
     }

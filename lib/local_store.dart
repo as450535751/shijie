@@ -28,6 +28,7 @@ const _displayModes = {'auto', 'television', 'phone', 'pad', 'window'};
 const _themeModes = {'light', 'dark', 'system'};
 const _languages = {'system', 'zh', 'en'};
 const downloadLayouts = {'portrait', 'wide', 'waterfall'};
+const settingsPanelStyles = {'liquid', 'frosted'};
 Map<String, String> get coverBlurLaunchModes => {
   'off': tr('关闭'),
   'adult': tr('仅限制级'),
@@ -904,6 +905,10 @@ class LocalStore extends ChangeNotifier {
     final String mode when downloadLayouts.contains(mode) => mode,
     _ => 'portrait',
   };
+  String get settingsPanelStyle => switch (_settings['settingsPanelStyle']) {
+    final String mode when settingsPanelStyles.contains(mode) => mode,
+    _ => 'frosted',
+  };
   bool get exploreBanner => _flag('exploreBanner', true);
   bool get searchWideLayout => _flag('searchWideLayout', false);
   bool get historyWideLayout => _flag('historyWideLayout', false);
@@ -1234,6 +1239,7 @@ class LocalStore extends ChangeNotifier {
   Future<void> setLiveTab(bool value) => _setting('liveTab', value);
   Future<void> setDownloadLayout(String value) =>
       downloadLayouts.contains(value) ? _setting('downloadLayout', value) : Future.value();
+  Future<void> setSettingsPanelStyle(String value) => settingsPanelStyles.contains(value) ? _setting('settingsPanelStyle', value) : Future.value();
   Future<void> setExploreBanner(bool value) => _setting('exploreBanner', value);
   Future<void> setSearchWideLayout(bool value) =>
       _setting('searchWideLayout', value);
@@ -2165,6 +2171,7 @@ class LocalStore extends ChangeNotifier {
       'parseTab': parseTab,
       'liveTab': liveTab,
       'downloadLayout': downloadLayout,
+      'settingsPanelStyle': settingsPanelStyle,
       'blurCoversButton': blurCoversButton,
       'blurCoversLaunch': blurCoversLaunch,
       'blurAllCovers': blurAllCovers,
@@ -2228,6 +2235,11 @@ class LocalStore extends ChangeNotifier {
         (data['downloadLayout'] is! String ||
             !downloadLayouts.contains(data['downloadLayout']))) {
       throw FormatException(tr('备份下载布局无效'));
+    }
+    if (data.containsKey('settingsPanelStyle') &&
+        (data['settingsPanelStyle'] is! String ||
+            !settingsPanelStyles.contains(data['settingsPanelStyle']))) {
+      throw FormatException(tr('备份设置面板风格无效'));
     }
     if (data.containsKey('blurCoversLaunch') &&
         !coverBlurLaunchModes.containsKey(data['blurCoversLaunch'])) {
@@ -2412,6 +2424,8 @@ class LocalStore extends ChangeNotifier {
               : assigned,
         if (data['downloadLayout'] case final String mode)
           'downloadLayout': mode,
+        if (data['settingsPanelStyle'] case final String mode)
+          'settingsPanelStyle': mode,
         if (data['blurCoversLaunch'] case final String mode)
           'blurCoversLaunch': mode
         else if (data['blurCoversOnLaunch'] case final bool launch)

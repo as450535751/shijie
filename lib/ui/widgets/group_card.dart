@@ -9,19 +9,18 @@ class GroupCard extends StatelessWidget {
   final double spacing;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final radius = BorderRadius.circular(20);
-    final content = Column(spacing: spacing, children: children);
-    return OperationSkin.isFrosted(theme)
-        ? FrostedSurface(borderRadius: radius, blur: false, child: content)
-        : Material(
-            color: theme.colorScheme.surfaceContainer,
-            borderRadius: radius,
-            clipBehavior: Clip.antiAlias,
-            child: content,
-          );
-  }
+  Widget build(BuildContext context) => PanelSurface(
+    borderRadius: BorderRadius.circular(18),
+    child: Column(spacing: spacing, children: children),
+  );
+}
+
+class PanelDivider extends StatelessWidget {
+  const PanelDivider({super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      const Divider(height: 1, indent: 16, endIndent: 16);
 }
 
 class SettingsTile extends StatelessWidget {
@@ -51,22 +50,23 @@ class SettingsTile extends StatelessWidget {
     return TileFocus(
       builder: (focusNode) => ListTile(
         focusNode: focusNode,
-        minTileHeight: minHeight ?? (subtitle == null ? 54 : 62),
-        contentPadding: const EdgeInsets.fromLTRB(16, 0, 12, 0),
+        minTileHeight: minHeight ?? 50,
+        contentPadding: const EdgeInsets.fromLTRB(14, 0, 12, 0),
         horizontalTitleGap: 14,
         leading: icon == null
             ? null
-            : Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: colors.secondaryContainer,
-                  shape: BoxShape.circle,
+            : Icon(icon, size: 22, color: colors.onSurfaceVariant),
+        title: Text(title, style: const TextStyle(fontSize: 16)),
+        subtitle: subtitle == null
+            ? null
+            : Text(
+                subtitle!,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.4,
+                  color: colors.onSurfaceVariant,
                 ),
-                child: Icon(icon, size: 22, color: colors.onSecondaryContainer),
               ),
-        title: Text(title),
-        subtitle: subtitle == null ? null : Text(subtitle!),
         trailing:
             trailing ??
             (value == null && onTap == null
