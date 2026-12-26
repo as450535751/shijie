@@ -697,7 +697,7 @@ class ExplorePageState extends State<ExplorePage> {
           ),
         if (togglesSubtitle)
           (
-            label: tr('标题行数：{0}', [_titleLinesLabel(titleLines)]),
+            label: tr('标题：{0}', [_titleLinesLabel(titleLines)]),
             icon: Icons.format_line_spacing_rounded,
             onPressed: () =>
                 unawaited(_pickTitleLines(context, source, current)),
@@ -718,11 +718,61 @@ class ExplorePageState extends State<ExplorePage> {
       value == 0 ? tr('自动') : tr('{0} 列', [value]);
 
   String _titleLinesLabel(int value) =>
-      value == 0 ? tr('自动') : tr('{0} 行', [value]);
+      value == 0 ? tr('自动') : tr('{0}行', [value]);
 
   int _gridTitleLines(String source, ExploreLayout layout) {
     final lines = widget.store.exploreTitleLines(source, layout);
     return lines > 0 ? lines : 1;
+  }
+
+  /// 「自动」时按当前列表的标题长度推断行数，最多 3 行。
+  int _autoGridTitleLines(
+    BuildContext context,
+    List<Drama> items,
+    double width,
+    ExploreLayout layout,
+    int chosenColumns,
+  ) {
+    if (items.isEmpty) return 1;
+    final count = dramaGridDelegate(
+      context,
+      width,
+      columns: chosenColumns,
+      showSubtitle: !widget.store.hideExploreGridSubtitle(
+        _explore?.source?.id ?? '',
+      ),
+      wideCovers: layout == ExploreLayout.wideGrid,
+      titleLines: 1,
+    ).crossAxisCount;
+    final tile = math.max(80.0, width / math.max(1, count));
+    final fontSize = AppScope.of(context).television ? 15.0 : 14.0;
+    final perLine = (tile / (fontSize * 0.82)).floor().clamp(4, 80);
+    var longest = 0;
+    for (final drama in items.take(30)) {
+      if (drama.title.length > longest) longest = drama.title.length;
+    }
+    return (longest / perLine).ceil().clamp(1, 3);
+  }
+
+  int _resolvedGridTitleLines(
+    BuildContext context,
+    List<Drama> items,
+    double width,
+    ExploreLayout layout,
+  ) {
+    final configured = widget.store.exploreTitleLines(
+      _explore?.source?.id ?? '',
+      layout,
+    );
+    return configured > 0
+        ? configured
+        : _autoGridTitleLines(
+            context,
+            items,
+            width,
+            layout,
+            widget.store.exploreLayoutColumns(layout),
+          );
   }
 
   Future<void> _pickTitleLines(
@@ -972,10 +1022,7 @@ class ExplorePageState extends State<ExplorePage> {
             explore.source?.id ?? '',
           ),
           columns: store.exploreLayoutColumns(layout),
-          titleLines: store.exploreTitleLines(
-            explore.source?.id ?? '',
-            layout,
-          ),
+          titleLines: store.exploreTitleLines(explore.source?.id ?? '', layout),
           onOpen: (drama) => _open(drama, tab),
           onMore: onMore,
         ),
@@ -993,7 +1040,7 @@ class ExplorePageState extends State<ExplorePage> {
           ),
           columns: store.exploreLayoutColumns(layout),
           wideCovers: layout == ExploreLayout.wideGrid,
-          titleLines: _gridTitleLines(explore.source?.id ?? '', layout),
+          titleLines: _resolvedGridTitleLines(context, items, width, layout),
           onOpen: (drama) => _open(drama, tab),
           onMore: onMore,
         ),
@@ -1034,10 +1081,15 @@ class ExplorePageState extends State<ExplorePage> {
       explore.source?.id ?? '',
       layout,
     );
-    final gridTitleLines = titleLines > 0 ? titleLines : 1;
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = math.max(1.0, constraints.maxWidth - inset * 2);
+        final gridTitleLines = _resolvedGridTitleLines(
+          context,
+          items,
+          width,
+          layout,
+        );
         final form = AppScope.formFactorOf(context);
         final size = MediaQuery.sizeOf(context);
         final scaler = MediaQuery.textScalerOf(context);

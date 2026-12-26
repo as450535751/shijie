@@ -354,7 +354,7 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Wrap(
-                spacing: 8,
+                spacing: 6,
                 runSpacing: 8,
                 children: [
                   for (final action in actions)
@@ -365,7 +365,12 @@ class _ChoicePanelState<T> extends State<_ChoicePanel<T>> {
                           Navigator.pop(context);
                           action.onPressed();
                         },
-                        icon: Icon(action.icon),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          minimumSize: const Size(0, 36),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: Icon(action.icon, size: 18),
                         label: Text(action.label),
                       ),
                     ),

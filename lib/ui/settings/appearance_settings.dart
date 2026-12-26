@@ -745,7 +745,7 @@ class _HeaderSectionState extends State<_HeaderSection> {
           SliderTile(
             padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
             title: tr('顶栏不透明度'),
-            subtitle: tr('仅追剧和历史页的渐变磨砂顶栏生效'),
+            subtitle: tr('追剧、历史页与剧集详情页的渐变磨砂顶栏生效'),
             value: prefs.opacity,
             min: headerOpacityMin,
             max: headerOpacityMax,

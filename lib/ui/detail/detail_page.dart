@@ -13,6 +13,8 @@ import '../../local_profiles.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../../webview_bridge.dart';
+import '../../header_preferences.dart';
+import '../../watch_history.dart';
 import '../app_scope.dart';
 import '../downloads/download_picker_page.dart';
 import '../explore/discovery_playback.dart';
@@ -28,6 +30,7 @@ import '../widgets/cover_image.dart';
 import '../widgets/episode_layout_button.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/follow_button.dart';
+import '../widgets/frosted_header.dart';
 import '../widgets/group_card.dart';
 import '../theme/motion.dart';
 import '../widgets/motion/motion_widgets.dart';
@@ -210,6 +213,10 @@ class _DetailPageState extends State<DetailPage> {
   bool _groupDragging = false;
   bool _episodesSingleColumn = false;
   final _groupScroll = ScrollController();
+  final _titleKey = GlobalKey();
+  final _headerBarVisible = ValueNotifier<bool>(false);
+  bool _headerSyncScheduled = false;
+  double _toolbarHeight = kToolbarHeight;
   final _televisionDetail = GlobalKey<TelevisionDetailState>();
   bool _entered = false;
   PlaybackHandle? _watched;
@@ -243,6 +250,7 @@ class _DetailPageState extends State<DetailPage> {
     _details?.dispose();
     _groupPager?.dispose();
     _groupScroll.dispose();
+    _headerBarVisible.dispose();
     super.dispose();
   }
 
@@ -532,12 +540,50 @@ class _DetailPageState extends State<DetailPage> {
 
   PreferredSizeWidget _appBar(DramaDetails details, double height) {
     final colors = Theme.of(context).colorScheme;
+    final prefs = widget.store.headerPreferences;
+    final frosted = prefs.style == HeaderStyle.frostedGradient;
+    final titleStyle = Theme.of(
+      context,
+    ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600);
     return AppBar(
       toolbarHeight: height,
-      backgroundColor: WidgetStateColor.resolveWith(
-        (states) => states.contains(WidgetState.scrolledUnder)
-            ? colors.surfaceContainer
-            : Colors.transparent,
+      forceMaterialTransparency: frosted,
+      backgroundColor: frosted
+          ? Colors.transparent
+          : WidgetStateColor.resolveWith(
+              (states) => states.contains(WidgetState.scrolledUnder)
+                  ? colors.surfaceContainer
+                  : Colors.transparent,
+            ),
+      flexibleSpace: frosted
+          ? ValueListenableBuilder<bool>(
+              valueListenable: _headerBarVisible,
+              builder: (context, visible, child) => IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: visible ? 1 : 0,
+                  duration: const Duration(milliseconds: 160),
+                  child: child,
+                ),
+              ),
+              child: FrostedPageHeader(
+                opacity: prefs.opacity,
+                child: const SizedBox.expand(),
+              ),
+            )
+          : null,
+      title: ValueListenableBuilder<bool>(
+        valueListenable: _headerBarVisible,
+        builder: (context, visible, child) => AnimatedOpacity(
+          opacity: visible ? 1 : 0,
+          duration: const Duration(milliseconds: 160),
+          child: child,
+        ),
+        child: Text(
+          details.drama.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: titleStyle,
+        ),
       ),
       actions: [
         IconButton(
@@ -553,6 +599,29 @@ class _DetailPageState extends State<DetailPage> {
         const SizedBox(width: 4),
       ],
     );
+  }
+
+  bool _onScrollNotification(ScrollNotification notification) {
+    _scheduleHeaderSync();
+    return false;
+  }
+
+  void _scheduleHeaderSync() {
+    if (_headerSyncScheduled) return;
+    _headerSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _headerSyncScheduled = false;
+      if (mounted) _syncHeaderBar();
+    });
+  }
+
+  void _syncHeaderBar() {
+    final box = _titleKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize || !box.attached) return;
+    final barBottom = MediaQuery.paddingOf(context).top + _toolbarHeight;
+    final covered =
+        box.localToGlobal(Offset.zero).dy + box.size.height <= barBottom + 2;
+    if (_headerBarVisible.value != covered) _headerBarVisible.value = covered;
   }
 
   Widget _withBackdrop(Drama drama, Widget child) {
@@ -598,119 +667,121 @@ class _DetailPageState extends State<DetailPage> {
     const m = _phone;
     final padding = MediaQuery.paddingOf(context);
     final top = padding.top + kToolbarHeight;
+    _toolbarHeight = kToolbarHeight;
+    _scheduleHeaderSync();
     final left = padding.left;
     final right = padding.right;
     final drama = details.drama;
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: _appBar(details, kToolbarHeight),
-      body: PullRefresh(
-        edgeOffset: top,
-        onRefresh: _refresh,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverToBoxAdapter(
-              child: _coverAware(
-                drama,
-                (wide) => wide
-                    ? _phoneWideHeader(
-                        details,
-                        m,
-                        left: left,
-                        right: right,
-                      )
-                    : _phonePortraitHeader(
-                        details,
-                        m,
-                        left: left,
-                        right: right,
-                        top: top,
-                      ),
-              ),
-            ),
-            if (SourceSite.byId(drama.source).comments)
+      body: NotificationListener<ScrollNotification>(
+        onNotification: _onScrollNotification,
+        child: PullRefresh(
+          edgeOffset: top,
+          onRefresh: _refresh,
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
               SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(20 + left, 16, 20 + right, 0),
-                  child: _commentsCollapsed
-                      ? _expandCommentsCard(m)
-                      : CommentPanel(
-                          key: ValueKey('comments-${drama.id}'),
-                          drama: drama,
-                          repository: AppScope.of(context).repository,
-                          sectionSize: m.section,
-                          bodySize: m.body,
-                          summarySize: m.summary,
-                          onCollapse: _collapseComments,
+                child: _coverAware(
+                  drama,
+                  (wide) => wide
+                      ? _phoneWideHeader(details, m, left: left, right: right)
+                      : _phonePortraitHeader(
+                          details,
+                          m,
+                          left: left,
+                          right: right,
+                          top: top,
                         ),
                 ),
               ),
-            if (details.seasons.isNotEmpty)
+              if (SourceSite.byId(drama.source).comments)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(20 + left, 16, 20 + right, 0),
+                    child: _commentsCollapsed
+                        ? _expandCommentsCard(m)
+                        : CommentPanel(
+                            key: ValueKey('comments-${drama.id}'),
+                            drama: drama,
+                            repository: AppScope.of(context).repository,
+                            sectionSize: m.section,
+                            bodySize: m.body,
+                            summarySize: m.summary,
+                            onCollapse: _collapseComments,
+                          ),
+                  ),
+                ),
+              if (details.seasons.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(16 + left, 14, 16 + right, 4),
+                    child: _seasonRow(details, m),
+                  ),
+                ),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(16 + left, 14, 16 + right, 4),
-                  child: _seasonRow(details, m),
-                ),
-              ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(left, 8, right, 24),
-                child: FadeSwitcher(
-                  key: ValueKey(drama.id),
-                  alignment: Alignment.topCenter,
-                  child: details.episodes.isEmpty
-                      ? Padding(
-                          key: ValueKey(details.loading ? 'loading' : 'error'),
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
-                          child: details.loading
-                              ? _episodeSkeleton(m, headerHeight: 48, gap: 12)
-                              : _episodeError(details, false),
-                        )
-                      : Column(
-                          key: const ValueKey('episodes'),
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.only(
-                                left: 20,
-                                right: 8,
-                              ),
-                              child: SizedBox(
-                                height: 48,
-                                child: _episodeHeader(details, m),
-                              ),
+                  padding: EdgeInsets.fromLTRB(left, 8, right, 24),
+                  child: FadeSwitcher(
+                    key: ValueKey(drama.id),
+                    alignment: Alignment.topCenter,
+                    child: details.episodes.isEmpty
+                        ? Padding(
+                            key: ValueKey(
+                              details.loading ? 'loading' : 'error',
                             ),
-                            if (details.routes.length > 1)
-                              _routeRow(details, m),
-                            if (details.groupCount > 1)
-                              SizedBox(
-                                height: m.chip + 2,
-                                child: ListView.separated(
-                                  scrollDirection: Axis.horizontal,
-                                  padding: const EdgeInsets.fromLTRB(
-                                    20,
-                                    2,
-                                    20,
-                                    0,
-                                  ),
-                                  itemCount: details.groupCount,
-                                  separatorBuilder: (_, _) =>
-                                      const SizedBox(width: 8),
-                                  itemBuilder: (context, group) =>
-                                      _groupChip(details, m, group),
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: details.loading
+                                ? _episodeSkeleton(m, headerHeight: 48, gap: 12)
+                                : _episodeError(details, false),
+                          )
+                        : Column(
+                            key: const ValueKey('episodes'),
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 20,
+                                  right: 8,
+                                ),
+                                child: SizedBox(
+                                  height: 48,
+                                  child: _episodeHeader(details, m),
                                 ),
                               ),
-                            Padding(
-                              padding: const EdgeInsets.only(top: 12),
-                              child: _swipeGroups(details, m, gutter: 20),
-                            ),
-                          ],
-                        ),
+                              if (details.routes.length > 1)
+                                _routeRow(details, m),
+                              if (details.groupCount > 1)
+                                SizedBox(
+                                  height: m.chip + 2,
+                                  child: ListView.separated(
+                                    scrollDirection: Axis.horizontal,
+                                    padding: const EdgeInsets.fromLTRB(
+                                      20,
+                                      2,
+                                      20,
+                                      0,
+                                    ),
+                                    itemCount: details.groupCount,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(width: 8),
+                                    itemBuilder: (context, group) =>
+                                        _groupChip(details, m, group),
+                                  ),
+                                ),
+                              Padding(
+                                padding: const EdgeInsets.only(top: 12),
+                                child: _swipeGroups(details, m, gutter: 20),
+                              ),
+                            ],
+                          ),
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
       bottomNavigationBar: Column(
@@ -815,16 +886,23 @@ class _DetailPageState extends State<DetailPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _headline(details, m),
+              _headline(
+                details,
+                m,
+                titleKey: _titleKey,
+                showCategory: false,
+                trailing: [
+                  if (_infoRow(drama, m) case final row?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: _enter(1, row),
+                    ),
+                ],
+              ),
               Padding(
                 padding: const EdgeInsets.only(top: 12),
                 child: _followActions(details, m),
               ),
-              if (_stats(drama, m) case final stats?)
-                Padding(
-                  padding: const EdgeInsets.only(top: 14),
-                  child: _enter(1, stats),
-                ),
               if (_tags(drama, m) case final tags?)
                 Padding(
                   padding: const EdgeInsets.only(top: 10),
@@ -889,6 +967,8 @@ class _DetailPageState extends State<DetailPage> {
     final m = desktop ? _desktop : _pad;
     final padding = MediaQuery.paddingOf(context);
     final top = padding.top + 64;
+    _toolbarHeight = 64;
+    _scheduleHeaderSync();
     final left = padding.left;
     final right = padding.right;
     final bottom = padding.bottom;
@@ -903,7 +983,19 @@ class _DetailPageState extends State<DetailPage> {
         children: [
           if (wide) ...[
             _wideHero(drama),
-            _headline(details, m),
+            _headline(
+              details,
+              m,
+              titleKey: _titleKey,
+              showCategory: false,
+              trailing: [
+                if (_infoRow(drama, m) case final row?)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: _enter(1, row),
+                  ),
+              ],
+            ),
             Padding(
               padding: const EdgeInsets.only(top: 12),
               child: _followActions(details, m),
@@ -922,32 +1014,33 @@ class _DetailPageState extends State<DetailPage> {
                 ),
               ],
             ),
-        if (_stats(drama, m) case final stats?)
+          if (!wide)
+            if (_stats(drama, m) case final stats?)
+              Padding(
+                padding: EdgeInsets.only(top: desktop ? 18 : 16),
+                child: _enter(1, stats),
+              ),
+          if (_tags(drama, m) case final tags?)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: _enter(2, tags),
+            ),
           Padding(
-            padding: EdgeInsets.only(top: desktop ? 18 : 16),
-            child: _enter(1, stats),
+            padding: EdgeInsets.only(top: desktop ? 22 : 20),
+            child: Row(
+              spacing: 12,
+              children: [
+                Expanded(child: _playButton(details, m)),
+                if (_canDownload) _downloadButton(m),
+              ],
+            ),
           ),
-        if (_tags(drama, m) case final tags?)
-          Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: _enter(2, tags),
-          ),
-        Padding(
-          padding: EdgeInsets.only(top: desktop ? 22 : 20),
-          child: Row(
-            spacing: 12,
-            children: [
-              Expanded(child: _playButton(details, m)),
-              if (_canDownload) _downloadButton(m),
-            ],
-          ),
-        ),
-        _synopsis(details, m, top: desktop ? 22 : 20),
-        if (details.warning.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: _warning(details.warning, m),
-          ),
+          _synopsis(details, m, top: desktop ? 22 : 20),
+          if (details.warning.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: _warning(details.warning, m),
+            ),
         ],
       ),
     );
@@ -1004,64 +1097,67 @@ class _DetailPageState extends State<DetailPage> {
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: _appBar(details, 64),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final split =
-              constraints.maxWidth - left - right - inset * 2 >=
-              side + gap + 480;
-          if (!split) {
-            return SingleChildScrollView(
-              child: _withBackdrop(
-                drama,
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    inset + left,
-                    top + 4,
-                    inset + right,
-                    40 + bottom,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: gap,
-                    children: [info, episodes],
-                  ),
-                ),
-              ),
-            );
-          }
-          return _withBackdrop(
-            drama,
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: side + inset + left,
-                  child: SingleChildScrollView(
+      body: NotificationListener<ScrollNotification>(
+        onNotification: _onScrollNotification,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final split =
+                constraints.maxWidth - left - right - inset * 2 >=
+                side + gap + 480;
+            if (!split) {
+              return SingleChildScrollView(
+                child: _withBackdrop(
+                  drama,
+                  Padding(
                     padding: EdgeInsets.fromLTRB(
                       inset + left,
-                      top + 4,
-                      0,
-                      40 + bottom,
-                    ),
-                    child: info,
-                  ),
-                ),
-                SizedBox(width: gap),
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(
-                      0,
                       top + 4,
                       inset + right,
                       40 + bottom,
                     ),
-                    child: episodes,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: gap,
+                      children: [info, episodes],
+                    ),
                   ),
                 ),
-              ],
-            ),
-          );
-        },
+              );
+            }
+            return _withBackdrop(
+              drama,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    width: side + inset + left,
+                    child: SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(
+                        inset + left,
+                        top + 4,
+                        0,
+                        40 + bottom,
+                      ),
+                      child: info,
+                    ),
+                  ),
+                  SizedBox(width: gap),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(
+                        0,
+                        top + 4,
+                        inset + right,
+                        40 + bottom,
+                      ),
+                      child: episodes,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -1118,6 +1214,8 @@ class _DetailPageState extends State<DetailPage> {
     _Metrics m, {
     double spacing = 8,
     List<Widget> trailing = const [],
+    Key? titleKey,
+    bool showCategory = true,
   }) {
     final drama = details.drama;
     TextStyle sub(double size) => TextStyle(
@@ -1137,6 +1235,7 @@ class _DetailPageState extends State<DetailPage> {
       children: [
         Text(
           drama.title,
+          key: titleKey,
           maxLines: 3,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
@@ -1148,7 +1247,8 @@ class _DetailPageState extends State<DetailPage> {
         Text(meta.join(' · '), style: sub(m.meta)),
         if (drama.score.isNotEmpty)
           Text(tr('评分 {0}', [drama.score]), style: sub(m.meta)),
-        if (drama.category.isNotEmpty) Text(drama.category, style: sub(m.meta)),
+        if (showCategory && drama.category.isNotEmpty)
+          Text(drama.category, style: sub(m.meta)),
         if (drama.source == 'huangdou')
           Text(
             drama.vipStatus == null
@@ -1170,7 +1270,7 @@ class _DetailPageState extends State<DetailPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _headline(details, m),
+              _headline(details, m, titleKey: _titleKey),
               const Spacer(),
               Padding(
                 padding: const EdgeInsets.only(top: 12),
@@ -1228,6 +1328,23 @@ class _DetailPageState extends State<DetailPage> {
     if (stats.isEmpty) return null;
     return Text(
       stats.join(' · '),
+      style: TextStyle(
+        fontSize: m.note,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    );
+  }
+
+  Widget? _infoRow(Drama drama, _Metrics m) {
+    final parts = [
+      if (drama.category.isNotEmpty) drama.category,
+      if (drama.onlineDate.isNotEmpty) tr('{0} 上线', [drama.onlineDate]),
+      if (drama.views.isNotEmpty && drama.views != '0')
+        tr('播放 {0}', [drama.views]),
+    ];
+    if (parts.isEmpty) return null;
+    return Text(
+      parts.join(' · '),
       style: TextStyle(
         fontSize: m.note,
         color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1464,18 +1581,15 @@ class _DetailPageState extends State<DetailPage> {
         ? tr('继续播放 · 第 {0} 集', [details.episodes[details.resumeIndex].number])
         : tr('立即播放');
     final entry = details.watch;
-    final total = entry?.duration ?? 0;
-    final position = details.episodes.isEmpty
+    final episodes = details.drama.episodes > 0
+        ? details.drama.episodes
+        : details.episodes.length;
+    final fraction = entry == null
         ? 0.0
-        : details.resumePositionAt(details.resumeIndex);
-    final fraction = total > 0 && entry != null && !entry.finished
-        ? (position / total).clamp(0.0, 1.0)
-        : 0.0;
+        : watchPosterProgress(entry, episodes).progress;
     final button = FilledButton.icon(
       key: const ValueKey('detail-play'),
-      onPressed: _ready
-          ? () => _play(details.resumeIndex, resume: true)
-          : null,
+      onPressed: _ready ? () => _play(details.resumeIndex, resume: true) : null,
       style: FilledButton.styleFrom(
         minimumSize: Size(0, m.button),
         iconSize: m.buttonIcon,
@@ -1515,6 +1629,7 @@ class _DetailPageState extends State<DetailPage> {
                         alignment: Alignment.centerLeft,
                         child: FractionallySizedBox(
                           widthFactor: fraction,
+                          heightFactor: 1,
                           child: ColoredBox(color: colors.onPrimary),
                         ),
                       ),
