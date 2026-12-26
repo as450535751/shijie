@@ -100,7 +100,8 @@ enum VideoFit {
   fitHeight('等高'),
   original('原始'),
   ratio4x3('4:3'),
-  ratio16x9('16:9');
+  ratio16x9('16:9'),
+  ratio9x16('9:16');
 
   const VideoFit(this._label);
 
@@ -124,6 +125,7 @@ enum VideoFit {
       original => video / pixelRatio,
       ratio4x3 => fit(long(4 / 3), math.min),
       ratio16x9 => fit(long(16 / 9), math.min),
+      ratio9x16 => fit(9 / 16, math.min),
     };
   }
 }

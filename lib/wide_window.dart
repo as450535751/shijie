@@ -10,6 +10,7 @@ import 'playback_preferences.dart';
 double wideTargetAspect(double videoAspect, VideoFit fit) => switch (fit) {
   VideoFit.ratio4x3 => 4 / 3,
   VideoFit.ratio16x9 => 16 / 9,
+  VideoFit.ratio9x16 => 9 / 16,
   _ => videoAspect,
 };
 

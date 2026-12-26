@@ -750,18 +750,6 @@ class PlaybackSettingsList extends StatelessWidget {
             onCommit: (speed) => _change(() => session.setSpeed(speed)),
           ),
         ),
-        if (!session.audio)
-          _SettingRow(
-            title: tr('画面比例'),
-            value: session.videoFit.label,
-            onTap: () => _openVideoFitPicker(context),
-          ),
-        _SettingRow(
-          title: '定时停止',
-          value: _sleepValue(),
-          subtitle: _sleepNote(),
-          onTap: () => _openSleepPicker(context),
-        ),
         if (session.danmakuSupported)
           _switchTile(
             context,
@@ -784,10 +772,22 @@ class PlaybackSettingsList extends StatelessWidget {
   Widget _detailsSection(BuildContext context) {
     final preferences = session.preferences;
     return _SettingsExpansion(
-      title: '播放细节',
+      title: '播放功能',
       summary: '长按 ${preferences.boostSpeed}x · 快退 ${preferences.seekStep} 秒',
       storageKey: 'playback-details',
       children: [
+        if (!session.audio)
+          _SettingRow(
+            title: tr('画面比例'),
+            value: session.videoFit.label,
+            onTap: () => _openVideoFitPicker(context),
+          ),
+        _SettingRow(
+          title: '定时停止',
+          value: _sleepValue(),
+          subtitle: _sleepNote(),
+          onTap: () => _openSleepPicker(context),
+        ),
         _SettingRow(
           title: '长按倍速',
           value: '${preferences.boostSpeed}x',
@@ -809,11 +809,12 @@ class PlaybackSettingsList extends StatelessWidget {
           value: _abValue(),
           onTap: () => _openAbPicker(context),
         ),
+        ..._subtitleAndBackground(context),
       ],
     );
   }
 
-  Widget _subtitleSection(BuildContext context) {
+  List<Widget> _subtitleAndBackground(BuildContext context) {
     final children = <Widget>[];
     if (!session.audio && session.tracks.audio.length > 1) {
       children.add(
@@ -861,8 +862,7 @@ class PlaybackSettingsList extends StatelessWidget {
         ),
       );
     }
-    if (children.isEmpty) return const SizedBox.shrink();
-    return _SettingsCard(title: '字幕与后台', children: children);
+    return children;
   }
 
   Widget _danmakuStyleSection(BuildContext context) {
@@ -927,7 +927,6 @@ class PlaybackSettingsList extends StatelessWidget {
         final tools = _toolsSection(context);
         final secondary = <Widget>[
           _detailsSection(context),
-          _subtitleSection(context),
           if (session.danmakuSupported) _danmakuStyleSection(context),
           ?tools,
         ];
