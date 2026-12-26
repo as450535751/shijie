@@ -31,7 +31,10 @@ Future<String?> exportBackupFile(BuildContext context, LocalStore store) async {
   } catch (failure) {
     throw StateError(tr('无法读取已安装模块，尚未写出备份文件：{0}', [failure]));
   }
-  final content = await store.exportBackup(modules: modules);
+  final content = await store.exportBackup(
+    modules: modules,
+    subscriptions: await readBackupSubscriptions(repository),
+  );
   final saved = await _runFilePicker(
     () => FilePicker.saveFile(
       fileName:
@@ -41,6 +44,59 @@ Future<String?> exportBackupFile(BuildContext context, LocalStore store) async {
     ),
   );
   return saved == null ? null : tr('备份已保存');
+}
+
+Future<List<Map<String, String>>> readBackupSubscriptions(
+  AppRepository repository,
+) async {
+  try {
+    final status = await repository.tvboxStatus();
+    return [
+      for (final item in status['subscriptions'] as List? ?? const [])
+        if (item is Map &&
+            item['url'] is String &&
+            (item['url'] as String).trim().isNotEmpty)
+          {
+            'url': item['url'] as String,
+            'name': item['name'] is String ? item['name'] as String : '',
+          },
+    ];
+  } catch (_) {
+    return const [];
+  }
+}
+
+Future<String?> restoreBackupSubscriptions(
+  AppRepository repository,
+  Map<String, dynamic> data,
+) async {
+  final wanted = [
+    for (final item in data['subscriptions'] as List? ?? const [])
+      if (item is Map && item['url'] is String)
+        (
+          url: (item['url'] as String).trim(),
+          name: item['name'] is String ? item['name'] as String : '',
+        ),
+  ].where((item) => item.url.isNotEmpty).toList();
+  if (wanted.isEmpty) return null;
+  final existing = {
+    for (final item in await readBackupSubscriptions(repository)) item['url']!,
+  };
+  var added = 0;
+  final failed = <String>[];
+  for (final item in wanted) {
+    if (existing.contains(item.url)) continue;
+    try {
+      await repository.tvboxSubscribe(item.url, name: item.name);
+      added++;
+    } catch (_) {
+      failed.add(item.url);
+    }
+  }
+  if (failed.isNotEmpty) {
+    return tr('有 {0} 条订阅地址没能重新添加：{1}', [failed.length, failed.first]);
+  }
+  return added > 0 ? tr('已重新添加 {0} 条订阅地址', [added]) : null;
 }
 
 Future<String?> _pickBackup() async {
@@ -77,7 +133,14 @@ Future<String?> restoreBackupFile(
   );
   if (accepted != true || !context.mounted) return null;
   final navigator = Navigator.of(context);
+  final repository = AppScope.of(context).repository;
   await store.importBackup(content, merge: true);
+  final message = await restoreBackupSubscriptions(repository, data);
+  if (message != null && context.mounted) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
   navigator.popUntil((route) => route.isFirst);
   return null;
 }

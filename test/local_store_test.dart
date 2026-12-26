@@ -712,6 +712,86 @@ void main() {
       expect(store.takeRestoredModules(), isEmpty);
     });
 
+    test('module repositories and preferences survive a round trip', () async {
+      final store = await _open();
+      await store.setModuleMirrors([
+        'https://github.com/owner/repo',
+        'owner/other',
+      ]);
+      await store.setOfficialModuleMirror('https://example.com/index.json');
+      await store.setIntroExpanded(true);
+      await store.setCommentsCollapsed(true);
+      await store.setAutoSkipCredits(true);
+      final backup = await store.exportBackup(
+        subscriptions: const [
+          {'url': 'https://example.com/sub.json', 'name': '订阅'},
+        ],
+      );
+      expect(jsonDecode(backup)['subscriptions'], [
+        {'url': 'https://example.com/sub.json', 'name': '订阅'},
+      ]);
+
+      await store.setModuleMirrors(const []);
+      await store.setOfficialModuleMirror('');
+      await store.setIntroExpanded(false);
+      await store.setCommentsCollapsed(false);
+      await store.setAutoSkipCredits(false);
+      await store.importBackup(backup);
+
+      final restarted = await restartStore(store);
+      expect(restarted.moduleMirrors, [
+        'https://github.com/owner/repo',
+        'owner/other',
+      ]);
+      expect(restarted.officialModuleMirror, 'https://example.com/index.json');
+      expect(restarted.introExpanded, isTrue);
+      expect(restarted.commentsCollapsed, isTrue);
+      expect(restarted.autoSkipCredits, isTrue);
+    });
+
+    test('malformed subscription and settings payloads are rejected', () async {
+      final store = await _open();
+      final backup = jsonDecode(await store.exportBackup()) as Map;
+      for (final broken in <Object>[
+        ['https://example.com/sub.json'],
+        [
+          {'url': '  '},
+        ],
+        [
+          {'url': 'https://example.com/sub.json', 'name': 1},
+        ],
+      ]) {
+        backup['subscriptions'] = broken;
+        await expectLater(
+          store.importBackup(jsonEncode(backup)),
+          throwsFormatException,
+        );
+      }
+      backup['subscriptions'] = [];
+      backup['settings'] = 'nope';
+      await expectLater(
+        store.importBackup(jsonEncode(backup)),
+        throwsFormatException,
+      );
+      backup['settings'] = {
+        'a': {
+          'b': {
+            'c': {
+              'd': {
+                'e': {
+                  'f': {'g': 1},
+                },
+              },
+            },
+          },
+        },
+      };
+      await expectLater(
+        store.importBackup(jsonEncode(backup)),
+        throwsFormatException,
+      );
+    });
+
     test('older backups without newer fields still import', () async {
       final store = await _open();
       await store.toggleFavorite(first);

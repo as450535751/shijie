@@ -415,6 +415,14 @@ const englishTexts = <String, String>{
   '已下载的部分会一起删除。': 'The downloaded parts will be deleted too.',
   '取消下载': 'Cancel download',
   '已取消下载': 'Download cancelled',
+  '备份订阅列表无效': 'The subscription list in the backup is invalid',
+  '已重新添加 {0} 条订阅地址': 'Re-added {0} subscription addresses',
+  '有 {0} 条订阅地址没能重新添加：{1}':
+      '{0} subscription addresses could not be re-added: {1}',
+  '包含本地用户、追剧、观看记录、设置、站源开关、模块仓库地址、订阅地址和已安装模块，不含视频文件':
+      'Includes local users, follows, watch history, settings, source switches, module repository addresses, subscription addresses and installed modules; video files are not included',
+  '替换本机的用户、追剧、观看记录、设置、站源开关、模块仓库地址和订阅地址，已下载视频保留，完成后可安装备份里的模块':
+      'Replaces this device\'s users, follows, watch history, settings, source switches, module repository addresses and subscription addresses; downloaded videos are kept, and modules from the backup can be installed afterwards',
   '重新下载': 'Redownload',
   '重新下载第 {0} 集？': 'Redownload episode {0}?',
   '已下载的部分会删除，下载将从头开始。':

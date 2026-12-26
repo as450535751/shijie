@@ -9,6 +9,7 @@ import '../../webdav_sync.dart';
 import '../app_scope.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/group_card.dart';
+import 'backup_actions.dart';
 
 class WebDavView extends StatefulWidget {
   const WebDavView({super.key, required this.store});
@@ -88,7 +89,10 @@ class _WebDavViewState extends State<WebDavView> {
     final modules = [
       for (final module in await repository.modules()) module.id,
     ];
-    final content = await widget.store.exportBackup(modules: modules);
+    final content = await widget.store.exportBackup(
+      modules: modules,
+      subscriptions: await readBackupSubscriptions(repository),
+    );
     final now = DateTime.now();
     final stamp = now.toIso8601String();
     final fileName = WebDavSyncController.fullBackupFileName(now);
@@ -151,7 +155,14 @@ class _WebDavViewState extends State<WebDavView> {
     );
     if (accepted != true || !mounted) return null;
     final navigator = Navigator.of(context);
+    final repository = AppScope.of(context).repository;
     await widget.store.importBackup(content, merge: true);
+    final message = await restoreBackupSubscriptions(repository, data);
+    if (message != null && mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
     navigator.popUntil((route) => route.isFirst);
     return null;
   }

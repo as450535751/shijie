@@ -74,6 +74,26 @@ Map<String, Object?> _map(Object? value) =>
 Iterable<Map<String, dynamic>> _rows(Object? value) =>
     _list(value).whereType<Map>().map(Map<String, dynamic>.from);
 
+bool _validBackupSettings(Object? value, [int depth = 0]) {
+  if (value == null || value is bool || value is num) return true;
+  if (value is String) return value.runes.length <= 65536;
+  if (depth >= 6) return false;
+  if (value is List) {
+    return value.length <= 50000 &&
+        value.every((item) => _validBackupSettings(item, depth + 1));
+  }
+  if (value is Map) {
+    return value.length <= 50000 &&
+        value.entries.every(
+          (entry) =>
+              entry.key is String &&
+              (entry.key as String).length <= 256 &&
+              _validBackupSettings(entry.value, depth + 1),
+        );
+  }
+  return false;
+}
+
 List<Object?> _mergeById(
   List<Object?> base,
   List<Object?> incoming,
@@ -2095,7 +2115,10 @@ class LocalStore extends ChangeNotifier {
     _notify();
   });
 
-  Future<String> exportBackup({Iterable<String> modules = const []}) async {
+  Future<String> exportBackup({
+    Iterable<String> modules = const [],
+    Iterable<Map<String, String>> subscriptions = const [],
+  }) async {
     await _writes.catchError((Object _) {});
     _requireAdmin();
     final libraries = <String, Object?>{};
@@ -2113,6 +2136,7 @@ class LocalStore extends ChangeNotifier {
         'favorites': favorites,
         'followStates': _map(await read('followStates'))
           ..removeWhere((id, _) => !ids.contains(id)),
+        'settings': settings,
         'source': settings['source'] is String ? settings['source'] : '',
         'playback': _map(settings['playback']),
         'downloadPreferences': _map(settings['downloadPreferences']),
@@ -2156,6 +2180,14 @@ class LocalStore extends ChangeNotifier {
       'sourceGroups': sourceGroups,
       'sourceGroupIds': _sourceGroupIds,
       'sourceGroupOf': _map(_settings['sourceGroupOf']),
+      'settings': Map<String, Object?>.from(_settings),
+      'subscriptions': [
+        for (final subscription in subscriptions)
+          {
+            'url': subscription['url'] ?? '',
+            'name': subscription['name'] ?? '',
+          },
+      ],
       'modules': modules.where(validSourceId).toSet().toList(),
       'libraries': libraries,
     });
@@ -2274,9 +2306,33 @@ class LocalStore extends ChangeNotifier {
         throw FormatException(tr('备份模块列表无效'));
       }
     }
+    if (data['settings'] case final Object settings) {
+      if (settings is! Map || !_validBackupSettings(settings)) {
+        throw FormatException(tr('备份设置无效'));
+      }
+    }
+    if (data['subscriptions'] case final Object subscriptions) {
+      if (subscriptions is! List ||
+          subscriptions.length > 200 ||
+          subscriptions.any(
+            (item) =>
+                item is! Map ||
+                item['url'] is! String ||
+                (item['url'] as String).trim().isEmpty ||
+                (item['url'] as String).length > 4096 ||
+                (item.containsKey('name') && item['name'] is! String),
+          )) {
+        throw FormatException(tr('备份订阅列表无效'));
+      }
+    }
     final libraries = data['libraries'] as Map;
     for (final profile in profiles) {
       final library = libraries[profile.id] as Map;
+      if (library['settings'] case final Object settings) {
+        if (settings is! Map || !_validBackupSettings(settings)) {
+          throw FormatException(tr('备份设置无效'));
+        }
+      }
       final history = library['history'] as List,
           favorites = library['favorites'] as List;
       if (history.length > 300 || favorites.length > 20000) {
@@ -2327,6 +2383,7 @@ class LocalStore extends ChangeNotifier {
     final contents = <String, Object?>{
       _settingsFile: {
         ..._settings,
+        ..._map(data['settings']),
         'displayMode': _displayModes.contains(data['displayMode'])
             ? data['displayMode']
             : 'auto',
@@ -2420,6 +2477,8 @@ class LocalStore extends ChangeNotifier {
         _userFile(profile.id, 'followStates'): followStates,
         _userFile(profile.id, 'followChecks'): const {},
         _userFile(profile.id, 'settings'): {
+          if (merge) ...baseSettings,
+          ..._map(library['settings']),
           'source': library['source'],
           'playback': library['playback'] ?? {},
           'downloadPreferences': library['downloadPreferences'] ?? {},
