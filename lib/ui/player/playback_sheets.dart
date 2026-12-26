@@ -991,9 +991,11 @@ class _SettingsCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 2),
-            child: Text(
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+            dense: true,
+            minTileHeight: 40,
+            title: Text(
               title,
               style: theme.textTheme.labelLarge?.copyWith(
                 color: colors.primary,
