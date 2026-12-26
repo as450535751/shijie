@@ -22,6 +22,7 @@ import '../player/playback_page.dart';
 import '../search/search_page.dart';
 import '../shell/app_shell.dart';
 import '../widgets/choice_panel.dart';
+import '../widgets/cover_aspect_cache.dart';
 import '../widgets/cover_backdrop.dart';
 import '../widgets/cover_image.dart';
 import '../widgets/episode_layout_button.dart';
@@ -34,6 +35,7 @@ import '../widgets/pull_refresh.dart';
 import '../widgets/status_view.dart';
 import 'comment_panel.dart';
 import 'season_strip.dart';
+import 'source_switch_sheet.dart';
 import 'television_detail.dart';
 
 class _Metrics {
@@ -609,50 +611,22 @@ class _DetailPageState extends State<DetailPage> {
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverToBoxAdapter(
-              child: _withBackdrop(
+              child: _coverAware(
                 drama,
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    20 + left,
-                    top + 4,
-                    20 + right,
-                    0,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        spacing: 16,
-                        children: [
-                          _cover(drama, m),
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: 6),
-                              child: _followingHeadline(details, m, 6),
-                            ),
-                          ),
-                        ],
+                (wide) => wide
+                    ? _phoneWideHeader(
+                        details,
+                        m,
+                        left: left,
+                        right: right,
+                      )
+                    : _phonePortraitHeader(
+                        details,
+                        m,
+                        left: left,
+                        right: right,
+                        top: top,
                       ),
-                      if (_stats(drama, m) case final stats?)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 14),
-                          child: _enter(1, stats),
-                        ),
-                      if (_tags(drama, m) case final tags?)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 10),
-                          child: _enter(2, tags),
-                        ),
-                      _synopsis(details, m, top: 12),
-                      if (details.warning.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: _warning(details.warning, m),
-                        ),
-                    ],
-                  ),
-                ),
               ),
             ),
             if (SourceSite.byId(drama.source).comments)
@@ -775,6 +749,142 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  Widget _phonePortraitHeader(
+    DramaDetails details,
+    _Metrics m, {
+    required double left,
+    required double right,
+    required double top,
+  }) {
+    final drama = details.drama;
+    return _withBackdrop(
+      drama,
+      Padding(
+        padding: EdgeInsets.fromLTRB(20 + left, top + 4, 20 + right, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 16,
+              children: [
+                _cover(drama, m),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: _followingHeadline(details, m, 6),
+                  ),
+                ),
+              ],
+            ),
+            if (_stats(drama, m) case final stats?)
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: _enter(1, stats),
+              ),
+            if (_tags(drama, m) case final tags?)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: _enter(2, tags),
+              ),
+            _synopsis(details, m, top: 12),
+            if (details.warning.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: _warning(details.warning, m),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _phoneWideHeader(
+    DramaDetails details,
+    _Metrics m, {
+    required double left,
+    required double right,
+  }) {
+    final drama = details.drama;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _wideHero(drama),
+        Padding(
+          padding: EdgeInsets.fromLTRB(20 + left, 4, 20 + right, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _headline(details, m),
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: _followActions(details, m),
+              ),
+              if (_stats(drama, m) case final stats?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: _enter(1, stats),
+                ),
+              if (_tags(drama, m) case final tags?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: _enter(2, tags),
+                ),
+              _synopsis(details, m, top: 12),
+              if (details.warning.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: _warning(details.warning, m),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _coverAware(Drama drama, Widget Function(bool wide) builder) =>
+      ValueListenableBuilder<int>(
+        valueListenable: CoverAspectCache.revision,
+        builder: (context, _, _) =>
+            builder((CoverAspectCache.of(drama.id) ?? 0) >= 1.2),
+      );
+
+  Widget _wideHero(Drama drama) {
+    final colors = Theme.of(context).colorScheme;
+    final aspect = CoverAspectCache.of(drama.id) ?? 1.2;
+    return LayoutBuilder(
+      builder: (context, constraints) => SizedBox(
+        height: math.min(
+          constraints.maxWidth / aspect,
+          MediaQuery.sizeOf(context).height * 0.62,
+        ),
+        width: double.infinity,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            DramaCover(drama: drama, radius: 0),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [0, .38, .8, 1],
+                  colors: [
+                    Colors.black.withValues(alpha: .42),
+                    Colors.transparent,
+                    colors.surface.withValues(alpha: .76),
+                    colors.surface,
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _widePage(DramaDetails details, {required bool desktop}) {
     final m = desktop ? _desktop : _pad;
     final padding = MediaQuery.paddingOf(context);
@@ -786,22 +896,32 @@ class _DetailPageState extends State<DetailPage> {
     final gap = desktop ? 40.0 : 32.0;
     final side = desktop ? 420.0 : 380.0;
     final drama = details.drama;
-    final detailInfo = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: desktop ? 20 : 18,
-          children: [
-            _cover(drama, m),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: _followingHeadline(details, m, 4),
-              ),
+    final detailInfo = _coverAware(
+      drama,
+      (wide) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (wide) ...[
+            _wideHero(drama),
+            _headline(details, m),
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: _followActions(details, m),
             ),
-          ],
-        ),
+          ] else
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: desktop ? 20 : 18,
+              children: [
+                _cover(drama, m),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: _followingHeadline(details, m, 4),
+                  ),
+                ),
+              ],
+            ),
         if (_stats(drama, m) case final stats?)
           Padding(
             padding: EdgeInsets.only(top: desktop ? 18 : 16),
@@ -828,7 +948,8 @@ class _DetailPageState extends State<DetailPage> {
             padding: const EdgeInsets.only(top: 4),
             child: _warning(details.warning, m),
           ),
-      ],
+        ],
+      ),
     );
     final info = _wideInfo(
       comments: SourceSite.byId(drama.source).comments,
@@ -1053,39 +1174,50 @@ class _DetailPageState extends State<DetailPage> {
               const Spacer(),
               Padding(
                 padding: const EdgeInsets.only(top: 12),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    FollowPill(
-                      store: widget.store,
-                      drama: details.drama,
-                      height: m.follow,
-                    ),
-                    if (widget.store.canManageOtherFollows)
-                      FocusRing(
-                        radius: m.follow / 2,
-                        child: IconButton.filledTonal(
-                          tooltip: tr('为其他用户追剧'),
-                          onPressed: () => _manageOtherFollows(details.drama),
-                          style: IconButton.styleFrom(
-                            minimumSize: Size.square(m.follow),
-                            fixedSize: Size.square(m.follow),
-                          ),
-                          icon: Icon(
-                            Icons.group_add_outlined,
-                            size: m.follow * 0.48,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+                child: _followActions(details, m),
               ),
             ],
           ),
         ),
       );
+
+  Widget _followActions(DramaDetails details, _Metrics m) => Wrap(
+    spacing: 8,
+    runSpacing: 8,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      FollowPill(store: widget.store, drama: details.drama, height: m.follow),
+      FocusRing(
+        radius: m.follow / 2,
+        child: IconButton.filledTonal(
+          tooltip: tr('换源'),
+          onPressed: () => showSourceSwitchSheet(
+            context,
+            store: widget.store,
+            drama: details.drama,
+          ),
+          style: IconButton.styleFrom(
+            minimumSize: Size.square(m.follow),
+            fixedSize: Size.square(m.follow),
+          ),
+          icon: Icon(Icons.swap_horiz_rounded, size: m.follow * 0.48),
+        ),
+      ),
+      if (widget.store.canManageOtherFollows)
+        FocusRing(
+          radius: m.follow / 2,
+          child: IconButton.filledTonal(
+            tooltip: tr('为其他用户追剧'),
+            onPressed: () => _manageOtherFollows(details.drama),
+            style: IconButton.styleFrom(
+              minimumSize: Size.square(m.follow),
+              fixedSize: Size.square(m.follow),
+            ),
+            icon: Icon(Icons.group_add_outlined, size: m.follow * 0.48),
+          ),
+        ),
+    ],
+  );
 
   Widget? _stats(Drama drama, _Metrics m) {
     final stats = [
