@@ -1459,6 +1459,7 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Widget _playButton(DramaDetails details, _Metrics m) {
+    final colors = Theme.of(context).colorScheme;
     final label = details.hasResume && details.episodes.isNotEmpty
         ? tr('继续播放 · 第 {0} 集', [details.episodes[details.resumeIndex].number])
         : tr('立即播放');
@@ -1495,31 +1496,32 @@ class _DetailPageState extends State<DetailPage> {
     );
     return FocusRing(
       radius: m.button / 2,
-      child: fraction <= 0
+      child: fraction <= 0 || !_ready
           ? button
-          : ClipRRect(
-              borderRadius: BorderRadius.circular(m.button / 2),
-              child: Stack(
-                children: [
-                  button,
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    height: 4,
+          : Stack(
+              fit: StackFit.passthrough,
+              children: [
+                button,
+                Positioned(
+                  left: m.button * .5,
+                  right: m.button * .5,
+                  bottom: m.button * .16,
+                  height: 3,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
                     child: ColoredBox(
-                      color: Colors.black.withValues(alpha: .24),
+                      color: colors.onPrimary.withValues(alpha: .28),
                       child: Align(
                         alignment: Alignment.centerLeft,
                         child: FractionallySizedBox(
                           widthFactor: fraction,
-                          child: const ColoredBox(color: Colors.white),
+                          child: ColoredBox(color: colors.onPrimary),
                         ),
                       ),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
     );
   }
