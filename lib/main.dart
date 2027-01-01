@@ -1,0 +1,199 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' show AppExitResponse;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:path/path.dart' as path;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:window_manager/window_manager.dart';
+
+import 'app_device.dart';
+import 'boss_key.dart';
+import 'core_bridge.dart';
+import 'crash_reporter.dart';
+import 'diary_service.dart';
+import 'local_files.dart';
+import 'local_store.dart';
+import 'mini_edge_snap.dart';
+import 'picture_in_picture.dart';
+import 'playback_visibility.dart';
+import 'portable_data.dart';
+import 'ui/app.dart';
+import 'ui/theme/app_theme.dart';
+import 'webdav_sync.dart';
+import 'window_frame.dart';
+import 'window_on_top.dart';
+import 'windows_data_migration.dart';
+
+void main() {
+  runZonedGuarded(_startApplication, CrashReporter.zoneError);
+}
+
+Future<void> _startApplication() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isMacOS || Platform.isLinux) {
+    AppLifecycleListener(
+      onExitRequested: () async {
+        await WebDavSyncController.prepareForExit();
+        return AppExitResponse.exit;
+      },
+    );
+  }
+  if (Platform.isWindows) enablePortableData();
+  await CrashReporter.install();
+  PaintingBinding.instance.imageCache.maximumSize = 1200;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 256 << 20;
+  if (Platform.isAndroid) {
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setSystemUIOverlayStyle(AppTheme.systemBars(Brightness.dark));
+  }
+  if (Platform.isWindows) {
+    if (portableDataPath == null) await migrateWindowsData();
+    await CrashReporter.startWindowsDiagnostics();
+    await windowManager.ensureInitialized();
+    await PlaybackVisibility.initializeWindows();
+    await rememberWindowFrame(rememberMaximized: true);
+  }
+  if (Platform.isMacOS || Platform.isLinux) {
+    await windowManager.ensureInitialized();
+    if (Platform.isLinux) await guardDesktopWindowClose();
+    try {
+      await windowManager.waitUntilReadyToShow(
+        const WindowOptions(
+          size: Size(1280, 800),
+          minimumSize: desktopMinimumSize,
+          center: true,
+        ),
+        () async {
+          if (Platform.isMacOS) await rememberWindowFrame();
+          await windowManager.show();
+        },
+      );
+    } catch (_) {}
+  }
+  if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+    await restoreWindowOnTop();
+    if (Platform.isWindows || Platform.isMacOS) await restoreBossKey();
+    if (Platform.isWindows) await restoreMiniEdgeSnap();
+  }
+  MediaKit.ensureInitialized(
+    libmpv: Platform.isLinux ? _bundledLinuxLibmpv() : null,
+  );
+  final device = await AppDevice.detect();
+  final rendering = Platform.isAndroid
+      ? ', 渲染: ${await AppDevice.compatibleRendering() ? 'skia' : 'impeller'}'
+      : '';
+  DiaryService.add(
+    '[App] 应用启动，版本: ${device.version}, '
+    '平台: ${Platform.operatingSystem}$rendering',
+  );
+  runApp(AppBootstrap(device: device));
+}
+
+String? _bundledLinuxLibmpv() {
+  final libDir = path.join(path.dirname(Platform.resolvedExecutable), 'lib');
+  for (final name in const ['libmpv.so', 'libmpv.so.2', 'libmpv.so.1']) {
+    final candidate = path.join(libDir, name);
+    if (File(candidate).existsSync()) return candidate;
+  }
+  return null;
+}
+
+class AppBootstrap extends StatefulWidget {
+  const AppBootstrap({super.key, this.device = const AppDevice()});
+  final AppDevice device;
+  @override
+  State<AppBootstrap> createState() => _AppBootstrapState();
+}
+
+class _AppBootstrapState extends State<AppBootstrap>
+    with WidgetsBindingObserver {
+  final repository = NativeRepository();
+  LocalStore? store;
+  Object? error;
+  late AppDevice device = widget.device;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _initialize();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    store?.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    DiaryService.add('[App] 生命周期：${state.name}');
+    if (state == AppLifecycleState.resumed) {
+      if (Platform.isAndroid) {
+        unawaited(_refreshDevice());
+      }
+    }
+    if (!Platform.isIOS) return;
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(
+        NativeRepository(
+          background: true,
+        ).controlDownloads('pauseAll').catchError((Object _) {}),
+      );
+    }
+  }
+
+  Future<void> _refreshDevice() async {
+    final detected = await AppDevice.detect(fallback: device);
+    if (!mounted ||
+        (device.television == detected.television &&
+            device.version == detected.version)) {
+      return;
+    }
+    setState(() => device = detected);
+  }
+
+  Future<void> _initialize() async {
+    setState(() => error = null);
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await _refreshDevice();
+      await repository.initialize();
+      final support = await getApplicationSupportDirectory();
+      final local = await LocalStore.open(
+        preferences,
+        LocalFiles(Directory(path.join(support.path, 'store'))),
+      );
+      final netdisk = await repository.netdiskStatus().catchError(
+        (Object _) => <String, dynamic>{},
+      );
+      final ready = netdisk['ready'];
+      local.updateNetdiskReady(
+        ready is Map && (ready['quark'] == true || ready['uc'] == true),
+      );
+      if (!mounted) return;
+      setState(() {
+        store = local;
+        repository.access = local;
+      });
+    } catch (failure) {
+      if (mounted) setState(() => error = failure);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => DuanjuApp(
+    repository: repository,
+    store: store,
+    bootstrapError: error?.toString(),
+    onRetry: _initialize,
+    television: device.television,
+    version: device.version,
+  );
+}

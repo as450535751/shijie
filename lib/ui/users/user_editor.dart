@@ -1,0 +1,523 @@
+import 'package:flutter/material.dart';
+
+import '../../app_language.dart';
+import '../../local_profiles.dart';
+import '../../local_store.dart';
+import '../../models.dart';
+import '../app_scope.dart';
+import '../settings/settings_rows.dart';
+import '../theme/isle_theme.dart';
+import '../theme/operation_skin.dart';
+import '../theme/pictorial_theme.dart';
+import '../widgets/focus_ring.dart';
+import '../widgets/form_text_field.dart';
+import '../widgets/group_card.dart';
+
+class UserEditor extends StatefulWidget {
+  const UserEditor({super.key, required this.store, this.profile});
+  final LocalStore store;
+  final LocalProfile? profile;
+
+  @override
+  State<UserEditor> createState() => _UserEditorState();
+}
+
+class _UserEditorState extends State<UserEditor> {
+  late final _name = TextEditingController(text: widget.profile?.name ?? '');
+  final _pin = TextEditingController();
+  final _confirm = TextEditingController();
+  late final _sources = {
+    ...?widget.profile?.sources,
+    if (widget.profile == null)
+      for (final site in SourceSite.values) site.id,
+  };
+  late var _download = widget.profile?.download ?? true;
+  late var _browse = widget.profile?.browse ?? true;
+  var _clearPin = false;
+  var _busy = false;
+  String? _error;
+
+  LocalProfile? get _profile => widget.profile;
+  bool get _admin => _profile?.admin ?? false;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _pin.dispose();
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  Future<void> _run(Future<void> Function() task) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await task();
+      if (mounted) await Navigator.maybePop(context);
+    } catch (failure) {
+      if (mounted) {
+        setState(
+          () => _error = failure is StateError ? failure.message : '$failure',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _save() => _run(() async {
+    if (!_clearPin && _pin.text != _confirm.text) {
+      throw StateError(tr('两次输入的密码不一致'));
+    }
+    await widget.store.saveProfile(
+      id: _profile?.id,
+      name: _name.text,
+      sources: _sources.toList(),
+      download: _download,
+      browse: _browse,
+      pin: _clearPin
+          ? ''
+          : _pin.text.isEmpty
+          ? null
+          : _pin.text,
+    );
+  });
+
+  Future<void> _delete() async {
+    final profile = _profile!;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        final pictorial = OperationSkin.isPictorial(Theme.of(context));
+        final actionRadius = pictorial ? PictorialTheme.controlRadius : 20.0;
+        return AlertDialog(
+          scrollable: pictorial,
+          title: Text(tr('删除 {0}？', [profile.name])),
+          content: Text(tr('会同时删除该用户的追剧和观看记录，下载文件保留。')),
+          actions: [
+            FocusRing(
+              radius: actionRadius,
+              child: TextButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(tr('取消')),
+              ),
+            ),
+            FocusRing(
+              radius: actionRadius,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(context).colorScheme.error,
+                  foregroundColor: Theme.of(context).colorScheme.onError,
+                ),
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(tr('删除')),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true && mounted) {
+      await _run(() => widget.store.deleteProfile(profile.id));
+    }
+  }
+
+  (String, String) get _pinText {
+    final profile = _profile;
+    if (profile == null) return (tr('设置密码（可选）'), tr('不设密码时切换到该用户无需验证'));
+    if (profile.protected) return (tr('新密码'), tr('留空保留原密码'));
+    return (tr('设置密码'), _admin ? tr('设置后才能添加其他用户') : tr('不设密码时切换到该用户无需验证'));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isle = OperationSkin.isIsle(theme);
+    final pictorial = OperationSkin.isPictorial(theme);
+    final inset = pictorial
+        ? PictorialTheme.pageInset
+        : isle
+        ? IsleTheme.pageInset
+        : 16.0;
+    final actionRadius = pictorial ? PictorialTheme.controlRadius : 20.0;
+    final minFieldWidth = pictorial
+        ? 60 + MediaQuery.textScalerOf(context).scale(16) * 10
+        : 220.0;
+    final (pinLabel, pinHint) = _pinText;
+    final canClear = _profile?.protected == true && !_admin;
+    final canDelete = _profile != null && !_admin;
+    final pinFields = [
+      _Field(
+        label: pinLabel,
+        controller: _pin,
+        hint: tr('至少 6 位'),
+        obscure: true,
+        enabled: !_clearPin,
+      ),
+      _Field(
+        label: tr('再次输入密码'),
+        controller: _confirm,
+        obscure: true,
+        enabled: !_clearPin,
+      ),
+    ];
+    final list = ListView(
+      padding: EdgeInsets.fromLTRB(inset, 8, inset, 24),
+      children: [
+        GroupCard(
+          children: [
+            Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: 36 - inset,
+                vertical: 20,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 20,
+                children: [
+                  _Field(
+                    label: tr('用户名'),
+                    controller: _name,
+                    hint: tr('1 至 40 个字符'),
+                    maxLength: 40,
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 8,
+                    children: [
+                      LayoutBuilder(
+                        builder: (context, constraints) =>
+                            constraints.maxWidth >= 2 * minFieldWidth + 16
+                            ? Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                spacing: 16,
+                                children: [
+                                  for (final field in pinFields)
+                                    Expanded(child: field),
+                                ],
+                              )
+                            : Column(spacing: 20, children: pinFields),
+                      ),
+                      Text(
+                        pinHint,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 13,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        if (canClear) ...[
+          const SizedBox(height: 12),
+          GroupCard(
+            children: [
+              SwitchTile(
+                title: tr('取消此用户密码'),
+                subtitle: tr('保存后切换到该用户不再需要验证'),
+                value: _clearPin,
+                onChanged: (value) => setState(() => _clearPin = value),
+              ),
+            ],
+          ),
+        ],
+        if (!_admin) ...[
+          const SizedBox(height: 12),
+          GroupCard(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        tr('允许访问的站源'),
+                        style: pictorial
+                            ? theme.appBarTheme.titleTextStyle
+                            : isle
+                            ? theme.textTheme.titleLarge
+                            : theme.textTheme.titleSmall?.copyWith(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                      ),
+                    ),
+                    Flexible(
+                      flex: pictorial ? 1 : 0,
+                      child: Text(
+                        tr('已选 {0} 个', [
+                          SourceSite.values
+                              .where((site) => _sources.contains(site.id))
+                              .length,
+                        ]),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 13,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(24 - inset, 4, 24 - inset, 12),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final minWidth = pictorial
+                        ? 72 + MediaQuery.textScalerOf(context).scale(16) * 8
+                        : 200.0;
+                    final columns = (constraints.maxWidth / minWidth)
+                        .floor()
+                        .clamp(1, 4);
+                    final sites = SourceSite.values;
+                    return Column(
+                      children: [
+                        for (var row = 0; row < sites.length; row += columns)
+                          Row(
+                            children: [
+                              for (var i = row; i < row + columns; i++)
+                                Expanded(
+                                  child: i < sites.length
+                                      ? _SourceCheck(
+                                          name: sites[i].name,
+                                          value: _sources.contains(sites[i].id),
+                                          onChanged: (value) => setState(
+                                            () => value
+                                                ? _sources.add(sites[i].id)
+                                                : _sources.remove(sites[i].id),
+                                          ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                            ],
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          GroupCard(
+            children: [
+              SwitchTile(
+                title: tr('允许浏览发现与搜索'),
+                subtitle: tr('关闭后隐藏发现页与搜索，仅可观看追剧和观看记录中的剧集'),
+                value: _browse,
+                onChanged: (value) => setState(() => _browse = value),
+              ),
+              SwitchTile(
+                title: tr('允许下载'),
+                subtitle: tr('可下载和管理本机视频；关闭后仅在线观看，下载入口置灰'),
+                value: _download,
+                onChanged: (value) => setState(() => _download = value),
+              ),
+            ],
+          ),
+        ],
+        if (_admin) ...[
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              tr('管理员可以访问全部站源和功能。存在其他用户时不能取消管理员密码。'),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+                height: 1.6,
+              ),
+            ),
+          ),
+        ],
+        if (_error case final error?) ...[
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              error,
+              style: theme.textTheme.bodyMedium?.copyWith(color: colors.error),
+            ),
+          ),
+        ],
+        const SizedBox(height: 24),
+        OverflowBar(
+          spacing: 12,
+          overflowSpacing: 8,
+          alignment: canDelete
+              ? MainAxisAlignment.spaceBetween
+              : MainAxisAlignment.end,
+          overflowAlignment: OverflowBarAlignment.end,
+          children: [
+            if (canDelete)
+              FocusRing(
+                radius: actionRadius,
+                child: TextButton(
+                  style: TextButton.styleFrom(foregroundColor: colors.error),
+                  onPressed: _busy ? null : _delete,
+                  child: Text(tr('删除用户')),
+                ),
+              ),
+            FocusRing(
+              radius: actionRadius,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                ),
+                onPressed: _busy ? null : _save,
+                child: Text(_busy ? tr('正在保存…') : tr('保存')),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+    return ColoredBox(
+      color: isle || pictorial
+          ? colors.surfaceContainerLowest
+          : Colors.transparent,
+      child: list,
+    );
+  }
+}
+
+class _Field extends StatelessWidget {
+  const _Field({
+    required this.label,
+    required this.controller,
+    this.hint,
+    this.obscure = false,
+    this.enabled = true,
+    this.maxLength,
+  });
+  final String label;
+  final TextEditingController controller;
+  final String? hint;
+  final bool obscure;
+  final bool enabled;
+  final int? maxLength;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final pictorial = OperationSkin.isPictorial(theme);
+    final adaptive = OperationSkin.isIsle(theme) || pictorial;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 6,
+      children: [
+        Text(
+          label,
+          style: theme.textTheme.labelLarge?.copyWith(
+            fontSize: 13,
+            color: adaptive && !enabled
+                ? theme.disabledColor
+                : theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        FormTextField(
+          controller: controller,
+          enabled: enabled,
+          obscure: obscure,
+          maxLength: maxLength,
+          decoration: InputDecoration(
+            hintText: hint,
+            filled: adaptive ? true : null,
+            fillColor: adaptive ? theme.colorScheme.surfaceContainerHigh : null,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 14,
+            ),
+            border: pictorial
+                ? null
+                : OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SourceCheck extends StatelessWidget {
+  const _SourceCheck({
+    required this.name,
+    required this.value,
+    required this.onChanged,
+  });
+  final String name;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final pictorial = OperationSkin.isPictorial(theme);
+    final adaptive = OperationSkin.isIsle(theme) || pictorial;
+    final selected = adaptive && value;
+    final radius = pictorial
+        ? PictorialTheme.controlRadius
+        : IsleTheme.thumbnailRadius;
+    return MergeSemantics(
+      child: FocusRing(
+        radius: adaptive ? radius : 24,
+        scale: 1,
+        child: Material(
+          type: MaterialType.transparency,
+          shape: adaptive
+              ? RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(radius),
+                )
+              : const StadiumBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: Ink(
+            color: selected
+                ? theme.colorScheme.primaryContainer
+                : Colors.transparent,
+            child: InkWell(
+              focusColor: AppScope.of(context).television
+                  ? Colors.transparent
+                  : null,
+              onTap: () => onChanged(!value),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Row(
+                  spacing: 4,
+                  children: [
+                    ExcludeFocus(
+                      child: Checkbox(
+                        value: value,
+                        onChanged: (value) => onChanged(value!),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          fontSize: adaptive ? 16 : 15,
+                          fontWeight: selected ? FontWeight.w600 : null,
+                          color: selected
+                              ? theme.colorScheme.onPrimaryContainer
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

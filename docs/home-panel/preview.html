@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>晴屿 · 首页交互原型</title>
+<style>
+  :root {
+    font: 15px/1.5 system-ui,"Microsoft YaHei",sans-serif;
+    --paper:#fff;--page:#f3f5f9;--text:#181b25;--dim:#606572;--accent:#0063d1;
+    --soft:#e7f1ff;--line:#e2e5ec;--danger:#bf3838;--shadow:0 15px 50px #33436110;
+  }
+  @media (prefers-color-scheme:dark) {
+    :root{--paper:#1d1f24;--page:#111216;--text:#f6f6fa;--dim:#b9bcca;--accent:#7ab9ff;
+      --soft:#18345b;--line:#343740;--danger:#ff9b93}
+  }
+  *{box-sizing:border-box}
+  [hidden]{display:none!important}
+  body{margin:0;color:var(--text);background:var(--page)}
+  h1,h2,h3,p{margin:0} h1{font-size:28px;letter-spacing:-.6px} h2{font-size:20px} h3{font-size:17px}
+  small,.note{color:var(--dim);font-size:13px}
+  input,button,select{font:inherit;color:inherit}
+  button{border:0;background:none;min-height:44px;min-width:44px;padding:0 9px;border-radius:12px;cursor:pointer}
+  button:hover:not(:disabled){background:color-mix(in srgb,currentColor 7%,transparent)}
+  button:disabled{opacity:.33;cursor:default}
+  :focus-visible{outline:3px solid #50a5fd;outline-offset:1px}
+  button.primary{background:#0063d1;color:white;padding:0 18px;font-weight:600}
+  button.primary:hover:not(:disabled){background:#0055b4}
+  .link{color:var(--accent);font-weight:600}
+  .danger{color:var(--danger)}
+  .row{display:flex;align-items:center;gap:8px}
+  .grow{flex:1;min-width:0}
+  .ellipsis{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+  .top,main{width:min(990px,calc(100% - 48px));margin:auto}
+  .top{padding:19px 0}
+  .mark{width:32px;height:32px;border-radius:11px;background:radial-gradient(circle at 68% 28%,#fff5bf 0 12%,transparent 13%),
+    linear-gradient(142deg,transparent 47%,#1979e9 48% 62%,transparent 63%),linear-gradient(35deg,#0847b0 44%,#6ecefc 45%)}
+  main{display:grid;grid-template-columns:minmax(340px,420px) minmax(0,1fr);gap:32px;height:calc(100dvh - 98px);min-height:430px}
+  .device,aside{background:var(--paper);border:1px solid var(--line);border-radius:28px;overflow:hidden;box-shadow:var(--shadow);display:flex;flex-direction:column}
+  .device>header,.bar{padding:12px 11px 8px 20px;border-bottom:1px solid var(--line)}
+  #stream,#settings{overflow-y:auto;min-height:0;flex:1;overscroll-behavior-y:contain}
+  #stream{padding:10px 16px 32px;scrollbar-width:thin}
+  .shelf{border-radius:20px;--gap:10px;margin:0 0 20px;scroll-margin-top:10px}
+  .shelf.surface,.shelf.cinema{padding:10px 13px 14px;background:var(--page)}
+  .shelf.cinema{background:linear-gradient(125deg,#26283b,#111725);color:#fff;--dim:#c4c7d2;--accent:#8bc5ff}
+  .heading{gap:1px;margin:0 -8px 11px 0;min-height:46px}
+  .heading h2{font-size:19px}
+  .heading .more{padding:0 3px;font-size:14px;color:var(--accent)}
+  .track{display:grid;gap:12px}
+  .horizontal{grid-auto-flow:column;grid-auto-columns:100%;overflow-x:auto;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;scrollbar-width:none}
+  .horizontal::-webkit-scrollbar{display:none}
+  .group{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:minmax(0,1fr);gap:var(--gap);min-width:0;scroll-snap-align:start;scroll-snap-stop:always}
+  .wide,.waterfall{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .feature,.compact{grid-template-columns:minmax(0,1fr)}
+  .mosaic{grid-template-columns:minmax(0,4fr) repeat(2,minmax(0,3fr));grid-template-rows:repeat(2,minmax(0,1fr))}
+  .mosaic .tile:first-child{grid-row:span 2}
+  .waterfall{grid-template-rows:repeat(5,minmax(0,1fr))}
+  .waterfall .tile{grid-row:span 2}
+  .waterfall .tile:first-child,.waterfall .tile:nth-child(3){grid-row:span 3}
+  .tile{min-width:0;position:relative;display:flex;flex-direction:column;text-align:left;padding:0;min-height:0}
+  .tile:hover:not(:disabled){background:none}
+  .tile:focus-visible{outline-offset:-3px}
+  .art{position:relative;display:block;border-radius:10px;overflow:hidden;width:100%;flex:1;isolation:isolate;
+    background:radial-gradient(circle at var(--sun) 31%,var(--light) 0 9%,transparent 9.4%),
+      linear-gradient(155deg,var(--sky),var(--horizon) 70%);color:#fff}
+  .art:before,.art:after{content:"";position:absolute;inset:0}
+  .art:before{background:var(--hill);clip-path:polygon(0 63%,23% 35%,42% 56%,62% 48%,77% 66%,100% 40%,100% 100%,0 100%)}
+  .art:after{background:var(--land);clip-path:polygon(0 68%,34% 79%,72% 60%,100% 74%,100% 100%,0 100%)}
+  .v1:before{clip-path:ellipse(82% 55% at 15% 98%)} .v1:after{clip-path:ellipse(77% 45% at 95% 100%)}
+  .v2:before{clip-path:polygon(0 50%,20% 50%,20% 36%,34% 36%,34% 62%,60% 62%,60% 52%,85% 52%,85% 45%,100% 45%,100% 100%,0 100%)}
+  .v2:after{clip-path:polygon(0 86%,100% 67%,100% 100%,0 100%)}
+  .v3:before{clip-path:polygon(0 42%,40% 61%,100% 38%,100% 100%,0 100%)}
+  .v3:after{clip-path:polygon(0 58%,100% 86%,100% 100%,0 100%)}
+  .caption{padding-top:6px;line-height:1.35;font-size:14px;font-weight:600;display:block;width:100%;min-width:0}
+  .caption small{display:none;font-weight:400;margin-top:3px}
+  :is(.feature,.compact) .caption small{display:block}
+  .cinema .group:not(.compact) .caption,
+  .group.feature .caption {
+    position:absolute;left:0;bottom:0;padding:20px 9px 10px;
+    background:linear-gradient(transparent,#0a1026d9);border-radius:0 0 10px 10px;color:white}
+  .group.feature .caption{font-size:21px;padding:42px 16px 14px}
+  .group.feature .caption small{color:#eee}
+  .compact .tile{flex-direction:row;gap:12px;align-items:center}
+  .compact .art{flex:0 0 27%;height:100%}
+  .compact .caption{padding:0;flex:1}
+  .compact{grid-template-rows:repeat(2,minmax(0,1fr))}
+  .switcher{display:flex;align-items:center;justify-content:center;gap:6px;height:44px}
+  .switcher button{color:var(--accent);font-size:22px}
+  .dots{display:flex;gap:5px;align-items:center}
+  .dots i{height:5px;width:5px;border-radius:8px;background:currentColor;opacity:.24}
+  .dots i.on{width:19px;opacity:1;background:var(--accent)}
+  .shelf:has(.switcher){margin-bottom:9px}
+  .shelf:is(.surface,.cinema):has(.switcher){padding-bottom:0;margin-bottom:18px}
+  #settings{padding:16px 22px}
+  .toggle{appearance:none;position:relative;background:#9497a2;width:46px;height:27px;border-radius:30px;cursor:pointer;flex-shrink:0;margin:0}
+  .toggle:checked{background:#24b95a}
+  .toggle:before{content:"";background:white;position:absolute;left:3px;top:3px;width:21px;height:21px;border-radius:50%}
+  .toggle:checked:before{left:22px}
+  .option{min-height:50px;justify-content:space-between}
+  .section{padding:15px 0;border-top:1px solid var(--line);margin-top:12px}
+  .item{padding:10px 0;border-bottom:1px solid var(--line);gap:2px}
+  .item .grow{text-align:left;padding:0 5px}
+  .item small{margin-top:3px}
+  .item .icon{font-size:18px;color:var(--dim);padding:0}
+  .empty{padding:40px 10px;text-align:center}
+  .empty p{margin:9px 0 16px}
+  .foot{border-top:1px solid var(--line);padding:12px 18px}
+  .form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .form label,fieldset legend{font-size:13px;color:var(--dim)}
+  .form label:last-child{grid-column:span 2}
+  .form :is(input,select){display:block;border-radius:11px;background:var(--page);width:100%;border:1px solid var(--line);color:var(--text);padding:0 10px;min-height:44px;margin-top:6px;font-size:15px}
+  fieldset{margin:14px 0 0;padding:0;border:0;min-width:0}
+  legend{margin-bottom:7px;padding:0}
+  .options{display:grid;gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .options[data-prop="direction"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .options button{background:var(--page);font-size:14px;border:1px solid transparent;padding:6px 2px}
+  .options button[aria-pressed=true]{background:var(--soft);color:var(--accent);border-color:var(--accent);font-weight:600}
+  .mini{width:52px;height:31px;margin:2px auto 5px;gap:3px;align-content:stretch;grid-auto-rows:1fr}
+  .mini i{background:currentColor;opacity:.55;border-radius:3px}
+  .mini.mosaic i:first-child{grid-row:span 2}
+  .mini.waterfall i{grid-row:span 2}
+  .mini.waterfall i:first-child,.mini.waterfall i:nth-child(3){grid-row:span 3}
+  #sample{border-top:1px solid var(--line);padding-top:12px;margin-top:14px}
+  .help{padding:12px 14px;background:var(--page);border-radius:13px;color:var(--dim);font-size:13px;line-height:1.8;margin-top:16px}
+  dialog{width:min(440px,94vw);max-height:82dvh;color:inherit;background:var(--paper);border:none;padding:16px 20px;border-radius:22px}
+  dialog::backdrop{background:#07132b66}
+  dialog .art{width:100%;height:180px;margin:12px 0}
+  .result{display:block;width:100%;text-align:left;border-bottom:1px solid var(--line);border-radius:0}
+  .mobile{display:none}
+  @media(max-width:800px){
+    .top{display:none}main{width:100%;height:100dvh;min-height:0;display:block}
+    .device,aside{max-width:520px;height:100%;margin:auto;border:none;border-radius:0}
+    aside{display:none}.mobile{display:inline-block}
+    body.editing .device{display:none}body.editing aside{display:flex}
+    #settings{padding:12px 16px}
+    .device>header{padding-top:max(8px,env(safe-area-inset-top))}
+    .foot{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+  }
+  @media(prefers-reduced-motion:no-preference){
+    .dots i{transition:width .16s ease}.toggle:before{transition:left .15s ease}
+  }
+</style>
+<header class="top row">
+  <span class="mark"></span><strong>晴屿</strong><span class="note">/　首页</span>
+  <span class="grow"></span><small>交互原型 · 示例内容 · 刷新后复原</small>
+</header>
+<main>
+  <section class="device" aria-label="首页预览">
+    <header class="row">
+      <div class="grow"><h1>首页</h1><small class="mobile">交互原型 · 示例内容</small></div>
+      <button class="link" data-action="add" aria-label="添加卡片" style="font-size:26px">＋</button>
+      <button class="link" data-action="manage">管理</button>
+    </header>
+    <div id="stream" tabindex="0" aria-label="首页内容"></div>
+  </section>
+  <aside aria-label="首页设置">
+    <div class="bar row"><h2 class="grow" id="heading">首页</h2><button class="link mobile" data-action="close">返回首页</button></div>
+    <div id="settings"></div>
+    <div class="foot row" id="actions"></div>
+  </aside>
+</main>
+<dialog id="modal"></dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const layouts = {poster:'竖图网格',wide:'宽图网格',waterfall:'瀑布流',feature:'焦点大图',mosaic:'主次拼贴',compact:'紧凑片单'};
+const styles = {plain:'留白',surface:'柔底',cinema:'影院'};
+const directions = {horizontal:'横向翻页',vertical:'纵向连排'};
+const catalog = {
+  光影馆:['电影 / 剧情','电影 / 喜剧','电影 / 科幻','剧集 / 悬疑'],
+  自然志:['自然 / 山川','自然 / 海洋','旅行 / 城市'],
+  旧时光:['经典 / 电影','经典 / 动画','音乐 / 现场'],
+};
+const names = '晚风来信 夏日航线 远山之后 落日公园 喧哗以北 在海边见 岛屿来客 第七列车 南方晴雨 雾中漫步 风过雪线 湖上的岛 潮落时分 大地脉搏 长夏极光 森林一夜 云上来信 万物生长 青石小巷 星轨以外 渡口人家 漫长周一 蓝色假期 声音地图 暮色车站 流星档案 清晨六点 星夜航行 小小星河 沿途 春日剧场 日落之前 山间来客 朝露与诗 北纬三十度 白帆远去'.split(' ');
+const colors = [
+  ['#5665a4','#f9a798','#f9dba7','#7a547d','#2a305e'],
+  ['#168ba4','#a3e8de','#fff1c2','#267b86','#104866'],
+  ['#e7ac6d','#f6d4b1','#fffde1','#b65d47','#573446'],
+  ['#5e769d','#a1c1cf','#e6eeff','#556484','#283554'],
+  ['#71817b','#ddd4a2','#fff6d7','#4b6e64','#233f48'],
+  ['#c8626d','#ffb78d','#ffffc8','#ad4353','#472046'],
+];
+const counts = {poster:3,wide:2,waterfall:4,feature:1,mosaic:5,compact:2};
+const heights = {poster:205,wide:127,waterfall:257,feature:194,mosaic:174,compact:146};
+let cards = [
+  [1,'周末片单','光影馆','电影 / 剧情','poster','plain','horizontal'],
+  [2,'山野放映室','自然志','','wide','surface','vertical'],
+  [3,'重温经典','旧时光','经典 / 电影','feature','cinema','horizontal'],
+  [4,'城市漫游','自然志','旅行 / 城市','waterfall','plain','vertical'],
+  [5,'新奇世界','光影馆','电影 / 科幻','mosaic','surface','horizontal'],
+  [6,'轻松一刻','旧时光','','compact','plain','vertical'],
+].map(([id,title,source,category,layout,style,direction]) => ({id,title,source,category,layout,style,direction,visible:true}));
+let nextId=7, enabled=true, startup=true, draft=null, origin=0;
+const positions = new Map();
+const esc = text => String(text).replace(/[&<>"']/g, s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+const title = c => c.title.trim() || c.category.split(' / ').at(-1) || c.source;
+const path = c => `${c.source} · ${c.category || '整个模块'}`;
+const start = c => (Object.keys(catalog).indexOf(c.source)*9+(c.category?catalog[c.source].indexOf(c.category)*4:c.source==='自然志'?0:13))%names.length;
+const button = (action,label,attrs='')=>`<button data-action="${action}" ${attrs}>${label}</button>`;
+const motion = () => matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth';
+function art(index){
+  const [sky,horizon,light,hill,land]=colors[(index*5+Math.floor(index/4))%colors.length];
+  return `<span aria-hidden="true" class="art v${index%4}" style="--sky:${sky};--horizon:${horizon};--light:${light};--hill:${hill};--land:${land};--sun:${index%2?34:69}%"></span>`;
+}
+function tile(c,i){
+  const index=(start(c)+i)%names.length;
+  return button('detail',`${art(index)}<span class="caption"><span class="ellipsis">${names[index]}</span><small class="ellipsis">${c.source} · ${c.category.split(' / ').at(-1)||'精选'}</small></span>`,
+    `class="tile" data-index="${index}" aria-label="查看${names[index]}"`);
+}
+function shelf(c, sample=false){
+  const horizontal=c.direction==='horizontal';
+  const h=sample?640:Math.max(220,$('stream').clientHeight);
+  const budget=Math.min(h*(horizontal ? .58 : .85),horizontal?420:600);
+  const available=budget-(c.style==='plain'?60:84)-(horizontal?44:0);
+  const groups=horizontal?3:available>=2*Math.min(heights[c.layout],175)+12?2:1;
+  const height=Math.max(c.layout==='waterfall'?160:105,Math.min(heights[c.layout],horizontal?available:(available-12*(groups-1))/groups));
+  const n=counts[c.layout];
+  const pages=Array.from({length:groups},(_,group)=>`<div class="group ${c.layout}" style="height:${height}px" aria-label="第 ${group+1} 组">
+    ${Array.from({length:n},(_,i)=>tile(c,group*n+i)).join('')}</div>`).join('');
+  return `<article class="shelf ${c.style}" data-id="${c.id}" aria-label="${esc(title(c))}">
+    <div class="row heading"><div class="grow"><h2 class="ellipsis">${esc(title(c))}</h2><small class="ellipsis">${path(c)}</small></div>
+    ${button('all','全部 ›','class="more"')}${sample?'':button('menu','•••','aria-label="卡片操作"')}</div>
+    <div class="track ${c.direction}">${pages}</div>
+    ${horizontal?`<div class="switcher">${button('prev','‹','aria-label="上一组" disabled')}<span class="dots" role="status"><i class="on"></i><i></i><i></i></span>${button('next','›','aria-label="下一组"')}</div>`:''}</article>`;
+}
+function bindTracks(root){
+  for(const el of root.querySelectorAll('.horizontal')){
+    const box=el.closest('article'), id=Number(box.dataset.id);
+    const update=()=>{
+      const page=Math.max(0,Math.min(2,Math.round(el.scrollLeft/(el.clientWidth+12))));
+      box.querySelectorAll('.dots i').forEach((dot,i)=>dot.classList.toggle('on',i===page));
+      box.querySelector('.dots').setAttribute('aria-label',`第 ${page+1} 组，共 3 组`);
+      box.querySelector('[data-action="prev"]').disabled=page===0;
+      box.querySelector('[data-action="next"]').disabled=page===2;
+      if(root===$('stream') && el.clientWidth) positions.set(id,page);
+    };
+    if(root===$('stream')) el.scrollLeft=(positions.get(id)||0)*(el.clientWidth+12);
+    update();
+    el.addEventListener('scroll',update,{passive:true});
+  }
+}
+function render(scrollTo=0){
+  const stream=$('stream'), offset=stream.scrollTop;
+  const visible=cards.filter(c=>c.visible);
+  stream.innerHTML=enabled&&visible.length?visible.map(c=>shelf(c)).join(''):
+    `<div class="empty"><h2>${!enabled?'首页已关闭':cards.length?'卡片已全部隐藏':'从一张卡片开始'}</h2>
+    <p class="note">${!enabled?'卡片和顺序已保留。':'可以随时编辑内容和排列顺序。'}</p>
+    ${button(enabled&&cards.length===0?'add':'manage',enabled&&cards.length===0?'添加第一张卡片':'管理卡片','class="primary"')}</div>`;
+  document.querySelector('.device [data-action="add"]').disabled=!enabled||cards.length>=20;
+  bindTracks(stream);
+  stream.scrollTop=offset;
+  if(scrollTo) stream.querySelector(`[data-id="${scrollTo}"]`)?.scrollIntoView({block:'nearest',behavior:motion()});
+}
+function toggle(key,label,checked){
+  return `<label class="row option">${label}<input type="checkbox" class="toggle" data-toggle="${key}" ${checked?'checked':''}></label>`;
+}
+function manage(open=true){
+  const offset=draft?0:$('settings').scrollTop;
+  draft=null;
+  $('heading').textContent='首页';
+  if(open) document.body.classList.add('editing');
+  $('settings').innerHTML=toggle('enabled','启用首页',enabled)+toggle('startup','启动后进入首页',startup)+
+    `<p class="note">已设置启动进入探索时，优先打开探索。</p>
+    <h3 class="section">管理卡片　<small>${cards.length} / 20</small></h3>`+
+    cards.map((c,i)=>`<div class="row item" data-id="${c.id}">
+      ${button('edit',`<b class="ellipsis">${esc(title(c))}</b><small class="ellipsis">${layouts[c.layout]} · ${directions[c.direction]}</small>`,'class="grow"')}
+      ${button('up','↑',`class="icon" aria-label="上移" ${i?'':'disabled'}`)}
+      ${button('down','↓',`class="icon" aria-label="下移" ${i===cards.length-1?'disabled':''}`)}
+      ${button('hide',c.visible?'隐藏':'显示','class="link"')}${button('edit','编辑','class="link"')}</div>`).join('')+
+    `<p class="help">左右滑动，或点箭头翻组。上下滑时，整页跟手移动。想看更多，点卡片右上角的「全部」。<br>这是离线示意，开关只影响当前预览，刷新恢复示例。</p>`;
+  $('actions').innerHTML=`<span class="grow note">${cards.length>=20?'已达上限，删除后可添加。':'点编辑可切换来源、布局和方向。'}</span>`+button('add','＋ 添加卡片',`class="primary" ${cards.length>=20?'disabled':''}`);
+  $('settings').scrollTop=offset;
+}
+function options(prop,label,values){
+  return `<fieldset><legend>${label}</legend><div class="options" data-prop="${prop}">`+
+    Object.entries(values).map(([key,text])=>{
+      const thumb=prop==='layout'?`<span class="mini group ${key}" aria-hidden="true">${'<i></i>'.repeat(counts[key])}</span>`:'';
+      return button('choose',thumb+text,`data-value="${key}" aria-pressed="${draft[prop]===key}"`);
+    }).join('')+'</div></fieldset>';
+}
+function cats(){
+  return ['',...catalog[draft.source]].map(cat=>`<option value="${cat}" ${cat===draft.category?'selected':''}>${cat||'整个模块'}</option>`).join('');
+}
+function sample(){
+  $('sample').innerHTML=shelf(draft,true);
+  bindTracks($('sample'));
+  $('tip').textContent=draft.direction==='horizontal'?'左右翻页，最多 3 组。上下滑动首页。':'最多两组上下连排，跟随首页滚动。';
+}
+function edit(card){
+  origin=$('settings').scrollTop;
+  draft=card?{...card}:{id:nextId,title:'',source:'光影馆',category:'',layout:'poster',style:'plain',direction:'horizontal',visible:true};
+  document.body.classList.add('editing');
+  $('heading').textContent=card?'编辑卡片':'添加卡片';
+  $('settings').innerHTML=`<div class="form">
+    <label>站源模块<select id="source">${Object.keys(catalog).map(s=>`<option ${draft.source===s?'selected':''}>${s}</option>`).join('')}</select></label>
+    <label>内容范围<select id="category">${cats()}</select></label>
+    <label>标题<input id="title" value="${esc(draft.title)}" placeholder="留空使用站源或分类名" maxlength="40"></label></div>
+    ${options('layout','布局',layouts)}${options('style','外观',styles)}${options('direction','滑动方向',directions)}
+    <p class="note" style="margin-top:8px" id="tip"></p><div id="sample"></div>`;
+  $('actions').innerHTML=(card?button('delete','删除','class="danger"'):'')+`<span class="grow"></span>`+button('cancel','取消')+button('save','保存','class="primary"');
+  $('settings').scrollTop=0;
+  $('source').onchange=e=>{draft.source=e.target.value;draft.category='';$('category').innerHTML=cats();sample()};
+  $('category').onchange=e=>{draft.category=e.target.value;sample()};
+  $('title').oninput=e=>{draft.title=e.target.value;$('sample').querySelector('h2').textContent=title(draft)};
+  sample();
+}
+function closePanel(id=0){
+  document.body.classList.remove('editing');
+  manage(false);
+  render(id);
+  $('settings').scrollTop=origin;
+}
+function modal(heading,body){
+  const dialog=$('modal');
+  dialog.innerHTML=`<div class="row"><h2 class="grow ellipsis">${esc(heading)}</h2>${button('dismiss','关闭','class="link"')}</div>${body}`;
+  if(!dialog.open) dialog.showModal();
+  dialog.scrollTop=0;
+}
+function menu(card,index){
+  modal(title(card),`<div data-id="${card.id}" class="menu">
+    ${button('edit','编辑卡片','class="result"')}
+    ${button('up','上移',`class="result" ${index?'':'disabled'}`)}
+    ${button('down','下移',`class="result" ${index===cards.length-1?'disabled':''}`)}
+    ${button('hide','隐藏卡片','class="result"')}
+    ${button('delete','删除卡片','class="result danger"')}</div>`);
+}
+function showAll(card){
+  modal(title(card),`<p class="note">${path(card)} · 示例列表</p>`+Array.from({length:24},(_,j)=>{
+    const ix=(start(card)+j)%names.length;
+    return button('detail',`${j+1}　${names[ix]}`,`class="result" data-index="${ix}"`);
+  }).join(''));
+}
+let listing=null;
+document.addEventListener('change',e=>{
+  if(e.target.dataset.toggle==='enabled'){enabled=e.target.checked;render()}
+  if(e.target.dataset.toggle==='startup') startup=e.target.checked;
+});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-action]');
+  if(!b||b.disabled) return;
+  const action=b.dataset.action, box=b.closest('[data-id]');
+  const id=Number(box?.dataset.id), i=cards.findIndex(c=>c.id===id);
+  const card=$('sample')?.contains(b)?draft:cards[i];
+  const fromMenu=b.closest('.menu')!==null;
+  if(fromMenu) $('modal').close();
+  if(action==='menu') menu(card,i);
+  if(action==='manage'){manage();$('settings').scrollTop=0}
+  if(action==='close') closePanel();
+  if(action==='cancel'){manage();$('settings').scrollTop=origin}
+  if(action==='add'&&cards.length<20) edit(null);
+  if(action==='edit') edit(card);
+  if(action==='hide'){card.visible=!card.visible;manage(!fromMenu);render()}
+  if(action==='up'||action==='down'){
+    const j=i+(action==='up'?-1:1);
+    if(j>=0&&j<cards.length){[cards[i],cards[j]]=[cards[j],cards[i]];manage(!fromMenu);render(id)}
+  }
+  if(action==='choose'){
+    const group=b.closest('.options');
+    draft[group.dataset.prop]=b.dataset.value;
+    group.querySelectorAll('button').forEach(el=>el.setAttribute('aria-pressed',el===b));
+    sample();
+  }
+  if(action==='save'){
+    const index=cards.findIndex(c=>c.id===draft.id);
+    if(index>=0) cards[index]=draft;
+    else if(cards.length<20){cards.push(draft);nextId++}
+    positions.delete(draft.id);
+    closePanel(draft.id);
+  }
+  if(action==='delete') modal('删除这张卡片？',`<p class="note">不会删除站源或作品。</p><div class="row" data-id="${fromMenu?id:draft.id}">${button('dismiss','取消')}${button('confirm','确认删除','class="danger"')}</div>`);
+  if(action==='confirm'){cards=cards.filter(c=>c.id!==id);positions.delete(id);$('modal').close();closePanel()}
+  if(action==='dismiss') $('modal').close();
+  if(action==='next'||action==='prev'){
+    const track=box.querySelector('.track');
+    track.scrollBy({left:(track.clientWidth+12)*(action==='next'?1:-1),behavior:motion()});
+  }
+  if(action==='all'){listing=card;showAll(listing)}
+  if(action==='list') showAll(listing);
+  if(action==='detail'){
+    const ix=Number(b.dataset.index);
+    const back=b.closest('#modal')?button('list','‹ 返回列表','class="link"'):'';
+    modal(names[ix],`${art(ix)}<p class="note">作品详情示意 · 本原型不连接真实站源或播放器。</p>${back}`);
+  }
+});
+let resized;
+window.addEventListener('resize',()=>{clearTimeout(resized);resized=setTimeout(()=>{if($('stream').clientWidth)render()},100)});
+manage(false);
+render();
+</script>
+</html>

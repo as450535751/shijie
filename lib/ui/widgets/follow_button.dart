@@ -1,0 +1,241 @@
+import 'package:flutter/material.dart';
+
+import '../../app_language.dart';
+import '../../local_store.dart';
+import '../../models.dart';
+import '../theme/isle_theme.dart';
+import '../theme/motion.dart';
+import '../theme/operation_skin.dart';
+import '../theme/pictorial_theme.dart';
+import 'focus_ring.dart';
+import 'motion/motion_widgets.dart';
+
+Future<void> _toggle(BuildContext context, LocalStore store, Drama drama) =>
+    store.toggleFavorite(drama).catchError((Object failure) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('$failure')));
+      }
+    });
+
+Future<void> quickFollow(
+  BuildContext context,
+  LocalStore store,
+  Drama drama,
+) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final epoch = store.profileEpoch;
+  final followed = store.isFavorite(drama.id);
+  final groupId = store.followGroupOf(drama.id);
+  try {
+    await store.toggleFavorite(drama);
+  } catch (failure) {
+    if (messenger.mounted && epoch == store.profileEpoch) {
+      messenger.showSnackBar(SnackBar(content: Text('$failure')));
+    }
+    return;
+  }
+  if (!messenger.mounted ||
+      epoch != store.profileEpoch ||
+      !store.allowsSource(drama.source) ||
+      followed == store.isFavorite(drama.id)) {
+    return;
+  }
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        persist: false,
+        content: Text(
+          followed
+              ? tr('已取消追剧「{0}」', [drama.title])
+              : tr('已追剧「{0}」', [drama.title]),
+        ),
+        action: SnackBarAction(
+          label: tr('撤销'),
+          onPressed: () {
+            if (epoch != store.profileEpoch ||
+                !store.allowsSource(drama.source) ||
+                followed == store.isFavorite(drama.id)) {
+              return;
+            }
+            store.toggleFavorite(drama, groupId: groupId).catchError((
+              Object failure,
+            ) {
+              if (messenger.mounted && epoch == store.profileEpoch) {
+                messenger.showSnackBar(SnackBar(content: Text('$failure')));
+              }
+            });
+          },
+        ),
+      ),
+    );
+}
+
+class FollowPill extends StatelessWidget {
+  const FollowPill({
+    super.key,
+    required this.store,
+    required this.drama,
+    this.height = 40,
+    this.radius,
+    this.onToggled,
+    this.focusNode,
+  });
+  final LocalStore store;
+  final Drama drama;
+  final double height;
+  final double? radius;
+  final VoidCallback? onToggled;
+  final FocusNode? focusNode;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (context, _) {
+      if (drama.source == linkSourceId) return const SizedBox.shrink();
+      final theme = Theme.of(context);
+      final isle = OperationSkin.isIsle(theme);
+      final pictorial = OperationSkin.isPictorial(theme);
+      final followed = store.isFavorite(drama.id);
+      final corner =
+          radius ??
+          (pictorial
+              ? PictorialTheme.controlRadius
+              : isle
+              ? IsleTheme.thumbnailRadius
+              : height / 2);
+      final minimum = pictorial && OperationSkin.of(theme).television
+          ? PictorialTheme.televisionTarget.height
+          : IsleTheme.touchTarget.height;
+      final extent = isle || pictorial
+          ? height.clamp(minimum, double.infinity)
+          : height;
+      final button = FocusRing(
+        radius: corner,
+        child: FilledButton.tonalIcon(
+          key: const ValueKey('follow-toggle'),
+          focusNode: focusNode,
+          onPressed: () {
+            _toggle(context, store, drama);
+            onToggled?.call();
+          },
+          style: FilledButton.styleFrom(
+            backgroundColor: pictorial && followed
+                ? theme.colorScheme.primaryContainer
+                : null,
+            foregroundColor: pictorial && followed
+                ? theme.colorScheme.onPrimaryContainer
+                : null,
+            minimumSize: Size(0, extent),
+            padding: EdgeInsets.fromLTRB(height / 4, 0, height * 0.35, 0),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(corner),
+            ),
+            iconSize: height * 0.45,
+            textStyle: TextStyle(
+              fontSize: height >= 44 ? 15 : 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          icon: ToggleIconSwitcher(
+            child: Icon(
+              followed ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+              key: ValueKey(followed),
+            ),
+          ),
+          label: Stack(
+            alignment: Alignment.center,
+            children: [
+              Visibility(
+                visible: false,
+                maintainSize: true,
+                maintainAnimation: true,
+                maintainState: true,
+                child: Text(
+                  tr('已追剧'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              FadeSwitcher(
+                duration: Motion.short,
+                child: Text(
+                  followed ? tr('已追剧') : tr('追剧'),
+                  key: ValueKey(followed),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (!isle && !pictorial) return button;
+      return Semantics(
+        selected: followed,
+        child: Tooltip(
+          message: followed ? tr('取消追剧') : tr('追剧'),
+          excludeFromSemantics: true,
+          child: button,
+        ),
+      );
+    },
+  );
+}
+
+class FollowIcon extends StatelessWidget {
+  const FollowIcon({
+    super.key,
+    required this.store,
+    required this.drama,
+    required this.color,
+    required this.activeColor,
+    this.size = 24,
+    this.extent = 48,
+  });
+  final LocalStore store;
+  final Drama drama;
+  final Color color;
+  final Color activeColor;
+  final double size;
+  final double extent;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store,
+    builder: (context, _) {
+      if (drama.source == linkSourceId) return const SizedBox.shrink();
+      final followed = store.isFavorite(drama.id);
+      final isle = OperationSkin.isIsle(Theme.of(context));
+      final label = followed ? tr('已追剧，轻点取消') : tr('追剧');
+      void toggle() => _toggle(context, store, drama);
+      return Semantics(
+        label: label,
+        button: true,
+        selected: followed,
+        onTap: toggle,
+        excludeSemantics: true,
+        child: IconButton(
+          key: const ValueKey('follow-toggle'),
+          tooltip: isle ? label : null,
+          onPressed: toggle,
+          style: IconButton.styleFrom(fixedSize: Size.square(extent)),
+          icon: ToggleIconSwitcher(
+            child: Icon(
+              followed
+                  ? Icons.bookmark_rounded
+                  : isle
+                  ? Icons.bookmark_border_rounded
+                  : Icons.bookmark_add_outlined,
+              key: ValueKey(followed),
+              size: size,
+              color: followed ? activeColor : color,
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}

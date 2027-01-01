@@ -1,0 +1,85 @@
+import json
+import os
+import re
+import shutil
+import tempfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BUNDLED_DIRECTORY = ROOT / 'native' / 'core' / 'bundled'
+MODULE_FILES = ('manifest.json', 'main.js')
+ENVIRONMENT_DEFINES = ['PROJECT_URL', 'TELEGRAM_GROUP_URL', 'TELEGRAM_CHANNEL_URL']
+
+
+class AppBuild:
+    slug = 'shijie'
+    display_name = '视界'
+
+    @property
+    def bundle_identifier(self):
+        return os.environ.get('PACKAGE_NAME', '').strip() or 'com.shijie.player'
+
+    @property
+    def flutter_arguments(self):
+        arguments = []
+        for name in ENVIRONMENT_DEFINES:
+            value = os.environ.get(name, '').strip()
+            if value:
+                arguments.append(f'--dart-define={name}={value}')
+        return arguments
+
+    @property
+    def go_arguments(self):
+        return ['-ldflags=' + self.linker_flags]
+
+    @property
+    def linker_flags(self):
+        return '-s -w'
+
+
+app = AppBuild()
+
+
+def _stage_module(source, staging):
+    try:
+        if source.is_file():
+            with zipfile.ZipFile(source) as archive:
+                files = {name: archive.read(name) for name in MODULE_FILES}
+        else:
+            files = {name: (source / name).read_bytes() for name in MODULE_FILES}
+        manifest = json.loads(files['manifest.json'])
+        module_id = manifest['id']
+        if not isinstance(module_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,31}', module_id):
+            raise ValueError('清单标识无效')
+        target = staging / module_id
+        target.mkdir()
+        for name, data in files.items():
+            (target / name).write_bytes(data)
+    except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as error:
+        raise SystemExit(f'内置模块 {source} 校验失败：{error}') from error
+    return manifest
+
+
+def prepare_bundled_modules(extra=(), bundled=True):
+    configured = [x.strip() for x in os.environ.get('BUNDLED_MODULES', '').split(',') if x.strip()]
+    items = [*configured, *[x.strip() for x in extra if x.strip()]]
+    if not bundled or not items:
+        print('不内置站源模块', flush=True)
+        return ['-tags=']
+    with tempfile.TemporaryDirectory(prefix='shijie-bundled-') as directory:
+        staging = Path(directory)
+        manifests = [_stage_module(ROOT / item, staging) for item in items]
+        BUNDLED_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        for child in BUNDLED_DIRECTORY.iterdir():
+            if child.name == '.gitkeep':
+                continue
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+        for manifest in manifests:
+            module_id = manifest['id']
+            shutil.copytree(staging / module_id, BUNDLED_DIRECTORY / module_id)
+            print(f'内置模块：{module_id} {manifest.get("version", "")}', flush=True)
+    return ['-tags=shijie_bundle']

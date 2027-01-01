@@ -1,0 +1,16 @@
+Video enhancement shaders
+
+FSRCNNX_x2_8-0-4-1.glsl
+https://github.com/igv/FSRCNN-TensorFlow/releases/tag/1.1
+Copyright (C) 2017-2021 igv
+Distributed in source form under the GNU Lesser General Public License,
+version 3 or later. See the notice in the file, LGPL-3.0.txt and GPL-3.0.txt.
+
+FSRCNNX_x2_16-0-4-1_enhance.glsl
+https://github.com/HelpSeeker/FSRCNN-TensorFlow/releases/tag/1.1_distort
+Distributed in source form. The upstream project license at this release
+is included in HelpSeeker-LICENSE.txt.
+
+Anime4K_Upscale_CNN_x2_S.glsl
+https://github.com/bloc97/Anime4K/blob/v4.0.1/glsl/Upscale/Anime4K_Upscale_CNN_x2_S.glsl
+MIT License. The full license and copyright notice are in the shader.
